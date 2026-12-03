@@ -359,6 +359,15 @@ jobs:
               echo "::error::.BTF is still in nomount-${{ matrix.kmi }}.ko after the strip"
               exit 1
             fi
+            # A module's static per-cpu data comes out of the reserve every loaded module
+            # shares (8 KiB), and a phone's vendor modules leave less: v1.3.219 asked for
+            # 8192 bytes and init_module answered ENOMEM on an OPlus 6.1 GKI. qemu loads
+            # nothing else, so smoke cannot see it. Allocate per-cpu memory at init instead.
+            if "$_re" -S "out/nomount-${{ matrix.kmi }}.ko" \
+                 | grep -qE '[[:space:]]\.data\.\.percpu([[:space:]]|$)'; then
+              echo "::error::nomount-${{ matrix.kmi }}.ko declares static per-cpu data (.data..percpu): it fails to load wherever vendor modules have used the module reserve"
+              exit 1
+            fi
             break
           done
           # A non-empty __versions is not enough: v1.3.218's 6.12 module carried 155 CRCs, none of
