@@ -126,6 +126,14 @@ struct nm_gp_open_ctx {
 	int oflags;
 };
 
+/* security_file_open's: the answer, decided at entry. */
+struct nm_gp_fopen_ctx {
+	int err;
+};
+
+/* The security_file_open guard is armed, so do_filp_open can leave plain opens to it. */
+static bool nm_gp_fopen_live;
+
 /* The socket probe needs one more field than the others and is a COLD probe, so it gets
  * its own context: nm_gp_ctx is shared by the hot probes at maxactive 512, where every
  * extra byte is multiplied by that. */
@@ -165,7 +173,7 @@ static int nm_gp_stat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * cloak gates the lookup in vfs_statx() and leaves those alone too. */
 	ctx->hide = nm_gp_on_task_stack(path) &&
 		    (ghost_hidden_path(path) || nm_gp_owner_concealed(path));
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_stat_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -222,7 +230,7 @@ static int nm_gp_sock_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 #else
 	ctx->perr = NULL;
 #endif
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_sock_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -278,7 +286,8 @@ static int nm_gp_upa_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	struct nm_gp_upa_ctx *ctx = (struct nm_gp_upa_ctx *)ri->data;
 
 	ctx->out = (struct path *)regs->regs[3];
-	return 0;
+	/* Both predicates below answer false for a caller that is not hidden. */
+	return nm_uid_blocked(from_kuid(&init_user_ns, current_uid())) ? 0 : 1;
 }
 
 static int nm_gp_upa_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -326,15 +335,15 @@ static int nm_gp_prio_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	ctx->hide = false;
 	if (!args)
-		return 0;
+		return 1;
 
 	which = (int)args->regs[0];
 	who = (int)args->regs[1];
 	if (which != NM_GP_PRIO_USER || !who)
-		return 0;
+		return 1;
 
 	ctx->hide = ghost_uid_task_hidden((u32)who);
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 /* ioprio_get(2) asks the same question as getpriority(2) and answers it the same way:
@@ -359,15 +368,15 @@ static int nm_gp_ioprio_entry(struct kretprobe_instance *ri, struct pt_regs *reg
 
 	ctx->hide = false;
 	if (!args)
-		return 0;
+		return 1;
 
 	which = (int)args->regs[0];
 	who = (int)args->regs[1];
 	if (which != NM_GP_IOPRIO_WHO_USER || !who)
-		return 0;
+		return 1;
 
 	ctx->hide = ghost_uid_task_hidden((u32)who);
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_prio_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -411,9 +420,9 @@ static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	ctx->hide = false;
 	ctx->oflags = op ? *op : 0;
 	if (!fname)
-		return 0;
+		return 1;
 	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
-		return 0;
+		return 1;
 	ctx->blocked = true;
 
 	/* ghost_hidden_name(), not ghost_name_ignorable(). The bare class check made
@@ -426,6 +435,10 @@ static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * the note on ghost_hidden_name() for what it does NOT cover (relative names).
 	 */
 	ctx->hide = ghost_hidden_name(*fname);
+	/* Any other open is asked about at security_file_open, before ->open can sleep (a FIFO
+	 * with no writer) and pin an instance here. O_PATH never gets that far. */
+	if (!ctx->hide && !(ctx->oflags & O_PATH) && READ_ONCE(nm_gp_fopen_live))
+		return 1;
 	return 0;
 }
 
@@ -494,7 +507,8 @@ static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		return 0;
 	/* The string matched no rule, but `//`, `/./` or a symlinked prefix still names
 	 * one: ask about the file that actually opened. */
-	if (!ctx->hide && !ghost_hidden_path(&file->f_path))
+	if (!ctx->hide && !ghost_hidden_path(&file->f_path) &&
+	    !nm_gp_owner_concealed(&file->f_path))
 		return 0;
 #ifdef FMODE_CREATED
 	/* The caller made it just now, in a place it could write: not ours to deny. */
@@ -508,22 +522,61 @@ static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+/* An open that resolved to a hidden file, refused before it happens.
+ *
+ * do_filp_open's return handler sees the file after the open: ->open has run, O_TRUNC has
+ * truncated, and the fput it ends with sends IN_CLOSE_* naming the entry (IN_OPEN as well
+ * on 6.10+). security_file_open runs in do_dentry_open before all of that, and a failure
+ * there unwinds a file that was never FMODE_OPENED, so __fput reports nothing. O_PATH
+ * returns before it, which is why do_filp_open still answers those.
+ *
+ * Decided at entry, so an instance is held only by an open about to be refused, and that
+ * open never reaches ->open to sleep in.
+ */
+static int nm_gp_fopen_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
+	struct file *file = (struct file *)regs->regs[0];
+
+	if (!file || !nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
+		return 1;
+	if (!ghost_hidden_path(&file->f_path) && !nm_gp_owner_concealed(&file->f_path))
+		return 1;
+#ifdef FMODE_CREATED
+	if (file->f_mode & FMODE_CREATED)
+		return 1;
+#endif
+	/* f_flags still carries O_CREAT here; do_dentry_open clears it after ->open. */
+	ctx->err = (file->f_flags & O_CREAT) && nm_gp_file_ro(file) ? -EROFS : -ENOENT;
+	return 0;
+}
+
+static int nm_gp_fopen_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
+
+	regs->regs[0] = (unsigned long)(long)ctx->err;
+	return 0;
+}
+
 /* maxactive is the number of concurrent in-flight calls a kretprobe can shadow.
  * Past it the kernel increments rp->nmissed and runs NEITHER handler, so the
  * function returns unmodified and a hidden path resolves normally -- the guard
  * fails OPEN, and silently, because nmissed is only legible through
  * /sys/kernel/debug/kprobes/list, which is not mounted on a phone.
  *
- * The default is max(10, 2 * NR_CPUS). That is sized for a function that
- * returns promptly; do_filp_open(), user_path_at() and the two getattr paths
- * all sleep on disk, so the number of tasks inside one of them at once is
- * bounded by runnable tasks, not by cores. 64 per core on an 8-core target is
- * the budget here: ~512 shadow records of sizeof(struct kretprobe_instance) +
- * data_size each, a few hundred KB across the hot probes and permanently
- * allocated. That is the right trade against a cloak that opens under load.
+ * So every entry handler here declines (returns 1) unless its return handler has
+ * something to do, and an instance is held only by a hidden caller, or by a call
+ * already known to be rewritten. That bound matters more than the pool size: a
+ * caller that can park calls inside a probed function (a FIFO open with no
+ * writer, an F_OFD_SETLKW wait) could otherwise drain any pool and switch the
+ * guard off. None of the calls left holding an instance can be parked that way:
+ * O_PATH opens never reach ->open, and a refused open is refused before it.
  *
- * The cold probes keep the smaller number: a mount table is read rarely and
- * mincore()/PAGEMAP_SCAN rarer still.
+ * 64 per core on an 8-core target is the budget for the hot probes: ~512 shadow
+ * records of sizeof(struct kretprobe_instance) + data_size each, a few hundred KB
+ * permanently allocated. The cold probes keep the smaller number: a mount table
+ * is read rarely and mincore()/PAGEMAP_SCAN rarer still.
  */
 #define NM_GP_MAXACTIVE_HOT  512
 #define NM_GP_MAXACTIVE_COLD 64
@@ -592,7 +645,16 @@ static struct kretprobe nm_gp_krp[] = {
 		.data_size      = sizeof(struct nm_gp_sock_ctx),
 		.maxactive      = NM_GP_MAXACTIVE_COLD,
 	},
+	{
+		.kp.symbol_name = "security_file_open",
+		.entry_handler  = nm_gp_fopen_entry,
+		.handler        = nm_gp_fopen_ret,
+		.data_size      = sizeof(struct nm_gp_fopen_ctx),
+		.maxactive      = NM_GP_MAXACTIVE_HOT,
+	},
 };
+
+#define NM_GP_FOPEN (ARRAY_SIZE(nm_gp_krp) - 1)
 
 static const char * const nm_gp_surface[] = {
 	"an invisible-character path still opens a directory the plain name cannot",
@@ -604,6 +666,7 @@ static const char * const nm_gp_surface[] = {
 	"a hidden path still answers stat() on the no-security path",
 	"a hidden path answers EACCES instead of ENOENT when SELinux denies it",
 	"a hidden abstract socket still answers connect() instead of refusing it",
+	"open() of a hidden file is refused only after it ran: O_TRUNC truncates and inotify names it",
 };
 
 /* Where a probed name is a static inline on some kernels, the out-of-line function the
@@ -633,6 +696,7 @@ static const char * const nm_gp_alt[] = {
 	NULL,			/* vfs_getattr_nosec */
 	NULL,			/* security_inode_getattr */
 	NULL,			/* unix_find_other */
+	NULL,			/* security_file_open */
 };
 
 static bool nm_gp_armed[ARRAY_SIZE(nm_gp_krp)];
@@ -672,6 +736,7 @@ int nm_ghost_probes_init(void)
 		nm_gp_armed[i] = true;
 		armed++;
 	}
+	WRITE_ONCE(nm_gp_fopen_live, nm_gp_armed[NM_GP_FOPEN]);
 
 	if (!armed) {
 		pr_warn("nomount: ghost guards off: the existence cloak has no "
@@ -688,6 +753,7 @@ void nm_ghost_probes_exit(void)
 {
 	size_t i;
 
+	WRITE_ONCE(nm_gp_fopen_live, false);
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		if (!nm_gp_armed[i])
 			continue;
