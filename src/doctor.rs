@@ -280,6 +280,14 @@ fn parse_ghost_tables(txt: &str) -> (Vec<PathBuf>, Vec<u32>) {
     (paths, uids)
 }
 
+/// `c <uid>` rows: the uid-conceal table the kernel lists after the ghost tables.
+fn ghost_conceal_rows(txt: &str) -> usize {
+    txt.lines()
+        .filter_map(|l| l.trim().strip_prefix("c "))
+        .filter(|u| u.trim().parse::<u32>().is_ok())
+        .count()
+}
+
 fn partition_of(p: &Path) -> Option<String> {
     p.components()
         .nth(1)
@@ -1777,13 +1785,17 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         }
         if let Ok(txt) = &listed {
             let (gpaths, guids) = parse_ghost_tables(txt);
-            if !txt.trim().is_empty() && gpaths.is_empty() && guids.is_empty() {
+            if !txt.trim().is_empty()
+                && gpaths.is_empty()
+                && guids.is_empty()
+                && ghost_conceal_rows(txt) == 0
+            {
                 f.push(Finding {
                     level: Level::Unmeasured,
                     check: "ghost cloak list could not be parsed",
                     detail: format!(
                         "the engine answered `nm l g` with {} byte(s), but no line matched the \
-                         expected `p /abs/path` or `u <uid>` grammar, so the existence cloak was \
+                         expected `p /abs/path`, `u <uid>` or `c <uid>` grammar, so the existence cloak was \
                          not tested. The kernel's ghost_get_rule() has probably changed format. \
                          This is not a pass.",
                         txt.trim().len()
@@ -2467,6 +2479,13 @@ uid=10123
         let (p, _) = parse_ghost_tables("p not/absolute
 ");
         assert!(p.is_empty(), "only absolute paths are accepted");
+
+        // OP13R, root-granted apps and no hide list: only the conceal table is listed.
+        let conceal = "c 2000\nc 10429\nc 10622\nc 12000\n";
+        let (p, u) = parse_ghost_tables(conceal);
+        assert!(p.is_empty() && u.is_empty());
+        assert_eq!(ghost_conceal_rows(conceal), 4, "a conceal-only list is not unparseable");
+        assert_eq!(ghost_conceal_rows(drift), 0);
     }
 
     #[test]
