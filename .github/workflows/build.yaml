@@ -275,8 +275,20 @@ jobs:
             # lkm-smoke refuses a module whose struct module differs).
             KSRC="$RUNNER_TEMP/kmi-src"
             mkdir -p "$KSRC"
-            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
-              "https://android.googlesource.com/kernel/common/+archive/${{ matrix.ksrc }}.tar.gz" | tar -xz -C "$KSRC"
+            # A shallow git fetch of the commit, not gitiles' +archive: that tarball is built on demand
+            # and answered 503 or broke off mid-stream, which a curl retry cannot recover once piped
+            # into tar. The git dir sits outside the tree, so the kernel's version string is unchanged.
+            KSHA="${{ matrix.ksrc }}"; G="$RUNNER_TEMP/kcommon.git"
+            git init -q --bare "$G"
+            for i in 1 2 3; do
+              git --git-dir="$G" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$KSHA" && break
+              [ "$i" = 3 ] && { echo "::error::could not fetch kernel/common $KSHA"; exit 1; }
+              sleep 30
+            done
+            [ "$(git --git-dir="$G" rev-parse FETCH_HEAD)" = "$KSHA" ] || {
+              echo "::error::kernel/common fetch returned $(git --git-dir="$G" rev-parse FETCH_HEAD), not $KSHA"; exit 1; }
+            git --git-dir="$G" archive FETCH_HEAD | tar -x -C "$KSRC"
+            test -s "$KSRC/arch/arm64/configs/gki_defconfig" || { echo "::error::kernel/common $KSHA did not unpack"; exit 1; }
             make -C "$KSRC" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig > /dev/null
             "$KSRC/scripts/config" --file "$KSRC/.config" -d RUST -d EXTENDED_MODVERSIONS \
               -e CFI_ICALL_NORMALIZE_INTEGERS
@@ -745,8 +757,20 @@ jobs:
           set -eu
           KSRC="$RUNNER_TEMP/k"; OUT="$RUNNER_TEMP/kout"
           mkdir -p "$KSRC" "$OUT" gki-src
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
-            "https://android.googlesource.com/kernel/common/+archive/${{ matrix.ksrc }}.tar.gz" | tar -xz -C "$KSRC"
+          # A shallow git fetch of the commit, not gitiles' +archive: that tarball is built on demand
+          # and answered 503 or broke off mid-stream, which a curl retry cannot recover once piped
+          # into tar. The git dir sits outside the tree, so the kernel's version string is unchanged.
+          KSHA="${{ matrix.ksrc }}"; G="$RUNNER_TEMP/kcommon.git"
+          git init -q --bare "$G"
+          for i in 1 2 3; do
+            git --git-dir="$G" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$KSHA" && break
+            [ "$i" = 3 ] && { echo "::error::could not fetch kernel/common $KSHA"; exit 1; }
+            sleep 30
+          done
+          [ "$(git --git-dir="$G" rev-parse FETCH_HEAD)" = "$KSHA" ] || {
+            echo "::error::kernel/common fetch returned $(git --git-dir="$G" rev-parse FETCH_HEAD), not $KSHA"; exit 1; }
+          git --git-dir="$G" archive FETCH_HEAD | tar -x -C "$KSRC"
+          test -s "$KSRC/arch/arm64/configs/gki_defconfig" || { echo "::error::kernel/common $KSHA did not unpack"; exit 1; }
           M="ARCH=arm64 LLVM=1 LLVM_IAS=1 O=$OUT"
           make -C "$KSRC" $M gki_defconfig > /dev/null
           "$KSRC/scripts/config" --file "$OUT/.config" -e CFI_ICALL_NORMALIZE_INTEGERS \
