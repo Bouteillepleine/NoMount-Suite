@@ -472,20 +472,10 @@ bool ghost_hidden_path(const struct path *path)
  * asking), and ghost_hidden_path() keeps its own because it is reached from hooks that
  * do not.
  */
-bool ghost_hidden_name(const char *name)
+static bool ghost_hidden_len(const char *name, size_t len)
 {
 	char (*bufp)[PATH_MAX];
-	size_t len;
 	bool hit;
-
-	if (!name || name[0] != '/')
-		return false;
-	if (!READ_ONCE(ghost_nrules))
-		return false;
-
-	len = strlen(name);
-	if (len >= PATH_MAX)
-		return false;
 
 	rcu_read_lock();
 	hit = ghost_path_rcu(name, len);
@@ -495,7 +485,8 @@ bool ghost_hidden_name(const char *name)
 
 	/* @name is kernel memory we do not own, so the strip needs a copy. */
 	bufp = get_cpu_ptr(GHOST_PATHBUF);
-	memcpy(*bufp, name, len + 1);
+	memcpy(*bufp, name, len);
+	(*bufp)[len] = '\0';
 	len = ghost_strip_ignorable(*bufp);
 	if (len) {
 		rcu_read_lock();
@@ -505,6 +496,39 @@ bool ghost_hidden_name(const char *name)
 	put_cpu_ptr(GHOST_PATHBUF);
 
 	return hit;
+}
+
+/* The same question about the first @len bytes of @name. */
+bool ghost_hidden_prefix(const char *name, size_t len)
+{
+	if (!name || name[0] != '/' || !len || len >= PATH_MAX)
+		return false;
+	if (!READ_ONCE(ghost_nrules))
+		return false;
+	return ghost_hidden_len(name, len);
+}
+
+bool ghost_hidden_name(const char *name)
+{
+	return name && ghost_hidden_prefix(name, strnlen(name, PATH_MAX));
+}
+
+/* The same question about the directory @name would be created in: an absent name's
+ * O_CREAT answers ENOENT only when that directory is missing too. */
+bool ghost_hidden_parent(const char *name)
+{
+	size_t len;
+
+	if (!name || name[0] != '/')
+		return false;
+	len = strnlen(name, PATH_MAX);
+	while (len > 1 && name[len - 1] == '/')
+		len--;
+	while (len && name[len - 1] != '/')
+		len--;
+	while (len > 1 && name[len - 1] == '/')
+		len--;
+	return len > 1 && ghost_hidden_prefix(name, len);
 }
 
 /* A module bind's SOURCE ROOT, matched in code rather than through the

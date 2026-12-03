@@ -540,6 +540,48 @@ static void hidden_ghost_checks(void)
 		close(fd);
 	say("%s opath_owner_hidden stat errno %d, O_PATH errno %d (stock ENOENT both)",
 	    es == ENOENT && eo == ENOENT ? "ok" : "bad", es, eo);
+
+	/* O_CREAT of an absent name is the directory's to refuse: root's 0755 /tmp/g. */
+	fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_creat_hidden O_CREAT errno %d, O_EXCL errno %d (stock EACCES both)",
+	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
+
+	/* A failed open never reaches the open check: only the inode the walk stopped on says
+	 * whose it is. /tmp is root's 0755, so O_CREAT there is refused. */
+	fd = open("/tmp/own", O_RDWR | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/own", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/own", O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	es = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s owner_errno_hidden O_RDWR errno %d, O_EXCL errno %d, O_CREAT errno %d (stock ENOENT, EACCES, EACCES)",
+	    e == ENOENT && eo == EACCES && es == EACCES ? "ok" : "bad", e, eo, es);
+
+	/* A hidden name under a root-only directory: searching that directory is what fails,
+	 * for this name and every sibling alike. */
+	fd = open("/tmp/q/y", O_RDONLY | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/q/zzz", O_RDONLY | O_CLOEXEC);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
+	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
 }
 
 /* What a uid on the hide list sees, from a child that has dropped to it. */
@@ -547,7 +589,7 @@ static void hidden_checks(int builtin)
 {
 	int p[2], st, fd;
 	pid_t pid;
-	char res[4096];
+	char res[8192];
 	size_t got = 0;
 
 	if (nm("block", "10123", NULL)) {
@@ -574,7 +616,12 @@ static void hidden_checks(int builtin)
 		mkdir("/tmp/own", 0755);
 		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
 			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
+		mkdir("/tmp/q", 0700);
+		fd = open("/tmp/q/y", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
 		nm("k", "g", "p+/tmp/g/x");
+		nm("k", "g", "p+/tmp/q/y");
 		nm("k", "g", "c+10777");
 	}
 	if (pipe(p))
@@ -707,7 +754,10 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "fifo_pool_hidden",
 					builtin ? NULL : "open_guard_quiet_hidden",
 					builtin ? NULL : "ghost_errno_hidden",
-					builtin ? NULL : "opath_owner_hidden" };
+					builtin ? NULL : "opath_owner_hidden",
+					builtin ? NULL : "ghost_creat_hidden",
+					builtin ? NULL : "owner_errno_hidden",
+					builtin ? NULL : "ghost_unsearchable_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
