@@ -13,6 +13,12 @@ The FIOQSIZE hunk takes one line each side for the same S_ISREG reason. FIOQSIZE
 (inode_get_bytes) answers st_blocks in bytes through nm_fioqsize_bytes(), and a SEEK_END
 byte-range lock (fs/locks.c, identical in every tree) measures from st_size through
 nm_lock_eof(): two more raw readers, in this patch so the builders need no new step.
+
+fs/namei.c: do_open() asks nm_open_gate() right after complete_walk(). Under
+openat2(RESOLVE_CACHED) the engine passes an added name to a caller its rule does not
+serve rather than fail the RCU walk with EAGAIN, and the gate answers it ahead of ENOTDIR,
+EROFS and EISDIR, as for a missing name. The hunk ends on the block's own "return error;"
+so _ghost's ghost_open.patch, applied after this one, still finds its pre-image at fuzz 0.
 Apply after nomount_kernel_integration.patch.
 
 diff --git a/fs/ioctl.c b/fs/ioctl.c
@@ -51,3 +57,19 @@ diff --git a/fs/locks.c b/fs/locks.c
 +#endif
  		break;
  	default:
+diff --git a/fs/namei.c b/fs/namei.c
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -3748,6 +3748,12 @@
+ 		error = complete_walk(nd);
+ 		if (error)
+ 			return error;
++#ifdef CONFIG_NOMOUNT
++		{ extern int nm_open_gate(const struct path *, int);
++		  error = nm_open_gate(&nd->path, op->open_flag); }
++#endif
++		if (error)
++			return error;
+ 	}
+ 	if (!(file->f_mode & FMODE_CREATED))
+ 		audit_inode(nd->name, nd->path.dentry, 0);

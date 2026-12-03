@@ -18,7 +18,7 @@
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
-#define NM_MODULE_VERSION "1.36.10"
+#define NM_MODULE_VERSION "1.36.11"
 
 #define NOMOUNT_VERSION    36
 #define NOMOUNT_HASH_BITS  12
@@ -603,5 +603,6 @@ static inline void nm_install_dentry_ops(struct dentry *dentry)
  */
 static void nm_tag_passthrough_dentry(struct dentry *dentry);
 static void nm_retag_passthrough_dentry(struct dentry *dentry);
+static void nm_keep_unserved_negative(struct dentry *dentry);
 
 #endif

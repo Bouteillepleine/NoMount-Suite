@@ -876,6 +876,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
     const char *name = dentry->d_name.name;
     size_t len = dentry->d_name.len;
     struct dentry *ret = ERR_PTR(-EOPNOTSUPP);
+    bool unserved = false;
     u32 v_hash;
 
     rcu_read_lock();
@@ -898,6 +899,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
             !(rule_info.r_path.dentry && d_backing_inode(rule_info.r_path.dentry) &&
               nm_shareable_stock(d_backing_inode(rule_info.r_path.dentry)->i_mode,
                                  &rule_info.s_path, dir->i_sb, rule_info.flags))) {
+            unserved = !(rule_info.flags & NM_FLAG_WHITEOUT);
             nm_put_rule_info(&rule_info);
             goto fallback;
         }
@@ -948,6 +950,8 @@ fallback:
          */
         if (tagged && !IS_ERR(ret))
             nm_retag_passthrough_dentry(ret ? ret : dentry);
+        if (unserved && !IS_ERR(ret))
+            nm_keep_unserved_negative(ret ? ret : dentry);
     }
 
 out:
@@ -3978,6 +3982,55 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
     return nm_reval_stale(dentry);
 }
 
+#ifdef NM_OOT_COMPANION_STUBS
+#define NM_HAVE_OPEN_GATE 0
+#else
+#define NM_HAVE_OPEN_GATE 1
+#endif
+
+/* A negative dentry under a rule name, in RCU-walk: as the ref arm answers it, valid for a
+ * caller the rule does not serve, so the walk fails there with ENOENT as for a missing name
+ * (nm_keep_unserved_negative). A caller the rule serves, a whiteout, or a name whose rule is
+ * gone re-walks. dir_node is freed through call_rcu and its children are an RCU hash, so
+ * the walker's RCU read side covers every read here. */
+static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, unsigned int len)
+{
+    struct nomount_dir_node *pdir = NULL;
+    struct nomount_child_node *child;
+    struct nm_iop *nm_iop;
+    u32 hash;
+
+    if (!dir)
+        return -ECHILD;
+    nm_iop = __get_nm(smp_load_acquire(&dir->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
+    if (nm_iop) {
+        pdir = smp_load_acquire(&nm_iop->dir_node);
+    } else if (READ_ONCE(dir->i_op) == &nm_dir_iops) {
+        struct nm_inode_info *pinfo = READ_ONCE(dir->i_private);
+
+        if (pinfo) pdir = READ_ONCE(pinfo->dir_node);
+    }
+    if (!pdir || !atomic_read(&pdir->refcount))
+        return -ECHILD;
+    hash = full_name_hash(NULL, name, len);
+    if (!(READ_ONCE(pdir->bloom_mask) & (1ULL << (hash & 63))))
+        return -ECHILD;
+    hash_for_each_possible_rcu(pdir->children_ht, child, hnode, hash) {
+        if (child->name_hash == hash && child->name_len == len && memcmp(child->name, name, len) == 0) {
+            const struct nomount_rule *rule = smp_load_acquire(&child->rule);
+            u32 rflags;
+
+            if (!nm_rule_live(rule))
+                return -ECHILD;
+            rflags = READ_ONCE(rule->flags);
+            if ((rflags & NM_FLAG_WHITEOUT) || (nm_rule_visible(rule) && !nm_uid_hidden(rflags)))
+                return -ECHILD;
+            return 1;
+        }
+    }
+    return -ECHILD;
+}
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
 static int nm_d_revalidate(struct inode *dir, const struct qstr *name, struct dentry *dentry, unsigned int flags)
 #else
@@ -3988,7 +4041,21 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
         struct inode *ino = d_inode_rcu(dentry);
         struct nm_inode_info *rinfo;
 
-        if (!ino || (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops))
+        if (!ino) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+            return nm_reval_negative_rcu(dir, name->name, name->len);
+#else
+            int r;
+
+            /* d_name and d_parent hold still under d_lock; a rename takes it. */
+            spin_lock(&dentry->d_lock);
+            r = nm_reval_negative_rcu(d_inode_rcu(dentry->d_parent),
+                                      dentry->d_name.name, dentry->d_name.len);
+            spin_unlock(&dentry->d_lock);
+            return r;
+#endif
+        }
+        if (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops)
             return -ECHILD;
         rinfo = READ_ONCE(ino->i_private);
         if (!rinfo || READ_ONCE(rinfo->gen) != (u32)atomic_read(&nm_rule_gen))
@@ -4005,12 +4072,14 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
 #ifdef LOOKUP_CACHED
                 /* RESOLVE_CACHED cannot leave RCU-walk, so a refusal here reads EAGAIN where
                  * a missing name reads ENOENT (engine-oracles-10). For the last component of
-                 * an open, nm_inode_permission() refuses with ENOENT after the walk instead.
-                 * Not a symlink (its link body would need ref-walk), not a file named with a
-                 * trailing slash (that reads ENOTDIR). A write-open still differs: EROFS or
-                 * EISDIR come before the permission hook. */
+                 * an open the answer is given after the walk instead: in-tree by
+                 * nm_open_gate() in do_open(), ahead of ENOTDIR, EROFS and EISDIR; out of
+                 * tree by nm_inode_permission(), so a file named with a trailing slash stays
+                 * here there (ENOTDIR would come first). Not a symlink: its link body would
+                 * need ref-walk. */
                 if ((flags & (LOOKUP_CACHED | LOOKUP_OPEN)) == (LOOKUP_CACHED | LOOKUP_OPEN) &&
-                    !S_ISLNK(ino->i_mode) && (S_ISDIR(ino->i_mode) || !(flags & LOOKUP_DIRECTORY)))
+                    !S_ISLNK(ino->i_mode) &&
+                    (NM_HAVE_OPEN_GATE || S_ISDIR(ino->i_mode) || !(flags & LOOKUP_DIRECTORY)))
                     return 1;
 #endif
                 return nm_absent_errno(ino, flags);
@@ -4485,6 +4554,23 @@ static void nm_retag_passthrough_dentry(struct dentry *dentry)
 
     if (drop)
         d_drop(dentry);
+}
+
+/* The negative dentry an added name's lookup leaves for a caller its rule does not serve.
+ * Stock keeps a missing name's negative dentry, and openat2(RESOLVE_CACHED) answers that
+ * from the dcache: ENOENT once anyone looked the name up, EAGAIN before. Dropped on the last
+ * dput, this one read EAGAIN after the caller's own stat(). Kept only while it carries
+ * nm_d_revalidate: nm_reval_negative_rcu() passes it for callers the rule does not serve, and
+ * a caller it does serve re-walks past it to the injected file. */
+static void nm_keep_unserved_negative(struct dentry *dentry)
+{
+#ifdef DCACHE_DONTCACHE
+    spin_lock(&dentry->d_lock);
+    if (d_is_negative(dentry) && (dentry->d_flags & DCACHE_OP_REVALIDATE) &&
+        (dentry->d_op == &nm_dops || nm_is_dops_chain(dentry->d_op)))
+        dentry->d_flags &= ~DCACHE_DONTCACHE;
+    spin_unlock(&dentry->d_lock);
+#endif
 }
 
 /* The real dir_node a possibly-virtual one hangs beneath.
@@ -8556,6 +8642,24 @@ bool nm_inode_hidden_from_caller(const struct inode *inode)
         return false;
     return nm_hidden_from_caller(inode->i_private);
 }
+
+#ifndef NM_OOT_COMPANION_STUBS
+/* The fs/namei.c do_open() hook (nomount_fionread_do_vfs_ioctl.patch), right after
+ * complete_walk(). Under openat2(RESOLVE_CACHED) nm_d_revalidate() passes an added name to a
+ * caller its rule does not serve rather than fail the walk with EAGAIN, and this answers it:
+ * ahead of do_open's ENOTDIR and may_open's EROFS and EISDIR, which come before the
+ * permission hook, so it is what a missing name gets. Any other open of such a name already
+ * failed in the walk. */
+int nm_open_gate(const struct path *path, int open_flag);
+int nm_open_gate(const struct path *path, int open_flag)
+{
+    struct inode *inode = path && path->dentry ? d_inode(path->dentry) : NULL;
+
+    if (likely(!nm_inode_hidden_from_caller(inode)))
+        return 0;
+    return nm_absent_errno(inode, (open_flag & O_CREAT) ? LOOKUP_CREATE : 0);
+}
+#endif
 
 /* The fs/ioctl.c FIONREAD hook (hookless/patches/nomount_fionread_*.patch). FIONREAD answers
  * i_size straight off the file's inode, before any of our ops run, and an engine inode is

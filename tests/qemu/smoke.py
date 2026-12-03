@@ -31,7 +31,8 @@ COMMON = [
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
-    "fionread_spin_hidden", "setlkw_pool_hidden", "hidden_unblock",
+    "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
+    "hidden_unblock",
     "del_restores", "clear_restores_listing",
 ]
 EXPECTED = {
@@ -144,6 +145,9 @@ def initramfs(args, work):
         # Three blocks where the stock file has one: FIOQSIZE tells the two copies apart.
         c.file("m/%s/etc/sub/big.bin" % r, b"M" * 12288)
         c.file("m/%s/etc/shrink.conf" % r, b"m\n")
+    # Added names for the RESOLVE_CACHED checks: one nothing served looks up, one it holds open.
+    c.file("m/v/etc/cold.conf", b"cold\n")
+    c.file("m/v/etc/warm.conf", b"warm\n")
     c.file("init", read(init), 0o755)
     c.file("bin/nm", read(args.nm), 0o755)
     c.file("victim.erofs", read(erofs))

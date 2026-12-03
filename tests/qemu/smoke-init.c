@@ -585,9 +585,46 @@ static void hidden_ghost_checks(void)
 }
 
 /* What a uid on the hide list sees, from a child that has dropped to it. */
+struct nm_open_how {
+	unsigned long long flags, mode, resolve;
+};
+
+static int cached_open_errno(const char *path, int flags)
+{
+	struct nm_open_how h = { .flags = (unsigned long long)(flags | O_CLOEXEC), .resolve = 0x20 };
+	long fd = syscall(437, AT_FDCWD, path, &h, sizeof(h));	/* openat2, RESOLVE_CACHED */
+
+	if (fd < 0)
+		return errno;
+	close((int)fd);
+	return 0;
+}
+
+/* openat2(RESOLVE_CACHED) answers from the dcache alone, and a name hidden from this caller
+ * must read what a missing one does after the same stat(). That is ENOENT for O_RDONLY, which
+ * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. */
+static void cached_open_check(const char *check_name, const char *hidden, const char *missing)
+{
+	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
+	char got[64];
+	size_t o = 0;
+	struct stat s;
+	int i, ok = 1;
+
+	stat(hidden, &s);
+	stat(missing, &s);
+	for (i = 0; i < 3; i++) {
+		int a = cached_open_errno(hidden, fl[i]), b = cached_open_errno(missing, fl[i]);
+
+		ok &= a == b && (i || b == ENOENT);
+		o += snprintf(got + o, sizeof(got) - o, " %d/%d", a, b);
+	}
+	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+}
+
 static void hidden_checks(int builtin)
 {
-	int p[2], st, fd;
+	int p[2], st, fd, warm;
 	pid_t pid;
 	char res[8192];
 	size_t got = 0;
@@ -604,7 +641,17 @@ static void hidden_checks(int builtin)
 		close(fd);
 	}
 	nm("add", "/v/etc/shrink.conf", "/m/v/etc/shrink.conf");
+	/* Cold: nothing served looks it up before the hidden child. Warm: a served open holds
+	 * the engine's dentry while the child asks. */
+	nm("add", "/v/etc/cold.conf", "/m/v/etc/cold.conf");
+	nm("add", "/v/etc/warm.conf", "/m/v/etc/warm.conf");
+	warm = open("/v/etc/warm.conf", O_RDONLY | O_CLOEXEC);
+	if (warm < 0)
+		say("NMSMOKE INFO served open of /v/etc/warm.conf: %s", strerror(errno));
 	if (!builtin) {
+		/* What `nomount ghost sync` adds for every rule target. */
+		nm("k", "g", "p+/v/etc/cold.conf");
+		nm("k", "g", "p+/v/etc/warm.conf");
 		mkdir("/tmp/g", 0755);
 		fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0);
 		if (fd >= 0) {
@@ -653,6 +700,8 @@ static void hidden_checks(int builtin)
 		} else {
 			say("bad lock_dir_hidden open /v/etc: %s", strerror(errno));
 		}
+		cached_open_check("cached_cold_hidden", "/v/etc/cold.conf", "/v/etc/never-cold.conf");
+		cached_open_check("cached_warm_hidden", "/v/etc/warm.conf", "/v/etc/never-warm.conf");
 		n = slurp("/v/etc/hosts", buf, sizeof(buf));
 		say("%s hidden_stock_bytes read %ld bytes", same(buf, n, stock_hosts) ? "ok" : "bad", n);
 		e = stat("/v/etc/hosts", &s) ? errno : 0;
@@ -750,7 +799,7 @@ static void hidden_checks(int builtin)
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected",
 					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
 					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
-					"setlkw_pool_hidden",
+					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
 					builtin ? NULL : "fifo_pool_hidden",
 					builtin ? NULL : "open_guard_quiet_hidden",
 					builtin ? NULL : "ghost_errno_hidden",
@@ -791,6 +840,10 @@ static void hidden_checks(int builtin)
 		check("open_guard_no_trunc", !stat("/tmp/g/x", &s) && s.st_size == 5,
 		      "/tmp/g/x is %lld bytes after the hidden open(O_TRUNC), was 5", (long long)s.st_size);
 	}
+	if (warm >= 0)
+		close(warm);
+	nm("del", "/v/etc/cold.conf", NULL);
+	nm("del", "/v/etc/warm.conf", NULL);
 	nm("del", "/v/etc/shrink.conf", NULL);
 	check("hidden_unblock", nm("unblock", "10123", NULL) == 0, "nm unblock failed");
 }
