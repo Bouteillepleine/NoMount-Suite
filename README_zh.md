@@ -30,7 +30,7 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 ## 防卡开机
 
-连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前重启四次）也会立即停用。在 Recovery 中手动停用：
+连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次，即重启三次）也会立即停用。在 Recovery 中手动停用：
 
 ```sh
 mkdir -p /data/adb/nomount && touch /data/adb/nomount/disabled

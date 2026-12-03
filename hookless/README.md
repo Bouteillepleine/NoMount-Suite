@@ -40,7 +40,8 @@ off outside an investigation.
 
 One integration patch, plus one of the two size-hook patches, covers 4.9 through 6.18. Its own header explains why the anchors are
 where they are, and `.github/workflows/hookless-matrix.yml` applies it to
-all ten trees on every push that touches `hookless/` and asserts each hunk lands inside the function it
+all ten trees on every push and pull request to main or prerelease that touches
+`hookless/`, and on every release, and asserts each hunk lands inside the function it
 is meant for. Read the matrix run rather than hand-checking the result.
 
 ## What the patch covers, and what it does not
