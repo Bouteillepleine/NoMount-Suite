@@ -26,4 +26,9 @@ bool ghost_uid_task_hidden(u32 uid);
 int ghost_ctl(const char *buf, size_t count);
 int ghost_get_rule(int idx, char *out, size_t outsz);
 
+#ifdef MODULE
+int ghost_pathbuf_init(void);
+void ghost_pathbuf_exit(void);
+#endif
+
 #endif

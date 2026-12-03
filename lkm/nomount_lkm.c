@@ -21,6 +21,7 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/errno.h>
+#include <linux/version.h>
 #include "nm_oot.h"
 #include "nm_maps_spoof.h"
 #include "nm_xattr_guard.h"
@@ -111,14 +112,44 @@ static int nm_guard_n;
 static int nm_guard_ok;
 static int nm_guard_na;
 
+/* The guards' per-cpu path buffers, which a module cannot declare statically: see
+ * ghost_pathbuf in ghost.c. */
+static void nm_lkm_bufs_exit(void)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	pathhide_pathbuf_exit();
+#endif
+	ghost_pathbuf_exit();
+}
+
+static int nm_lkm_bufs_init(void)
+{
+	int rc = ghost_pathbuf_init();
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	if (!rc)
+		rc = pathhide_pathbuf_init();
+#endif
+	if (rc) {
+		pr_err("nomount: no per-cpu memory for the guards' path buffers\n");
+		nm_lkm_bufs_exit();
+	}
+	return rc;
+}
+
 #undef fs_initcall
 #define fs_initcall(fn)							\
 	static int __init nm_lkm_init(void)				\
 	{								\
-		int rc = fn();						\
+		int rc = nm_lkm_bufs_init();				\
 									\
 		if (rc)							\
 			return rc;					\
+		rc = fn();						\
+		if (rc) {						\
+			nm_lkm_bufs_exit();				\
+			return rc;					\
+		}							\
 		NM_GUARD("maps",     nm_maps_spoof_init());		\
 		NM_GUARD("xattr",    nm_xattr_guard_init());		\
 		NM_GUARD("mount",    nm_mount_filter_init());		\
@@ -159,6 +190,7 @@ static int nm_guard_na;
 		nm_maps_spoof_exit();					\
 		nm_defer_exit();					\
 		fn();							\
+		nm_lkm_bufs_exit();					\
 	}								\
 	static const int nm_lkm_teardown_built = 1
 

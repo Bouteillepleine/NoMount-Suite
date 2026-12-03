@@ -9,4 +9,8 @@ int nm_pathhide_get_rule_fwd(int idx, char *out, size_t outsz);
 int nm_pathhide_probes_init(void);
 void nm_pathhide_probes_exit(void);
 
+/* pathhide.c's, likewise; pathhide.c is built on 5.10 and later only. */
+int pathhide_pathbuf_init(void);
+void pathhide_pathbuf_exit(void);
+
 #endif
