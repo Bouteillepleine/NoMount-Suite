@@ -438,7 +438,7 @@ static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * the note on ghost_hidden_name() for what it does NOT cover (relative names).
 	 */
 	ctx->hide = ghost_hidden_name(*fname);
-	/* Any other open is asked about at security_file_open (or its fsnotify_perm call where
+	/* Any other open is asked about at security_file_open (or do_dentry_open's entry where
 	 * that is inlined), before ->open can sleep (a FIFO with no writer) and pin an instance
 	 * here. O_PATH never gets that far. */
 	if (!ctx->hide && !(ctx->oflags & O_PATH) && READ_ONCE(nm_gp_fopen_live))
@@ -559,31 +559,43 @@ static int nm_gp_fopen_entry(struct kretprobe_instance *ri, struct pt_regs *regs
 	return ctx->err ? 0 : 1;
 }
 
-/* Where LTO inlined security_file_open (android12/13-5.10, android13/14-5.15 GKI), its
- * out-of-line copy has no caller and a probe on it never fires. What remains of it on the
- * open path is a call to fsnotify_perm(file, MAY_OPEN), but fsnotify_perm also serves
- * every read() and write() through rw_verify_area, so the probe goes on that call
- * instruction instead. A refusal skips the call and hands back the errno it would have. */
-static int nm_gp_fopen_site_pre(struct kprobe *p, struct pt_regs *regs)
+static int nm_gp_fopen_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
+	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
+
+	regs->regs[0] = (unsigned long)(long)ctx->err;
+	return 0;
+}
+
+/* Where LTO inlined security_file_open (android12/13-5.10, android13/14-5.15 GKI), its
+ * out-of-line copy has no caller and a probe on it never fires. Its fsnotify_perm call
+ * cannot be probed either: fsnotify_perm also serves every read() and write(), and arm64
+ * refuses a probe on the call instruction when a casal sits before it in the function.
+ * do_dentry_open is still a real function there and every open runs through it, so the
+ * probe goes on its entry. A refusal returns straight to the caller with the errno, before
+ * do_dentry_open has taken anything to put back. */
+static int nm_gp_dopen_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct file *file = (struct file *)regs->regs[0];
 	int err;
 
-	if ((int)regs->regs[1] != MAY_OPEN)
+	if (!file || (file->f_flags & O_PATH))
 		return 0;
-	err = nm_gp_fopen_verdict((struct file *)regs->regs[0]);
+	err = nm_gp_fopen_verdict(file);
 	if (!err)
 		return 0;
 	regs->regs[0] = (unsigned long)(long)err;
-	regs->pc += 4;
+	regs->pc = regs->regs[30];
 	return 1;
 }
 
-#define NM_GP_SITES_MAX 4
-static struct kprobe nm_gp_site[NM_GP_SITES_MAX];
-static int nm_gp_nsites;
+static struct kprobe nm_gp_dopen = { .pre_handler = nm_gp_dopen_pre };
+static bool nm_gp_dopen_armed;
 
-/* Every function the open path can reach do_dentry_open's body in, inlined or not. */
-static const char * const nm_gp_open_hosts[] = { "do_dentry_open", "vfs_open", "finish_open" };
+/* The open path's functions, and do_dentry_open last: where its body can end up inlined. */
+static const char * const nm_gp_open_hosts[] = { "path_openat", "vfs_open", "finish_open",
+						 "do_dentry_open" };
+#define NM_GP_HOST_DOPEN (ARRAY_SIZE(nm_gp_open_hosts) - 1)
 
 static char nm_gp_symbuf[KSYM_SYMBOL_LEN];
 
@@ -617,14 +629,17 @@ static unsigned long nm_gp_sym_addr(const char *name)
 	return addr;
 }
 
-/* Read the open path's own code: does it call security_file_open, and where does it call
- * fsnotify_perm directly? False when a host held more call sites than there is room for. */
-static bool nm_gp_fopen_scan(bool *callee)
+enum nm_gp_fopen_mode { NM_GP_FOPEN_NONE, NM_GP_FOPEN_CALLEE, NM_GP_FOPEN_DOPEN };
+
+/* Read the open path's own code for the calls the open check makes. A bl to
+ * security_file_open means it is out of line and probing it covers every open, as long
+ * as no host also holds an inlined copy, which shows as a direct bl to fsnotify_perm.
+ * Where only do_dentry_open holds that, its entry is the one place every open passes. */
+static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
 {
+	bool sfo = false, fsn_elsewhere = false, fsn_dopen = false;
 	size_t h;
 
-	*callee = false;
-	nm_gp_nsites = 0;
 	for (h = 0; h < ARRAY_SIZE(nm_gp_open_hosts); h++) {
 		unsigned long host = nm_gp_sym_addr(nm_gp_open_hosts[h]);
 		unsigned long off, size, pc;
@@ -633,6 +648,8 @@ static bool nm_gp_fopen_scan(bool *callee)
 		    off > host || size > SZ_16K)
 			continue;
 		host -= off;
+		if (h == NM_GP_HOST_DOPEN)
+			nm_gp_dopen.addr = (kprobe_opcode_t *)host;
 		for (pc = host; pc + 4 <= host + size; pc += 4) {
 			u32 insn = le32_to_cpu(*(const __le32 *)pc);
 			unsigned long to;
@@ -640,44 +657,17 @@ static bool nm_gp_fopen_scan(bool *callee)
 			if ((insn & 0xfc000000) != 0x94000000)
 				continue;
 			to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
-			if (nm_gp_sym_is(to, "security_file_open", &off, &size) && !off) {
-				*callee = true;
-			} else if (nm_gp_sym_is(to, "fsnotify_perm", &off, &size) && !off) {
-				if (nm_gp_nsites == NM_GP_SITES_MAX) {
-					nm_gp_nsites = 0;
-					return false;
-				}
-				nm_gp_site[nm_gp_nsites].addr = (kprobe_opcode_t *)pc;
-				nm_gp_site[nm_gp_nsites].pre_handler = nm_gp_fopen_site_pre;
-				nm_gp_nsites++;
-			}
+			if (nm_gp_sym_is(to, "security_file_open", &off, &size) && !off)
+				sfo = true;
+			else if (nm_gp_sym_is(to, "fsnotify_perm", &off, &size) && !off)
+				*(h == NM_GP_HOST_DOPEN ? &fsn_dopen : &fsn_elsewhere) = true;
 		}
 	}
-	return true;
-}
-
-static int nm_gp_fopen_sites_arm(void)
-{
-	int i, rc;
-
-	for (i = 0; i < nm_gp_nsites; i++) {
-		rc = register_kprobe(&nm_gp_site[i]);
-		if (rc) {
-			while (i--)
-				unregister_kprobe(&nm_gp_site[i]);
-			nm_gp_nsites = 0;
-			return rc;
-		}
-	}
-	return 0;
-}
-
-static int nm_gp_fopen_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
-
-	regs->regs[0] = (unsigned long)(long)ctx->err;
-	return 0;
+	if (sfo && !fsn_dopen && !fsn_elsewhere)
+		return NM_GP_FOPEN_CALLEE;
+	if (!sfo && fsn_dopen && !fsn_elsewhere && nm_gp_dopen.addr)
+		return NM_GP_FOPEN_DOPEN;
+	return NM_GP_FOPEN_NONE;
 }
 
 /* maxactive is the number of concurrent in-flight calls a kretprobe can shadow.
@@ -825,8 +815,9 @@ static bool nm_gp_armed[ARRAY_SIZE(nm_gp_krp)];
 int nm_ghost_probes_init(void)
 {
 	size_t i;
-	int armed = 0, site_rc = 0;
-	bool callee, scan_ok, live;
+	int armed = 0, dopen_rc = 0;
+	enum nm_gp_fopen_mode mode;
+	bool live;
 
 	/* A misindexed alias would probe an unrelated function with these handlers, which
 	 * is worse than not probing at all. BUILD_BUG_ON rather than static_assert: the
@@ -835,12 +826,12 @@ int nm_ghost_probes_init(void)
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_alt) != ARRAY_SIZE(nm_gp_krp));
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_surface) != ARRAY_SIZE(nm_gp_krp));
 
-	scan_ok = nm_gp_fopen_scan(&callee);
+	mode = nm_gp_fopen_scan();
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		const char *want = nm_gp_krp[i].kp.symbol_name;
 		int rc;
 
-		if (i == NM_GP_FOPEN && !callee) {
+		if (i == NM_GP_FOPEN && mode != NM_GP_FOPEN_CALLEE) {
 			nm_gp_armed[i] = false;
 			continue;
 		}
@@ -866,19 +857,20 @@ int nm_ghost_probes_init(void)
 		armed++;
 	}
 
-	if (nm_gp_nsites) {
-		site_rc = nm_gp_fopen_sites_arm();
-		if (!site_rc && !callee)
+	if (mode == NM_GP_FOPEN_DOPEN) {
+		dopen_rc = register_kprobe(&nm_gp_dopen);
+		nm_gp_dopen_armed = !dopen_rc;
+		if (nm_gp_dopen_armed)
 			nm_say("nomount: ghost guard: security_file_open is inlined on this kernel; "
-				"probed %d fsnotify_perm call(s) on the open path instead\n", nm_gp_nsites);
+				"probed do_dentry_open instead\n");
 	}
-	/* Plain opens are left to this guard only when every call the open path makes is probed;
-	 * otherwise do_filp_open refuses them after the fact, which leaks but never lets one through. */
-	live = scan_ok && !site_rc && (callee ? nm_gp_armed[NM_GP_FOPEN] : nm_gp_nsites > 0);
-	if (!live && !(callee && !nm_gp_armed[NM_GP_FOPEN]))
-		pr_warn("nomount: ghost guard: no probe-able security_file_open call on the open path (%d). %s.\n",
-			site_rc, nm_gp_surface[NM_GP_FOPEN]);
-	if (live && !nm_gp_armed[NM_GP_FOPEN])
+	/* Plain opens are left to this guard only when it sees every one; otherwise
+	 * do_filp_open refuses them after the fact, which leaks but never lets one through. */
+	live = nm_gp_armed[NM_GP_FOPEN] || nm_gp_dopen_armed;
+	if (!live && mode != NM_GP_FOPEN_CALLEE)
+		pr_warn("nomount: ghost guard: no probe-able open check on this kernel (mode %d, %d). %s.\n",
+			mode, dopen_rc, nm_gp_surface[NM_GP_FOPEN]);
+	if (nm_gp_dopen_armed)
 		armed++;
 	WRITE_ONCE(nm_gp_fopen_live, live);
 
@@ -898,8 +890,10 @@ void nm_ghost_probes_exit(void)
 	size_t i;
 
 	WRITE_ONCE(nm_gp_fopen_live, false);
-	while (nm_gp_nsites)
-		unregister_kprobe(&nm_gp_site[--nm_gp_nsites]);
+	if (nm_gp_dopen_armed) {
+		nm_gp_dopen_armed = false;
+		unregister_kprobe(&nm_gp_dopen);
+	}
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		if (!nm_gp_armed[i])
 			continue;
