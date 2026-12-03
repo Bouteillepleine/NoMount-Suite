@@ -59,6 +59,7 @@ jobs:
   publish:
     needs: [build, engine]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment: release
     permissions:
       contents: write
