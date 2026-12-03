@@ -468,6 +468,10 @@ fn absent_to(uid: u32, paths: &[PathBuf]) -> Option<Vec<bool>> {
     if paths.is_empty() {
         return Some(Vec::new());
     }
+    // An inherited app filter kills the child on setgroups: no answer, one tombstone.
+    if uid != unsafe { libc::getuid() } && crate::audit::probe_blocked_reason().is_some() {
+        return None;
+    }
     let cpaths: Vec<std::ffi::CString> = paths
         .iter()
         .map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()).ok())
@@ -657,6 +661,15 @@ fn push(nm: &Nm, kind: char, items: &[String], out: &mut Summary) {
     for part in chunks(&stale) {
         let _ = nm.ghost_ctl(&format!("{kind}~{part}"));
     }
+}
+
+/// How many live injected paths the first hidden uid cannot see, i.e. what the cloak has
+/// to hide. `None`: the tables or the probe could not be read.
+pub(crate) fn ghostable_count(nm: &Nm) -> Option<usize> {
+    let uids = ghost_uids(&nm.uid_list_live().ok()?);
+    let probe = *uids.first()?;
+    let cands = candidates(&nm.list().ok()?);
+    Some(absent_to(probe, &cands)?.into_iter().filter(|a| *a).count())
 }
 
 pub fn sync(nm: &Nm) -> Result<Option<Summary>> {

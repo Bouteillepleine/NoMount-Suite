@@ -280,6 +280,12 @@ fn parse_ghost_tables(txt: &str) -> (Vec<PathBuf>, Vec<u32>) {
     (paths, uids)
 }
 
+fn first_child(dir: &Path) -> Option<PathBuf> {
+    let mut names: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    names.sort();
+    names.into_iter().next()
+}
+
 /// `c <uid>` rows: the uid-conceal table the kernel lists after the ghost tables.
 fn ghost_conceal_rows(txt: &str) -> usize {
     txt.lines()
@@ -1828,9 +1834,27 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     attempted: order.len().min(SAMPLE),
                     ..GhostSample::default()
                 };
-                for p in order.into_iter().take(SAMPLE) {
-                    let own = !engine_targets.contains(p);
+                for listed in order.into_iter().take(SAMPLE) {
+                    let own = !engine_targets.contains(listed);
                     sample.own_listed += usize::from(own);
+                    // A `/dir/` rule hides what is inside, never the directory itself.
+                    let dir_rule =
+                        std::os::unix::ffi::OsStrExt::as_bytes(listed.as_os_str()).ends_with(b"/");
+                    let child;
+                    let p = if dir_rule {
+                        match first_child(listed) {
+                            Some(c) => {
+                                child = c;
+                                &child
+                            }
+                            None => {
+                                sample.no_control += 1;
+                                continue;
+                            }
+                        }
+                    } else {
+                        listed
+                    };
                     // The control: an entry root cannot see either (a match pattern such as
                     // `/adb/modules/`) is absent for everyone and proves nothing about the cloak.
                     if own {
@@ -1865,6 +1889,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 // "nothing to inject" reported N/A on a device that had plenty to cloak.
                 let nothing_injected =
                     !plan.iter().any(|e| e.kind == PlanKind::Inject) && gpaths.is_empty();
+                // Replacements and public paths are served stock to a hidden app, not absent:
+                // with nothing else injected the cloak has nothing to hide.
+                let nothing_to_cloak = !nothing_hidden
+                    && !hide_list_unreadable
+                    && !nothing_injected
+                    && gpaths.is_empty()
+                    && crate::ghost::ghostable_count(&nm) == Some(0);
                 f.push(Finding {
                     // The level has to follow the same reasoning as the text below it. An
                     // unreadable hide list used to print "not a pass, and not a nothing-to-test
@@ -1872,7 +1903,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     // unmeasured, so the report still claimed to be complete.
                     level: if hide_list_unreadable {
                         Level::Unmeasured
-                    } else if nothing_hidden || nothing_injected {
+                    } else if nothing_hidden || nothing_injected || nothing_to_cloak {
                         Level::NotApplicable
                     } else {
                         Level::Unmeasured
@@ -1885,6 +1916,11 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     } else if hide_list_unreadable {
                         "the hide list could not be read, so whether anything should be cloaked \
                          is unknown: not a pass, and not a \"nothing to test\" either."
+                            .to_string()
+                    } else if nothing_to_cloak {
+                        "every path the Suite serves is a replacement or public, which hidden \
+                         apps already get as the stock file, so the existence cloak has nothing \
+                         to hide. Nothing to test."
                             .to_string()
                     } else {
                         format!(
@@ -2451,6 +2487,15 @@ hosts_file=/system/etc/hosts.d/x
                 "{helper} is only reached through a `.`, and the report has to say so"
             );
         }
+    }
+
+    #[test]
+    fn a_dir_rule_is_sampled_through_its_first_child() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(first_child(d.path()), None);
+        std::fs::write(d.path().join("b"), "").unwrap();
+        std::fs::write(d.path().join("a"), "").unwrap();
+        assert_eq!(first_child(d.path()), Some(d.path().join("a")));
     }
 
     #[test]
