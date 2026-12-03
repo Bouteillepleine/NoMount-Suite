@@ -1744,7 +1744,8 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     check: "engine too old for apkscope",
                     detail: format!(
                         "engine v{engine_v}: apkscope needs per-rule uid scopes (v{}), so \
-                         absorbed APKs are not served. Update the kernel, or empty apkscope.",
+                         absorbed APK binds are left mounted. Update the kernel, or empty \
+                         apkscope.",
                         crate::nm::caps::UID_SCOPE
                     ),
                 })

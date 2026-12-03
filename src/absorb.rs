@@ -265,12 +265,32 @@ fn apk_scope_cached() -> &'static std::result::Result<Vec<u32>, String> {
 }
 
 /// Why a bind over an installed APK must stay mounted: add_rule refuses every APK while
-/// apkscope is unresolvable, so unmounting it would put the stock APK back.
-fn apk_scope_blocks(target: &Path) -> Option<String> {
-    if !target.starts_with("/data/app/") {
+/// apkscope is unresolvable, and nm refuses its scoped add on an engine without uid
+/// scopes, so unmounting it would put the stock APK back.
+fn apk_scope_blocks(target: &Path, engine: u32) -> Option<String> {
+    let scope = apk_scope_cached().as_deref().map_err(String::as_str);
+    apk_blocks(target.starts_with("/data/app/"), scope, engine)
+}
+
+fn apk_blocks(
+    is_data_app: bool,
+    scope: std::result::Result<&[u32], &str>,
+    engine: u32,
+) -> Option<String> {
+    if !is_data_app {
         return None;
     }
-    apk_scope_cached().as_ref().err().cloned()
+    match scope {
+        Err(e) => Some(format!(
+            "{} could not be resolved ({e})",
+            crate::blocklist::APKSCOPE_PATH
+        )),
+        Ok(deny) if !deny.is_empty() && engine < crate::nm::caps::UID_SCOPE => Some(format!(
+            "engine v{engine} has no per-rule uid scopes (v{}), which apkscope needs",
+            crate::nm::caps::UID_SCOPE
+        )),
+        Ok(_) => None,
+    }
 }
 
 /// Install an injection, scoped when the target is an APK and the operator opted in by
@@ -2175,7 +2195,8 @@ fn merge_absorbed(all: &mut Vec<(PathBuf, PathBuf)>, fresh: Vec<(PathBuf, PathBu
 pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> {
     let _pass = if dry_run { None } else { crate::mount::pass_lock() };
     let nm = Nm::new();
-    nm.version()
+    let engine_v = nm
+        .version()
         .context("hookless NoMount engine not responding")?;
 
     // NEITHER half of this pass may run against an opt-out list we could not read. absorb
@@ -2432,13 +2453,12 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> 
         if pops > 1 {
             stacks.insert(c.target.clone());
         }
-        if let Some(why) = apk_scope_blocks(&c.target) {
+        if let Some(why) = apk_scope_blocks(&c.target, engine_v) {
             eprintln!(
-                "nomount: LEAK {} <- {} stays mounted: {} could not be resolved ({why}), so \
-                 the APK could not be re-served after the unmount",
+                "nomount: LEAK {} <- {} stays mounted: {why}, so the APK could not be \
+                 re-served after the unmount",
                 c.target.display(),
-                c.source.display(),
-                crate::blocklist::APKSCOPE_PATH
+                c.source.display()
             );
             leaking += 1;
             held += 1;
@@ -2814,6 +2834,17 @@ mod tests {
         assert_eq!(super::overlay_layer_paths("/a\\072x:/b"), ["/a:x", "/b"]);
         assert_eq!(super::overlay_layer_paths("/a\\134:x:/b"), ["/a:x", "/b"]);
         assert_eq!(super::overlay_layer_paths("/a\\040b"), ["/a b"]);
+    }
+
+    #[test]
+    fn an_apk_bind_stays_mounted_where_its_rule_cannot_be_added() {
+        use super::apk_blocks;
+        let v = crate::nm::caps::UID_SCOPE;
+        assert!(apk_blocks(true, Ok(&[10123]), v - 2).is_some(), "scoped add on an old engine");
+        assert!(apk_blocks(true, Err("pm failed"), v).is_some(), "unresolvable apkscope");
+        assert!(apk_blocks(true, Ok(&[]), v - 2).is_none(), "no apkscope: an unscoped add");
+        assert!(apk_blocks(true, Ok(&[10123]), v).is_none());
+        assert!(apk_blocks(false, Ok(&[10123]), v - 2).is_none(), "not under /data/app");
     }
 
     #[test]
