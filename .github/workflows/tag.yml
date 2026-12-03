@@ -74,7 +74,8 @@ jobs:
             # not reached that step yet: neither is a failed run.
             tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq '.sha' 2>/dev/null || true)
             on_main=$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${tag_sha:-$tag}" --jq '.status' 2>/dev/null || echo unknown)
-            running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$tag" \
+            # Any release.yml run, not only one on the tag: a dispatched run's branch is main.
+            running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml \
                         --json status -q '[.[] | select(.status != "completed")] | length' 2>/dev/null || echo 0)
             if [ "$on_main" = ahead ] || [ "$on_main" = diverged ]; then
               echo "::notice::$tag (${tag_sha:-?}) is not on main, so update.json stays where it is."

@@ -829,6 +829,9 @@ fn band_side(lo: u64, hi: u64, ino: u64) -> Option<(&'static str, u64)> {
     None
 }
 
+/// Entries of any type a stock range walk reads before it stops.
+const STOCK_SCAN_CAP: usize = 20_000;
+
 /// Walk `parent`'s subtree and record the lowest and highest STOCK directory inode per
 /// device, bounded so a deep partition cannot turn this into a full scan.
 ///
@@ -841,8 +844,10 @@ fn band_side(lo: u64, hi: u64, ino: u64) -> Option<(&'static str, u64)> {
 ///
 /// So "above" means above what the filesystem has actually issued. Below the lowest number
 /// in play stays a tell at any depth: nothing legitimate places there.
-fn stock_dev_range(parent: &Path, engine_dirs: &[PathBuf]) -> HashMap<u64, (u64, u64)> {
-    const CAP: usize = 20_000;
+///
+/// The bool says the walk finished. One stopped at the cap read only part of the range, so
+/// a number outside it is not evidence.
+fn stock_dev_range(parent: &Path, engine_dirs: &[PathBuf]) -> (HashMap<u64, (u64, u64)>, bool) {
     let mut out: HashMap<u64, (u64, u64)> = HashMap::new();
     let mut queue: Vec<PathBuf> = vec![parent.to_path_buf()];
     let mut seen = 0usize;
@@ -850,8 +855,8 @@ fn stock_dev_range(parent: &Path, engine_dirs: &[PathBuf]) -> HashMap<u64, (u64,
     while let Some(dir) = queue.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
-            if seen >= CAP {
-                return out;
+            if seen >= STOCK_SCAN_CAP {
+                return (out, false);
             }
             seen += 1;
             let p = e.path();
@@ -876,23 +881,27 @@ fn stock_dev_range(parent: &Path, engine_dirs: &[PathBuf]) -> HashMap<u64, (u64,
             }
         }
     }
-    out
+    (out, true)
 }
 
 /// The lowest and highest stock directory inode on `dev` under `root`, descending only
 /// into directories on that device, so climbing to a mount root such as `/` does not walk
-/// /proc or /data. Same cap as `stock_dev_range`.
-fn stock_range_on_dev(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> Option<(u64, u64)> {
+/// /proc or /data. At most `limit` entries; the bool says the walk finished.
+fn stock_range_on_dev(
+    root: &Path,
+    dev: u64,
+    engine_dirs: &[PathBuf],
+    limit: usize,
+) -> (Option<(u64, u64)>, bool) {
     use std::os::unix::fs::MetadataExt;
-    const CAP: usize = 20_000;
     let mut range: Option<(u64, u64)> = None;
     let mut queue: Vec<PathBuf> = vec![root.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = queue.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
-            if seen >= CAP {
-                return range;
+            if seen >= limit {
+                return (range, false);
             }
             seen += 1;
             let p = e.path();
@@ -911,7 +920,26 @@ fn stock_range_on_dev(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> Option<
             });
         }
     }
-    range
+    (range, true)
+}
+
+/// A stock range read at an ancestor, with what it takes to judge against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AncestorRange {
+    lo: u64,
+    hi: u64,
+    /// The walk finished: a number outside the range is outside what the mount issued.
+    complete: bool,
+    /// Synthesized dirs on the same device under that ancestor. Each took a number from the
+    /// counter that issued the range, whichever parent it sits in.
+    ours: u64,
+}
+
+fn ours_under(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> u64 {
+    engine_dirs
+        .iter()
+        .filter(|e| e.starts_with(root) && dev_ino_of(e).map(|(d, _)| d) == Some(dev))
+        .count() as u64
 }
 
 /// A synthesized directory whose parent holds no stock directory - the engine's own
@@ -923,16 +951,22 @@ fn ancestor_stock_range(
     parent: &Path,
     dev: u64,
     engine_dirs: &[PathBuf],
-    cache: &mut HashMap<PathBuf, Option<(u64, u64)>>,
-) -> Option<(u64, u64)> {
+    cache: &mut HashMap<PathBuf, Option<AncestorRange>>,
+) -> Option<AncestorRange> {
     let mut cur = parent.parent();
     while let Some(a) = cur {
         if dev_ino_of(a).map(|(d, _)| d) != Some(dev) {
             return None;
         }
-        let r = *cache
-            .entry(a.to_path_buf())
-            .or_insert_with(|| stock_range_on_dev(a, dev, engine_dirs));
+        let r = *cache.entry(a.to_path_buf()).or_insert_with(|| {
+            let (range, complete) = stock_range_on_dev(a, dev, engine_dirs, STOCK_SCAN_CAP);
+            range.map(|(lo, hi)| AncestorRange {
+                lo,
+                hi,
+                complete,
+                ours: ours_under(a, dev, engine_dirs),
+            })
+        });
         if r.is_some() {
             return r;
         }
@@ -944,9 +978,10 @@ fn ancestor_stock_range(
 fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
     let mut outliers = Vec::new();
     let mut unranged = Vec::new();
+    let mut capped = Vec::new();
     let mut examined = 0usize;
     let mut unread = 0usize;
-    let mut ancestors: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
+    let mut ancestors: HashMap<PathBuf, Option<AncestorRange>> = HashMap::new();
     let subjects: Vec<PathBuf> =
         targets.iter().chain(engine_dirs.iter()).cloned().collect();
     // Not gated on fs_type == "overlay" any more.
@@ -1000,7 +1035,7 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
             continue;
         }
         // What the filesystem has issued, from the subtree, not just the direct children.
-        let subtree = stock_dev_range(&parent, engine_dirs);
+        let (subtree, subtree_complete) = stock_dev_range(&parent, engine_dirs);
         // Each directory we placed on this dev legitimately consumes one number from the
         // mount's counter, so being that many above what stock shows is still consistent
         // with counter issuance rather than evidence of anything.
@@ -1010,12 +1045,15 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
         }
         let mut ranged = false;
         for (p, d, i) in dirs {
-            let (lo, sm) = match (stock_max.get(&d), subtree.get(&d)) {
-                (Some(&sm), _) => (stock_min.get(&d).copied().unwrap_or(0), sm),
-                (None, Some(&(a, b))) => (a, b),
+            let own = ours_per_dev.get(&d).copied().unwrap_or(0);
+            let (lo, sm, complete, slack) = match (stock_max.get(&d), subtree.get(&d)) {
+                (Some(&sm), _) => {
+                    (stock_min.get(&d).copied().unwrap_or(0), sm, subtree_complete, own)
+                }
+                (None, Some(&(a, b))) => (a, b, subtree_complete, own),
                 (None, None) => {
                     match ancestor_stock_range(&parent, d, engine_dirs, &mut ancestors) {
-                        Some(r) => r,
+                        Some(r) => (r.lo, r.hi, r.complete, r.ours),
                         None => {
                             unranged.push(format!("{} dev {d}", p.display()));
                             continue;
@@ -1028,22 +1066,27 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
             // next one it would issue sits above the siblings and is not a tell.
             let (dev_lo, dev_hi) = subtree.get(&d).copied().unwrap_or((lo, sm));
             let lo = lo.min(if dev_lo > 0 { dev_lo } else { lo });
-            let slack = ours_per_dev.get(&d).copied().unwrap_or(0);
             let hi = sm.max(dev_hi).saturating_add(slack);
-            ranged = true;
-            if let Some((side, dist)) = band_side(lo, hi, i) {
-                outliers.push(format!(
-                    "{} ino={i} is {dist} {side} every stock directory on dev {d} \
-                     ({lo}..{hi}), so one filtered find returns it alone",
-                    p.display()
-                ));
+            match band_side(lo, hi, i) {
+                None => ranged = true,
+                // Outside a range the walk did not finish is outside what was read, not
+                // outside what the mount issued.
+                Some(_) if !complete => capped.push(format!("{} ino={i} dev {d}", p.display())),
+                Some((side, dist)) => {
+                    ranged = true;
+                    outliers.push(format!(
+                        "{} ino={i} is {dist} {side} every stock directory on dev {d} \
+                         ({lo}..{hi}), so one filtered find returns it alone",
+                        p.display()
+                    ));
+                }
             }
         }
         if ranged {
             examined += 1;
         }
     }
-    synth_dir_verdict(examined, unread, &outliers, &unranged)
+    synth_dir_verdict(examined, unread, &outliers, &unranged, &capped)
 }
 
 fn synth_dir_verdict(
@@ -1051,12 +1094,13 @@ fn synth_dir_verdict(
     unread: usize,
     outliers: &[String],
     unranged: &[String],
+    capped: &[String],
 ) -> Check {
     const SHOWN: usize = 5;
-    let unranged_list = || {
-        let mut s = unranged.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
-        if unranged.len() > SHOWN {
-            s.push_str(&format!(", +{} more", unranged.len() - SHOWN));
+    let list = |v: &[String]| {
+        let mut s = v.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+        if v.len() > SHOWN {
+            s.push_str(&format!(", +{} more", v.len() - SHOWN));
         }
         s
     };
@@ -1064,6 +1108,12 @@ fn synth_dir_verdict(
         format!(
             "{k} folder(s) the Suite created have no stock folder anywhere on their filesystem, \
              so there was no stock range to compare them with and they were not checked."
+        )
+    };
+    let capped_meaning = |k: usize| {
+        format!(
+            "{k} folder(s) the Suite created sit outside the part of their filesystem the check \
+             read before its {STOCK_SCAN_CAP}-entry limit, so they could not be judged."
         )
     };
     if examined == 0 {
@@ -1074,17 +1124,29 @@ fn synth_dir_verdict(
             )
             .meaning("The folders this needed to read would not open, so this was not tested.");
         }
-        if !unranged.is_empty() {
-            return unmeasured(
-                N_SYNTH_DIR_INO,
-                format!(
+        if !unranged.is_empty() || !capped.is_empty() {
+            let mut evidence = Vec::new();
+            let mut why = Vec::new();
+            if !unranged.is_empty() {
+                evidence.push(format!(
                     "{} synthesized dir(s) with no stock dir on their filesystem, so none \
                      could be compared: {}",
                     unranged.len(),
-                    unranged_list()
-                ),
-            )
-            .meaning(format!("{} This was not tested.", unranged_meaning(unranged.len())));
+                    list(unranged)
+                ));
+                why.push(unranged_meaning(unranged.len()));
+            }
+            if !capped.is_empty() {
+                evidence.push(format!(
+                    "{} synthesized dir(s) outside a stock range read only up to {STOCK_SCAN_CAP} \
+                     entries: {}",
+                    capped.len(),
+                    list(capped)
+                ));
+                why.push(capped_meaning(capped.len()));
+            }
+            return unmeasured(N_SYNTH_DIR_INO, evidence.join("; "))
+                .meaning(format!("{} This was not tested.", why.join(" ")));
         }
         return na(
             N_SYNTH_DIR_INO,
@@ -1095,7 +1157,7 @@ fn synth_dir_verdict(
              device, and you have none.",
         );
     }
-    if outliers.is_empty() && (unread > 0 || !unranged.is_empty()) {
+    if outliers.is_empty() && (unread > 0 || !unranged.is_empty() || !capped.is_empty()) {
         let mut skipped = Vec::new();
         let mut why = Vec::new();
         if unread > 0 {
@@ -1106,9 +1168,18 @@ fn synth_dir_verdict(
             skipped.push(format!(
                 "{} synthesized dir(s) had no stock dir on their filesystem to compare with ({})",
                 unranged.len(),
-                unranged_list()
+                list(unranged)
             ));
             why.push(unranged_meaning(unranged.len()));
+        }
+        if !capped.is_empty() {
+            skipped.push(format!(
+                "{} synthesized dir(s) sat outside a stock range read only up to \
+                 {STOCK_SCAN_CAP} entries ({})",
+                capped.len(),
+                list(capped)
+            ));
+            why.push(capped_meaning(capped.len()));
         }
         return unmeasured(
             N_SYNTH_DIR_INO,
@@ -2633,24 +2704,24 @@ mod tests {
     #[test]
     fn a_synthesized_dir_with_no_stock_dir_on_its_device_is_not_a_pass() {
         let off = vec!["/product/overlay/Vdir dev 35".to_string()];
-        let c = synth_dir_verdict(1, 0, &[], &off);
+        let c = synth_dir_verdict(1, 0, &[], &off, &[]);
         assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
         assert!(c.evidence.contains("/product/overlay/Vdir dev 35"), "{}", c.evidence);
 
-        let c = synth_dir_verdict(0, 0, &[], &off);
+        let c = synth_dir_verdict(0, 0, &[], &off, &[]);
         assert_eq!(c.verdict.tag(), "UNMEASURED", "compared nothing, but there was a subject");
 
-        assert_eq!(synth_dir_verdict(1, 0, &[], &[]).verdict.tag(), "PASS");
-        assert_eq!(synth_dir_verdict(0, 0, &[], &[]).verdict.tag(), "N/A");
+        assert_eq!(synth_dir_verdict(1, 0, &[], &[], &[]).verdict.tag(), "PASS");
+        assert_eq!(synth_dir_verdict(0, 0, &[], &[], &[]).verdict.tag(), "N/A");
         let hit = vec!["/product/overlay/V ino=83232001 (stock max here 26)".to_string()];
-        assert_eq!(synth_dir_verdict(1, 0, &hit, &off).verdict.tag(), "WARN");
+        assert_eq!(synth_dir_verdict(1, 0, &hit, &off, &[]).verdict.tag(), "WARN");
         assert_eq!(
-            synth_dir_verdict(2, 1, &[], &[]).evidence,
+            synth_dir_verdict(2, 1, &[], &[], &[]).evidence,
             "2 parent(s) clean, but 1 could not be read and were not checked"
         );
 
         let many: Vec<String> = (0..7).map(|i| format!("/product/overlay/V{i} dev 35")).collect();
-        let c = synth_dir_verdict(0, 0, &[], &many);
+        let c = synth_dir_verdict(0, 0, &[], &many, &[]);
         assert!(c.evidence.ends_with("/product/overlay/V4 dev 35, +2 more"), "{}", c.evidence);
     }
 
@@ -2675,15 +2746,45 @@ mod tests {
             stock.iter().map(|s| fs::metadata(root.join(s)).unwrap().ino()).collect();
         let want = (*inos.iter().min().unwrap(), *inos.iter().max().unwrap());
 
-        assert_eq!(stock_range_on_dev(&mms, dev, &ours), None, "only ours under Mms");
+        assert_eq!(
+            stock_range_on_dev(&mms, dev, &ours, STOCK_SCAN_CAP),
+            (None, true),
+            "only ours under Mms"
+        );
+        // Both of ours took a number from the counter behind that range, so both parents
+        // judge against it with an allowance of two, not one each.
+        let at_root = AncestorRange { lo: want.0, hi: want.1, complete: true, ours: 2 };
         let mut cache = HashMap::new();
         // arm64's parent is lib: Mms has nothing stock, the level above does.
-        assert_eq!(ancestor_stock_range(&lib, dev, &ours, &mut cache), Some(want));
+        assert_eq!(ancestor_stock_range(&lib, dev, &ours, &mut cache), Some(at_root));
         // lib's parent is Mms: the first ancestor tried already has the range.
-        assert_eq!(ancestor_stock_range(&mms, dev, &ours, &mut cache), Some(want));
+        assert_eq!(ancestor_stock_range(&mms, dev, &ours, &mut cache), Some(at_root));
         // An ancestor on another device ends the climb: that is where the mount stops.
         assert_eq!(ancestor_stock_range(&lib, dev + 1, &ours, &mut cache), None);
-        assert_eq!(stock_range_on_dev(root, dev + 1, &ours), None);
+        assert_eq!(stock_range_on_dev(root, dev + 1, &ours, STOCK_SCAN_CAP), (None, true));
+    }
+
+    #[test]
+    fn a_range_cut_short_by_the_cap_judges_nothing_outside_it() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        for s in ["a", "b", "c", "d"] {
+            fs::create_dir(root.join(s)).unwrap();
+        }
+        let dev = fs::metadata(root).unwrap().dev();
+        let (range, complete) = stock_range_on_dev(root, dev, &[], 2);
+        assert!(!complete, "four entries, a cap of two");
+        assert!(range.is_some(), "what was read still counts");
+        assert!(stock_range_on_dev(root, dev, &[], STOCK_SCAN_CAP).1);
+
+        let cut = vec!["/product/app/X ino=90000 dev 35".to_string()];
+        let c = synth_dir_verdict(0, 0, &[], &[], &cut);
+        assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
+        assert!(c.evidence.contains("read only up to 20000 entries"), "{}", c.evidence);
+        let c = synth_dir_verdict(1, 0, &[], &[], &cut);
+        assert_eq!(c.verdict.tag(), "UNMEASURED", "not a WARN: {}", c.evidence);
+        assert!(c.evidence.starts_with("1 parent(s) clean, but 1 synthesized dir(s) sat outside"));
     }
 
     #[test]
