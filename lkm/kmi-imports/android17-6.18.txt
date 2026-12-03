@@ -1,3 +1,16 @@
-# android17-6.18: imports the KMI branch does not export (kernel/common f2cb2a697d85, built untrimmed from source: kernel/prebuilts/6.18 has no GKI yet).
+# android17-6.18: imports on none of the KMI's symbol lists (kernel/common f2cb2a697d85, gki/aarch64/symbols/*: kernel/prebuilts/6.18 has no GKI yet).
 # ko-loader and ksud insmod bind these from /proc/kallsyms; plain insmod cannot load the module.
-# scripts/kmi-imports.py fails the lkm-smoke job when this list and the module disagree.
+# scripts/kmi-imports.py --exports-from fails the lkm-smoke job when this list and the module disagree.
+# Never list __stack_chk_guard: the KMI uses the per-task guard, so a GKI kernel has no such symbol.
+backing_file_user_path
+d_lookup
+free_inode_nonrcu
+generic_file_llseek_size
+generic_file_readonly_mmap
+generic_file_readonly_mmap_prepare
+iov_iter_alignment
+netlink_rcv_skb
+security_inode_getsecctx
+security_inode_notifysecctx
+shrink_dcache_sb
+thp_get_unmapped_area

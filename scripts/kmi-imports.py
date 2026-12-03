@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check an engine module's imports against what a stock GKI kernel of its KMI exports.
 
-  kmi-imports.py <module.ko> <GKI System.map> <lkm/kmi-imports/KMI.txt>
+  kmi-imports.py [--exports-from <KMI symbol lists>] <module.ko> <GKI System.map> <lkm/kmi-imports/KMI.txt>
 
 A GKI release exports only its KMI symbol list (TRIM_UNUSED_KSYMS), and the DDK image the
 module links against does not trim, so modpost accepts imports a phone has no __ksymtab
@@ -9,6 +9,11 @@ entry for. Those load only through ko-loader or ksud insmod, which bind them fro
 /proc/kallsyms. The list file names exactly that set: an import outside the KMI that is not
 listed, a listed name that is now exported or no longer imported, and a listed name with no
 symbol of its own in System.map (inlined or renamed, so kallsyms has nothing to bind) all fail.
+
+--exports-from takes the KMI's symbol lists (gki/aarch64/symbols/*, concatenated) as the
+export set, for a KMI with no GKI release yet: a kernel built from source does not trim, so
+its System.map exports everything and the check above would pass by construction. System.map
+still answers whether a listed name has a symbol of its own.
 """
 import struct
 import sys
@@ -55,6 +60,18 @@ def system_map(path):
     return exported, present
 
 
+def kmi_lists(path):
+    names = set()
+    with open(path) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if line and not line.startswith("["):
+                names.add(line)
+    if len(names) < 1000:
+        sys.exit("%s: %d names - not a GKI symbol list set" % (path, len(names)))
+    return names
+
+
 def allowlist(path):
     names = []
     with open(path) as f:
@@ -68,11 +85,17 @@ def allowlist(path):
 
 
 def main():
-    if len(sys.argv) != 4:
+    args = sys.argv[1:]
+    lists = None
+    if args[:1] == ["--exports-from"] and len(args) > 1:
+        lists, args = args[1], args[2:]
+    if len(args) != 3:
         sys.exit(__doc__.strip().splitlines()[2])
-    ko, smap, allow = sys.argv[1:]
+    ko, smap, allow = args
     imports = undefined_symbols(ko)
     exported, present = system_map(smap)
+    if lists:
+        exported = kmi_lists(lists)
     listed = allowlist(allow)
     outside = imports - exported
     problems = []
