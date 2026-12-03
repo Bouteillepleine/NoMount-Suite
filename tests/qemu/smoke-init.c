@@ -525,6 +525,14 @@ static void hidden_ghost_checks(void)
 	if (in >= 0)
 		close(in);
 
+	/* Refused before any file exists, so only the name can answer it. */
+	fd = open("/tmp/g/x", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_errno_hidden open(O_DIRECTORY) errno %d (stock ENOENT, ENOTDIR names the file)",
+	    e == ENOENT ? "ok" : "bad", e);
+
 	es = stat("/tmp/own", &s) ? errno : 0;
 	fd = open("/tmp/own", O_PATH | O_CLOEXEC);
 	eo = fd < 0 ? errno : 0;
@@ -698,6 +706,7 @@ static void hidden_checks(int builtin)
 					"setlkw_pool_hidden",
 					builtin ? NULL : "fifo_pool_hidden",
 					builtin ? NULL : "open_guard_quiet_hidden",
+					builtin ? NULL : "ghost_errno_hidden",
 					builtin ? NULL : "opath_owner_hidden" };
 		unsigned int i;
 

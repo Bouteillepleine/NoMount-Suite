@@ -58,6 +58,12 @@
 #include <linux/kallsyms.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
+#include <linux/namei.h>
+#include <linux/compat.h>
+#include <linux/uaccess.h>
+#include <linux/spinlock.h>
+#include <linux/atomic.h>
+#include <asm/unistd.h>
 
 #include "ghost.h"
 #include "nm_engine.h"
@@ -127,6 +133,7 @@ struct nm_gp_open_ctx {
 	bool blocked;
 	bool hide;
 	int oflags;
+	unsigned int lookup;	/* path_openat's attempt: LOOKUP_RCU, LOOKUP_REVAL */
 };
 
 /* security_file_open's: the answer, decided at entry. */
@@ -411,19 +418,16 @@ static int nm_gp_prio_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * openat() resolves through do_filp_open(), not user_path_at(), so the guard
  * above never saw these at all. struct filename keeps the resolved name in its
  * first member, which is where the entry handler reads it.
+ *
+ * name is NULL where it is not known (path_openat before its offset is learned): the
+ * return handler then asks only about the file that opened.
  */
-static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+static int nm_gp_open_decide(struct nm_gp_open_ctx *ctx, const char *name, const int *op)
 {
-	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
-	const char * const *fname = (const char * const *)regs->regs[1];
-	/* struct open_flags starts with int open_flag on every kernel this builds for. */
-	const int *op = (const int *)regs->regs[2];
-
 	ctx->blocked = false;
 	ctx->hide = false;
+	/* struct open_flags starts with int open_flag on every kernel this builds for. */
 	ctx->oflags = op ? *op : 0;
-	if (!fname)
-		return 1;
 	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
 		return 1;
 	ctx->blocked = true;
@@ -437,13 +441,23 @@ static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * the folded-spelling bypass stays closed and unrelated paths are left alone. See
 	 * the note on ghost_hidden_name() for what it does NOT cover (relative names).
 	 */
-	ctx->hide = ghost_hidden_name(*fname);
+	ctx->hide = name && ghost_hidden_name(name);
 	/* Any other open is asked about at security_file_open (or do_dentry_open's entry where
 	 * that is inlined), before ->open can sleep (a FIFO with no writer) and pin an instance
 	 * here. O_PATH never gets that far. */
 	if (!ctx->hide && !(ctx->oflags & O_PATH) && READ_ONCE(nm_gp_fopen_live))
 		return 1;
 	return 0;
+}
+
+static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	const char * const *fname = (const char * const *)regs->regs[1];
+
+	if (!fname)
+		return 1;
+	return nm_gp_open_decide((struct nm_gp_open_ctx *)ri->data, *fname,
+				 (const int *)regs->regs[2]);
 }
 
 /* A failure an absent name gets too, so passing it through tells nothing.
@@ -524,6 +538,142 @@ static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	fput(file);
 	regs->regs[0] = (unsigned long)ERR_PTR(err);
 	return 0;
+}
+
+/* Where LTO folded do_filp_open into the open syscalls they call path_openat themselves,
+ * and the out-of-line do_filp_open is left to file_open_name() (measured on the OPlus
+ * android13-5.15 kernel: openat, openat2, exec and io_uring). path_openat(nd, op, flags)
+ * takes the same open_flags, but the name is in struct nameidata, private to fs/namei.c.
+ *
+ * Its offset is read off live openat() calls, on the first (RCU) attempt, when nothing but
+ * set_nameidata() has written the struct (GKI zero-initialises stack variables). The first
+ * word that points at a struct filename whose uptr is the syscall's own path argument and
+ * whose name is its own iname is the member; both are read with faults off. Past the end
+ * of the struct the caller's frame holds its own copy of the pointer (measured on 6.1:
+ * +200 is the member, +296 the caller's), which is why it is the first. Until
+ * NM_GP_ND_VOTES calls agree the name is unknown, and the return handler asks only about
+ * the file that opened, which still answers O_PATH. */
+#define NM_GP_ND_SCAN	384
+#define NM_GP_ND_VOTES	4
+#define NM_GP_ND_TRIES	4096
+#define NM_GP_ND_GAVEUP	(-2)
+
+static int nm_gp_nd_off = -1;
+static int nm_gp_nd_cand = -1;
+static unsigned int nm_gp_nd_votes;
+static atomic_t nm_gp_nd_tries = ATOMIC_INIT(0);
+static DEFINE_RAW_SPINLOCK(nm_gp_nd_lock);
+
+static bool nm_gp_on_stack(const void *p, size_t len)
+{
+	unsigned long base = (unsigned long)current->stack;
+	unsigned long addr = (unsigned long)p;
+
+	return base && addr >= base && addr + len <= base + THREAD_SIZE;
+}
+
+static void nm_gp_nd_learn(const void *nd, unsigned int lookup)
+{
+#ifdef get_kernel_nofault
+	const struct pt_regs *u = task_pt_regs(current);
+	const char __user *arg;
+	int off, found = -1, learned = -1;
+
+	if (!(lookup & LOOKUP_RCU) || is_compat_task() || (u->syscallno != __NR_openat
+#ifdef __NR_openat2
+							   && u->syscallno != __NR_openat2
+#endif
+							   ))
+		return;
+	arg = (const char __user *)u->regs[1];
+	for (off = 0; off < NM_GP_ND_SCAN; off += sizeof(void *)) {
+		const struct filename * const *w =
+			(const struct filename * const *)((const char *)nd + off);
+		const struct filename *fn;
+		const char __user *up;
+		const char *name;
+
+		if (!nm_gp_on_stack(w, sizeof(*w)))
+			break;
+		fn = *w;
+		if ((long)fn >= 0 || !IS_ALIGNED((unsigned long)fn, sizeof(void *)))
+			continue;
+		if (get_kernel_nofault(name, &fn->name) || get_kernel_nofault(up, &fn->uptr) ||
+		    name != fn->iname || up != arg)
+			continue;
+		found = off;
+		break;
+	}
+	if (found < 0) {
+		if (atomic_inc_return(&nm_gp_nd_tries) == NM_GP_ND_TRIES) {
+			WRITE_ONCE(nm_gp_nd_off, NM_GP_ND_GAVEUP);
+			pr_warn("nomount: ghost guard: path_openat's name not found; a failed open of a hidden name keeps its errno.\n");
+		}
+		return;
+	}
+	if (!raw_spin_trylock(&nm_gp_nd_lock))
+		return;
+	if (READ_ONCE(nm_gp_nd_off) == -1) {
+		if (found != nm_gp_nd_cand) {
+			nm_gp_nd_cand = found;
+			nm_gp_nd_votes = 0;
+		}
+		if (++nm_gp_nd_votes == NM_GP_ND_VOTES) {
+			WRITE_ONCE(nm_gp_nd_off, found);
+			learned = found;
+		}
+	}
+	raw_spin_unlock(&nm_gp_nd_lock);
+	if (learned >= 0)
+		nm_say("nomount: ghost guard: path_openat's name is at nameidata+%d\n", learned);
+#endif
+}
+
+static const char *nm_gp_nd_name(const void *nd)
+{
+#ifdef get_kernel_nofault
+	int off = READ_ONCE(nm_gp_nd_off);
+	const struct filename *fn;
+	const char *name;
+
+	if (off < 0 ||
+	    get_kernel_nofault(fn, (const struct filename * const *)((const char *)nd + off)) ||
+	    (long)fn >= 0 || get_kernel_nofault(name, &fn->name))
+		return NULL;
+	return name;
+#else
+	return NULL;
+#endif
+}
+
+static int nm_gp_pathat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+	const void *nd = (const void *)regs->regs[0];
+	const int *op = (const int *)regs->regs[1];
+
+	if (!nm_gp_on_stack(nd, sizeof(void *)))
+		return 1;
+	ctx->lookup = (unsigned int)regs->regs[2];
+	if (READ_ONCE(nm_gp_nd_off) == -1)
+		nm_gp_nd_learn(nd, ctx->lookup);
+	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
+		return 1;
+	/* Every caller passes its own local open_flags: anything else is not this signature. */
+	return nm_gp_open_decide(ctx, nm_gp_nd_name(nd),
+				 nm_gp_on_stack(op, sizeof(*op)) ? op : NULL);
+}
+
+static int nm_gp_pathat_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+	long r = (long)regs_return_value(regs);
+
+	/* do_filp_open retries on these, and the next attempt gets its own verdict. */
+	if ((r == -ECHILD && (ctx->lookup & LOOKUP_RCU)) ||
+	    (r == -ESTALE && !(ctx->lookup & LOOKUP_REVAL)))
+		return 0;
+	return nm_gp_open_ret(ri, regs);
 }
 
 /* An open that resolved to a hidden file, refused before it happens.
@@ -629,6 +779,60 @@ static unsigned long nm_gp_sym_addr(const char *name)
 	return addr;
 }
 
+/* Which of names[] the function `host` calls with a bl: bit i for names[i]. *start gets
+ * host's address, or 0 where kallsyms does not have it or it is too large to read. LTO
+ * makes syscalls large: OPlus 5.15's __arm64_sys_fcntl is 27 KiB, its path_openat 44. */
+unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
+			  unsigned long *start)
+{
+	unsigned long at = nm_gp_sym_addr(host), off, size, pc, mask = 0;
+	size_t i;
+
+	if (start)
+		*start = 0;
+	if (!at || !nm_gp_sym_is(at, host, &off, &size) || off > at || size > SZ_64K)
+		return 0;
+	at -= off;
+	if (start)
+		*start = at;
+	for (pc = at; pc + 4 <= at + size; pc += 4) {
+		u32 insn = le32_to_cpu(*(const __le32 *)pc);
+		unsigned long to;
+
+		if ((insn & 0xfc000000) != 0x94000000)
+			continue;
+		to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
+		for (i = 0; i < n; i++)
+			if (nm_gp_sym_is(to, names[i], &off, &size) && !off)
+				mask |= 1UL << i;
+	}
+	return mask;
+}
+
+/* Does an openat() or openat2() reach path_openat without do_filp_open? Each syscall's
+ * chain is read from the top, and the first function on it that calls either one says. */
+static bool nm_gp_filp_dead(void)
+{
+	static const char * const callee[] = { "do_filp_open", "path_openat" };
+	static const char * const chain[][3] = {
+		{ "__arm64_sys_openat", "do_sys_openat2", "do_sys_open" },
+		{ "__arm64_sys_openat2", "do_sys_openat2", NULL },
+	};
+	size_t s, i;
+
+	for (s = 0; s < ARRAY_SIZE(chain); s++) {
+		for (i = 0; i < ARRAY_SIZE(chain[s]) && chain[s][i]; i++) {
+			unsigned long m = nm_gp_calls(chain[s][i], callee, ARRAY_SIZE(callee), NULL);
+
+			if (m & 1)
+				break;
+			if (m & 2)
+				return true;
+		}
+	}
+	return false;
+}
+
 enum nm_gp_fopen_mode { NM_GP_FOPEN_NONE, NM_GP_FOPEN_CALLEE, NM_GP_FOPEN_DOPEN };
 
 /* Read the open path's own code for the calls the open check makes. A bl to
@@ -637,31 +841,20 @@ enum nm_gp_fopen_mode { NM_GP_FOPEN_NONE, NM_GP_FOPEN_CALLEE, NM_GP_FOPEN_DOPEN 
  * Where only do_dentry_open holds that, its entry is the one place every open passes. */
 static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
 {
+	static const char * const callee[] = { "security_file_open", "fsnotify_perm" };
 	bool sfo = false, fsn_elsewhere = false, fsn_dopen = false;
 	size_t h;
 
 	for (h = 0; h < ARRAY_SIZE(nm_gp_open_hosts); h++) {
-		unsigned long host = nm_gp_sym_addr(nm_gp_open_hosts[h]);
-		unsigned long off, size, pc;
+		unsigned long at, m = nm_gp_calls(nm_gp_open_hosts[h], callee,
+						  ARRAY_SIZE(callee), &at);
 
-		if (!host || !nm_gp_sym_is(host, nm_gp_open_hosts[h], &off, &size) ||
-		    off > host || size > SZ_16K)
-			continue;
-		host -= off;
-		if (h == NM_GP_HOST_DOPEN)
-			nm_gp_dopen.addr = (kprobe_opcode_t *)host;
-		for (pc = host; pc + 4 <= host + size; pc += 4) {
-			u32 insn = le32_to_cpu(*(const __le32 *)pc);
-			unsigned long to;
-
-			if ((insn & 0xfc000000) != 0x94000000)
-				continue;
-			to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
-			if (nm_gp_sym_is(to, "security_file_open", &off, &size) && !off)
-				sfo = true;
-			else if (nm_gp_sym_is(to, "fsnotify_perm", &off, &size) && !off)
-				*(h == NM_GP_HOST_DOPEN ? &fsn_dopen : &fsn_elsewhere) = true;
-		}
+		if (h == NM_GP_HOST_DOPEN && at)
+			nm_gp_dopen.addr = (kprobe_opcode_t *)at;
+		if (m & 1)
+			sfo = true;
+		if (m & 2)
+			*(h == NM_GP_HOST_DOPEN ? &fsn_dopen : &fsn_elsewhere) = true;
 	}
 	if (sfo && !fsn_dopen && !fsn_elsewhere)
 		return NM_GP_FOPEN_CALLEE;
@@ -691,6 +884,9 @@ static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
  */
 #define NM_GP_MAXACTIVE_HOT  512
 #define NM_GP_MAXACTIVE_COLD 64
+
+/* nm_gp_krp[NM_GP_FILP] moves to path_openat where nm_gp_filp_dead() says so. */
+#define NM_GP_FILP 0
 
 static struct kretprobe nm_gp_krp[] = {
 	{
@@ -817,7 +1013,7 @@ int nm_ghost_probes_init(void)
 	size_t i;
 	int armed = 0, dopen_rc = 0;
 	enum nm_gp_fopen_mode mode;
-	bool live;
+	bool live, pathat;
 
 	/* A misindexed alias would probe an unrelated function with these handlers, which
 	 * is worse than not probing at all. BUILD_BUG_ON rather than static_assert: the
@@ -827,6 +1023,12 @@ int nm_ghost_probes_init(void)
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_surface) != ARRAY_SIZE(nm_gp_krp));
 
 	mode = nm_gp_fopen_scan();
+	pathat = nm_gp_filp_dead();
+	if (pathat) {
+		nm_gp_krp[NM_GP_FILP].kp.symbol_name = "path_openat";
+		nm_gp_krp[NM_GP_FILP].entry_handler = nm_gp_pathat_entry;
+		nm_gp_krp[NM_GP_FILP].handler = nm_gp_pathat_ret;
+	}
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		const char *want = nm_gp_krp[i].kp.symbol_name;
 		int rc;
@@ -857,6 +1059,9 @@ int nm_ghost_probes_init(void)
 		armed++;
 	}
 
+	if (pathat && nm_gp_armed[NM_GP_FILP])
+		nm_say("nomount: ghost guard: do_filp_open is folded into the open syscalls on this "
+			"kernel; probed path_openat instead\n");
 	if (mode == NM_GP_FOPEN_DOPEN) {
 		dopen_rc = register_kprobe(&nm_gp_dopen);
 		nm_gp_dopen_armed = !dopen_rc;

@@ -33,6 +33,7 @@
 #include "nm_hide.h"
 #include "nm_size_probes.h"
 #include "nm_engine.h"
+#include "nm_ghost_probes.h"
 
 struct nm_sp_lock_ctx {
 	struct flock *l;
@@ -272,6 +273,21 @@ static const char *const nm_sp_surface[] = {
 	"FIONREAD from 32-bit callers reports the module copy's size",
 };
 static bool nm_sp_armed[ARRAY_SIZE(nm_sp_krp)];
+#define NM_SP_LOCKS 2	/* nm_sp_krp[0] and [1]: fcntl_getlk, fcntl_setlk */
+
+/* fcntl_getlk() and fcntl_setlk() are globals, yet LTO can still fold one into the fcntl
+ * syscall: the OPlus android13-5.15 kernel keeps the call to fcntl_getlk and inlines
+ * fcntl_setlk, whose probe then sees only 32-bit callers. The range is checked inside the
+ * syscall before anything probe-able runs, so that is reported rather than covered. */
+static bool nm_sp_lock_reached(const char *fn)
+{
+	const char * const callee[] = { fn, "do_fcntl" };
+	unsigned long at, m = nm_gp_calls("__arm64_sys_fcntl", callee, ARRAY_SIZE(callee), &at);
+
+	if (!at || (m & 1))
+		return true;
+	return (m & 2) && (nm_gp_calls("do_fcntl", callee, 1, NULL) & 1);
+}
 
 int nm_size_probes_init(void)
 {
@@ -291,6 +307,10 @@ int nm_size_probes_init(void)
 		nm_sp_armed[i] = true;
 		armed++;
 	}
+	for (i = 0; i < NM_SP_LOCKS; i++)
+		if (nm_sp_armed[i] && !nm_sp_lock_reached(nm_sp_krp[i].kp.symbol_name))
+			pr_warn("nomount: size guard: %s is inlined into the fcntl syscall on this kernel: %s.\n",
+				nm_sp_krp[i].kp.symbol_name, nm_sp_surface[i]);
 	return armed ? 0 : -ENOENT;
 }
 
