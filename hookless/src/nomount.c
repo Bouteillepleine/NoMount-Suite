@@ -4641,11 +4641,12 @@ static struct inode *nm_shadowed_inode(struct inode *inode)
     d = info ? info->s_path.dentry : NULL;
     if (!d)
         return NULL;
-    /* ihold, not igrab: i_lock nests outside d_lock, and the positive dentry pins the inode. */
+    /* Not igrab: i_lock nests outside d_lock, and the positive dentry pins the inode.
+     * ihold() open-coded, since the 5.10 KMIs do not export it. */
     spin_lock(&d->d_lock);
     if (d->d_inode && d->d_inode->i_sb == inode->i_sb && !nm_is_own_inode(d->d_inode)) {
         s = d->d_inode;
-        ihold(s);
+        atomic_inc(&s->i_count);
     }
     spin_unlock(&d->d_lock);
     return s;
