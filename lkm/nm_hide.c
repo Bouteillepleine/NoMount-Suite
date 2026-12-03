@@ -89,6 +89,9 @@ void nm_module_hide(void)
 	synchronize_rcu();
 
 #ifdef CONFIG_SYSFS
+	/* do_init_module() sends KOBJ_ADD from this kobject once init returns, and the
+	 * event names the module to any uevent listener. */
+	THIS_MODULE->mkobj.kobj.uevent_suppress = 1;
 	kobject_del(&THIS_MODULE->mkobj.kobj);
 #endif
 

@@ -78,7 +78,31 @@ static int ghost_ncuids;
 
 static DEFINE_MUTEX(ghost_mutex);
 
+#ifdef MODULE
+/* A module's static per-cpu data comes out of the reserve every module shares
+ * (PERCPU_MODULE_RESERVE, 8 KiB), and the vendor modules of an OPlus 6.1 phone
+ * leave less than this buffer and pathhide's together: init_module answered
+ * ENOMEM, "Could not allocate 8192 bytes percpu data". Allocated, it comes from
+ * the dynamic area instead. nomount_lkm.c allocates it before any guard arms.
+ */
+static char (__percpu *ghost_pathbuf)[PATH_MAX];
+#define GHOST_PATHBUF ghost_pathbuf
+
+int ghost_pathbuf_init(void)
+{
+	ghost_pathbuf = alloc_percpu(char [PATH_MAX]);
+	return ghost_pathbuf ? 0 : -ENOMEM;
+}
+
+void ghost_pathbuf_exit(void)
+{
+	free_percpu(ghost_pathbuf);
+	ghost_pathbuf = NULL;
+}
+#else
 static DEFINE_PER_CPU(char [PATH_MAX], ghost_pathbuf);
+#define GHOST_PATHBUF (&ghost_pathbuf)
+#endif
 
 #define GH_PER_USER_RANGE	100000
 #define GH_APPZYGOTE_START	90000
@@ -401,7 +425,7 @@ bool ghost_hidden_path(const struct path *path)
 		return false;
 
 	hit = false;
-	bufp = get_cpu_ptr(&ghost_pathbuf);
+	bufp = get_cpu_ptr(GHOST_PATHBUF);
 	p = d_path(path, *bufp, PATH_MAX);
 	if (!IS_ERR(p)) {
 		size_t plen = strlen(p);
@@ -426,7 +450,7 @@ bool ghost_hidden_path(const struct path *path)
 			}
 		}
 	}
-	put_cpu_ptr(&ghost_pathbuf);
+	put_cpu_ptr(GHOST_PATHBUF);
 
 	return hit;
 }
@@ -448,20 +472,10 @@ bool ghost_hidden_path(const struct path *path)
  * asking), and ghost_hidden_path() keeps its own because it is reached from hooks that
  * do not.
  */
-bool ghost_hidden_name(const char *name)
+static bool ghost_hidden_len(const char *name, size_t len)
 {
 	char (*bufp)[PATH_MAX];
-	size_t len;
 	bool hit;
-
-	if (!name || name[0] != '/')
-		return false;
-	if (!READ_ONCE(ghost_nrules))
-		return false;
-
-	len = strlen(name);
-	if (len >= PATH_MAX)
-		return false;
 
 	rcu_read_lock();
 	hit = ghost_path_rcu(name, len);
@@ -470,17 +484,51 @@ bool ghost_hidden_name(const char *name)
 		return hit;
 
 	/* @name is kernel memory we do not own, so the strip needs a copy. */
-	bufp = get_cpu_ptr(&ghost_pathbuf);
-	memcpy(*bufp, name, len + 1);
+	bufp = get_cpu_ptr(GHOST_PATHBUF);
+	memcpy(*bufp, name, len);
+	(*bufp)[len] = '\0';
 	len = ghost_strip_ignorable(*bufp);
 	if (len) {
 		rcu_read_lock();
 		hit = ghost_path_rcu(*bufp, len);
 		rcu_read_unlock();
 	}
-	put_cpu_ptr(&ghost_pathbuf);
+	put_cpu_ptr(GHOST_PATHBUF);
 
 	return hit;
+}
+
+/* The same question about the first @len bytes of @name. */
+bool ghost_hidden_prefix(const char *name, size_t len)
+{
+	if (!name || name[0] != '/' || !len || len >= PATH_MAX)
+		return false;
+	if (!READ_ONCE(ghost_nrules))
+		return false;
+	return ghost_hidden_len(name, len);
+}
+
+bool ghost_hidden_name(const char *name)
+{
+	return name && ghost_hidden_prefix(name, strnlen(name, PATH_MAX));
+}
+
+/* The same question about the directory @name would be created in: an absent name's
+ * O_CREAT answers ENOENT only when that directory is missing too. */
+bool ghost_hidden_parent(const char *name)
+{
+	size_t len;
+
+	if (!name || name[0] != '/')
+		return false;
+	len = strnlen(name, PATH_MAX);
+	while (len > 1 && name[len - 1] == '/')
+		len--;
+	while (len && name[len - 1] != '/')
+		len--;
+	while (len > 1 && name[len - 1] == '/')
+		len--;
+	return len > 1 && ghost_hidden_prefix(name, len);
 }
 
 /* A module bind's SOURCE ROOT, matched in code rather than through the
@@ -529,7 +577,7 @@ bool ghost_hidden_mount(struct vfsmount *mnt)
 	if (!ghost_uid_hidden(uid))
 		return false;
 
-	bufp = get_cpu_ptr(&ghost_pathbuf);
+	bufp = get_cpu_ptr(GHOST_PATHBUF);
 	p = dentry_path_raw(mnt->mnt_root, *bufp, PATH_MAX);
 	if (!IS_ERR(p)) {
 		size_t plen = strlen(p);
@@ -541,7 +589,7 @@ bool ghost_hidden_mount(struct vfsmount *mnt)
 			rcu_read_unlock();
 		}
 	}
-	put_cpu_ptr(&ghost_pathbuf);
+	put_cpu_ptr(GHOST_PATHBUF);
 
 	return hit;
 }

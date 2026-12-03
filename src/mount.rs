@@ -2290,13 +2290,14 @@ mod tests {
         const GP_C: &str = include_str!("../lkm/nm_ghost_probes.c");
         const GHOST_C: &str = include_str!("../lkm/ghost.c");
         assert!(
-            GP_C.contains("ghost_hidden_name(*fname)"),
-            "nm_gp_open_entry() no longer asks ghost_hidden_name(): if it is back on \
-             ghost_name_ignorable(), do_filp_open() refuses every path with an invisible \
+            GP_C.contains("ctx->hide = name && ghost_hidden_name(name);"),
+            "nm_gp_open_decide() no longer asks ghost_hidden_name(): if it is back on \
+             ghost_name_ignorable(), the open guard refuses every path with an invisible \
              code point for a hide-listed uid, including the caller's own files"
         );
         assert!(
-            !GP_C.contains("ghost_name_ignorable(*fname)"),
+            !GP_C.contains("ghost_name_ignorable(name)")
+                && !GP_C.contains("ghost_name_ignorable(*fname)"),
             "the bare class check is back on the open path -- see ghost_hidden_name()"
         );
         // Counted, not matched: one definition plus the two call sites, in

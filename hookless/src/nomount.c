@@ -836,7 +836,10 @@ static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, st
 
             inode->i_op = &nm_file_iops;
         #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
-            if (!S_ISLNK(real_inode->i_mode) && real_inode->i_fop && real_inode->i_fop->mmap_prepare)
+            /* ->mmap_prepare cannot swap the file, so a reader of a handed fd that is served
+             * the stock file needs ->mmap (engine-core-2). */
+            if (!S_ISLNK(real_inode->i_mode) && real_inode->i_fop && real_inode->i_fop->mmap_prepare &&
+                !(rule_info->flags & NM_FLAG_SHADOWS_STOCK))
                 inode->i_fop = thp ? &nm_file_fops_mmap_prepare_thp : &nm_file_fops_mmap_prepare;
             else
         #endif
@@ -873,6 +876,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
     const char *name = dentry->d_name.name;
     size_t len = dentry->d_name.len;
     struct dentry *ret = ERR_PTR(-EOPNOTSUPP);
+    bool unserved = false;
     u32 v_hash;
 
     rcu_read_lock();
@@ -895,6 +899,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
             !(rule_info.r_path.dentry && d_backing_inode(rule_info.r_path.dentry) &&
               nm_shareable_stock(d_backing_inode(rule_info.r_path.dentry)->i_mode,
                                  &rule_info.s_path, dir->i_sb, rule_info.flags))) {
+            unserved = !(rule_info.flags & NM_FLAG_WHITEOUT);
             nm_put_rule_info(&rule_info);
             goto fallback;
         }
@@ -945,6 +950,8 @@ fallback:
          */
         if (tagged && !IS_ERR(ret))
             nm_retag_passthrough_dentry(ret ? ret : dentry);
+        if (unserved && !IS_ERR(ret))
+            nm_keep_unserved_negative(ret ? ret : dentry);
     }
 
 out:
@@ -1214,7 +1221,10 @@ static int nm_open(struct inode *inode, struct file *file)
             real_file = dentry_open(stock, file->f_flags, current_cred());
             if (IS_ERR(real_file)) return PTR_ERR(real_file);
             file->private_data = real_file;
-            file->f_mapping = real_file->f_mapping;
+            /* overlayfs maps through its real file, and its own aops cannot read a page:
+             * mmap of that mapping is ENOEXEC (engine-oracles-1). */
+            file->f_mapping = nm_victim_is_overlay(file_inode(real_file)->i_sb) ?
+                              d_real_inode(stock->dentry)->i_mapping : real_file->f_mapping;
             /* This caller reads the stock file: it gets that file's NOWAIT and O_DIRECT
              * answers, not the engine table's (engine-oracles-3). */
             file->f_mode |= real_file->f_mode & NM_FMODE_FROM_REAL;
@@ -1250,11 +1260,20 @@ static int nm_open(struct inode *inode, struct file *file)
     if (unlikely(info->v_cap & NM_CAP_ODIRECT))
         file->f_mode |= FMODE_CAN_ODIRECT;
 #else
-    if (unlikely((file->f_flags & O_DIRECT) && (info->v_cap & NM_CAP_KNOWN) &&
-                 !(info->v_cap & NM_CAP_ODIRECT))) {
-        fput(real_file);
-        file->private_data = NULL;
-        return -EINVAL;
+    if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))) {
+        const struct file_operations *nd;
+
+        if (file->f_flags & O_DIRECT) {
+            fput(real_file);
+            file->private_data = NULL;
+            return -EINVAL;
+        }
+        /* setfl() asks the module file's mapping, then ->check_flags (engine-oracles-3). */
+        nd = S_ISREG(inode->i_mode) ?
+             fops_get(file->f_op == &nm_file_fops_thp ? &nm_file_fops_thp_nodio
+                                                      : &nm_file_fops_nodio) : NULL;
+        if (nd)
+            replace_fops(file, nd);
     }
 #endif
     return 0;
@@ -1299,7 +1318,8 @@ static struct file *nm_alt_for_caller(struct file *file, bool may_open)
     if (!info || !real)
         return NULL;
     stock = nm_stock_for_caller(info);
-    if (likely(!stock) || file_inode(real) == d_backing_inode(stock->dentry))
+    if (likely(!stock) || file_inode(real) == d_backing_inode(stock->dentry) ||
+        !d_is_reg(stock->dentry))
         return NULL;
     alt = atomic_read(&nm_alt_n) ? nm_alt_find(file) : NULL;
     if (alt)
@@ -1490,12 +1510,13 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
     struct file *real_file = iocb->ki_filp->private_data;
     struct file *alt;
 
-    if (!real_file || !real_file->f_op->read_iter) return -EINVAL;
+    if (!real_file) return -EINVAL;
     alt = nm_alt_for_caller(iocb->ki_filp, !(iocb->ki_flags & IOCB_NOWAIT));
     if (IS_ERR(alt))
         return PTR_ERR(alt);
     if (alt)
         real_file = alt;
+    if (!real_file->f_op->read_iter) return -EINVAL;
 #ifdef FOP_DONTCACHE
     /* The tables take RWF_DONTCACHE so f2fs victims answer like stock; others refuse here. */
     if (unlikely(iocb->ki_flags & IOCB_DONTCACHE) && !nm_takes_dontcache(iocb->ki_filp, real_file))
@@ -1535,26 +1556,46 @@ static int nm_mmap(struct file *file, struct vm_area_struct *vma)
 {
     struct file *real_file = file->private_data;
     struct file *alt;
+    int ret;
 
-    if (!real_file) return -ENODEV;
+    if (!real_file || !S_ISREG(file_inode(real_file)->i_mode)) return -ENODEV;
     alt = nm_alt_for_caller(file, true);
     if (IS_ERR(alt))
         return PTR_ERR(alt);
-    if (alt) {
-        /* The stock file's own mapping, as overlayfs maps its real file: maps then names
-         * the stock file and the pages are the stock bytes this reader gets from read(). */
-        if (!alt->f_op->mmap)
-            return -ENODEV;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
-        vma_set_file(vma, alt);
+    if (!alt)
+        return generic_file_readonly_mmap(file, vma);
+    /* The stock file's own mapping, as overlayfs maps its real file: maps then names
+     * the stock file and the pages are the stock bytes this reader gets from read(). */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+    if (!alt->f_op->mmap && !alt->f_op->mmap_prepare)
 #else
-        get_file(alt);
-        fput(vma->vm_file);
-        vma->vm_file = alt;
+    if (!alt->f_op->mmap)
 #endif
-        return alt->f_op->mmap(alt, vma);
+        return -ENODEV;
+    /* alt is a read-only open, whatever the opener's mode was. */
+    if ((vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == (VM_SHARED | VM_MAYWRITE))
+        return -EACCES;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+    vma_set_file(vma, alt);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+    ret = vfs_mmap(alt, vma);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+    ret = call_mmap(alt, vma);
+#else
+    ret = alt->f_op->mmap(alt, vma);
+#endif
+#else
+    get_file(alt);
+    fput(vma->vm_file);
+    vma->vm_file = alt;
+    ret = alt->f_op->mmap(alt, vma);
+    if (ret) {
+        /* mmap_region()'s error path puts the file it was handed, not ours. */
+        vma->vm_file = get_file(file);
+        fput(alt);
     }
-    return generic_file_readonly_mmap(file, vma);
+#endif
+    return ret;
 }
 
 /* 6.16 has ->mmap_prepare but no generic_file_readonly_mmap_prepare(); there the plain
@@ -2930,6 +2971,7 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
     struct nm_iop *nm_iop;
     int res, nld;
     s32 delta;
+    bool served = false;
 
     rcu_read_lock();
     nm_iop = __get_nm(smp_load_acquire(&inode->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
@@ -2958,6 +3000,7 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
         goto out;
     if (nomount_is_uid_blocked(current_uid().val) && !READ_ONCE(d->has_public))
         goto out;
+    served = true;
 
     nm_dir_deltas(d, &nld, &delta);
     if (stat->nlink != 1)
@@ -2977,16 +3020,10 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
         }
     }
 out:
-    /* A SEEK_END lock reads i_size raw, and the LKM has no fs/locks.c hook. overlayfs reads
-     * a directory's i_size nowhere (ovl_copyattr only writes it), so it can follow the size
-     * stat gave; erofs bounds its readdir by its own, which stays. */
-    if (!res && S_ISDIR(inode->i_mode) && nm_victim_is_overlay(inode->i_sb) &&
-        unlikely(i_size_read(inode) != stat->size)) {
-        spin_lock(&inode->i_lock);
-        i_size_write(inode, stat->size);
-        spin_unlock(&inode->i_lock);
-    }
-    if (!res && d && S_ISDIR(inode->i_mode) && inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1)
+    /* A SEEK_END lock reads i_size raw, and the LKM has no fs/locks.c hook: nm_raw_eof hands
+     * it the last size a served caller got. A hidden caller's is the raw i_size already. */
+    if (served && !res && S_ISDIR(inode->i_mode) &&
+        (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 || nm_victim_is_overlay(inode->i_sb)))
         WRITE_ONCE(d->eof_seen, stat->size);
     if (d) nm_dir_node_put(d);
     return res;
@@ -3945,6 +3982,55 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
     return nm_reval_stale(dentry);
 }
 
+#ifdef NM_OOT_COMPANION_STUBS
+#define NM_HAVE_OPEN_GATE 0
+#else
+#define NM_HAVE_OPEN_GATE 1
+#endif
+
+/* A negative dentry under a rule name, in RCU-walk: as the ref arm answers it, valid for a
+ * caller the rule does not serve, so the walk fails there with ENOENT as for a missing name
+ * (nm_keep_unserved_negative). A caller the rule serves, a whiteout, or a name whose rule is
+ * gone re-walks. dir_node is freed through call_rcu and its children are an RCU hash, so
+ * the walker's RCU read side covers every read here. */
+static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, unsigned int len)
+{
+    struct nomount_dir_node *pdir = NULL;
+    struct nomount_child_node *child;
+    struct nm_iop *nm_iop;
+    u32 hash;
+
+    if (!dir)
+        return -ECHILD;
+    nm_iop = __get_nm(smp_load_acquire(&dir->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
+    if (nm_iop) {
+        pdir = smp_load_acquire(&nm_iop->dir_node);
+    } else if (READ_ONCE(dir->i_op) == &nm_dir_iops) {
+        struct nm_inode_info *pinfo = READ_ONCE(dir->i_private);
+
+        if (pinfo) pdir = READ_ONCE(pinfo->dir_node);
+    }
+    if (!pdir || !atomic_read(&pdir->refcount))
+        return -ECHILD;
+    hash = full_name_hash(NULL, name, len);
+    if (!(READ_ONCE(pdir->bloom_mask) & (1ULL << (hash & 63))))
+        return -ECHILD;
+    hash_for_each_possible_rcu(pdir->children_ht, child, hnode, hash) {
+        if (child->name_hash == hash && child->name_len == len && memcmp(child->name, name, len) == 0) {
+            const struct nomount_rule *rule = smp_load_acquire(&child->rule);
+            u32 rflags;
+
+            if (!nm_rule_live(rule))
+                return -ECHILD;
+            rflags = READ_ONCE(rule->flags);
+            if ((rflags & NM_FLAG_WHITEOUT) || (nm_rule_visible(rule) && !nm_uid_hidden(rflags)))
+                return -ECHILD;
+            return 1;
+        }
+    }
+    return -ECHILD;
+}
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
 static int nm_d_revalidate(struct inode *dir, const struct qstr *name, struct dentry *dentry, unsigned int flags)
 #else
@@ -3955,7 +4041,21 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
         struct inode *ino = d_inode_rcu(dentry);
         struct nm_inode_info *rinfo;
 
-        if (!ino || (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops))
+        if (!ino) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+            return nm_reval_negative_rcu(dir, name->name, name->len);
+#else
+            int r;
+
+            /* d_name and d_parent hold still under d_lock; a rename takes it. */
+            spin_lock(&dentry->d_lock);
+            r = nm_reval_negative_rcu(d_inode_rcu(dentry->d_parent),
+                                      dentry->d_name.name, dentry->d_name.len);
+            spin_unlock(&dentry->d_lock);
+            return r;
+#endif
+        }
+        if (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops)
             return -ECHILD;
         rinfo = READ_ONCE(ino->i_private);
         if (!rinfo || READ_ONCE(rinfo->gen) != (u32)atomic_read(&nm_rule_gen))
@@ -3972,12 +4072,14 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
 #ifdef LOOKUP_CACHED
                 /* RESOLVE_CACHED cannot leave RCU-walk, so a refusal here reads EAGAIN where
                  * a missing name reads ENOENT (engine-oracles-10). For the last component of
-                 * an open, nm_inode_permission() refuses with ENOENT after the walk instead.
-                 * Not a symlink (its link body would need ref-walk), not a file named with a
-                 * trailing slash (that reads ENOTDIR). A write-open still differs: EROFS or
-                 * EISDIR come before the permission hook. */
+                 * an open the answer is given after the walk instead: in-tree by
+                 * nm_open_gate() in do_open(), ahead of ENOTDIR, EROFS and EISDIR; out of
+                 * tree by nm_inode_permission(), so a file named with a trailing slash stays
+                 * here there (ENOTDIR would come first). Not a symlink: its link body would
+                 * need ref-walk. */
                 if ((flags & (LOOKUP_CACHED | LOOKUP_OPEN)) == (LOOKUP_CACHED | LOOKUP_OPEN) &&
-                    !S_ISLNK(ino->i_mode) && (S_ISDIR(ino->i_mode) || !(flags & LOOKUP_DIRECTORY)))
+                    !S_ISLNK(ino->i_mode) &&
+                    (NM_HAVE_OPEN_GATE || S_ISDIR(ino->i_mode) || !(flags & LOOKUP_DIRECTORY)))
                     return 1;
 #endif
                 return nm_absent_errno(ino, flags);
@@ -4082,6 +4184,54 @@ static const struct file_operations nm_file_fops = {
     .fallocate = nm_fallocate,
     .fsync = nm_fsync,
 };
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+static int nm_check_flags_nodio(int flags)
+{
+    return (flags & O_DIRECT) ? -EINVAL : 0;
+}
+
+static const struct file_operations nm_file_fops_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap = nm_mmap,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+
+static const struct file_operations nm_file_fops_thp_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap = nm_mmap,
+    .get_unmapped_area = thp_get_unmapped_area,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+#endif
 
 static int nm_inode_permission(IDMAP_ARG struct inode *inode, int mask)
 {
@@ -4406,6 +4556,23 @@ static void nm_retag_passthrough_dentry(struct dentry *dentry)
         d_drop(dentry);
 }
 
+/* The negative dentry an added name's lookup leaves for a caller its rule does not serve.
+ * Stock keeps a missing name's negative dentry, and openat2(RESOLVE_CACHED) answers that
+ * from the dcache: ENOENT once anyone looked the name up, EAGAIN before. Dropped on the last
+ * dput, this one read EAGAIN after the caller's own stat(). Kept only while it carries
+ * nm_d_revalidate: nm_reval_negative_rcu() passes it for callers the rule does not serve, and
+ * a caller it does serve re-walks past it to the injected file. */
+static void nm_keep_unserved_negative(struct dentry *dentry)
+{
+#ifdef DCACHE_DONTCACHE
+    spin_lock(&dentry->d_lock);
+    if (d_is_negative(dentry) && (dentry->d_flags & DCACHE_OP_REVALIDATE) &&
+        (dentry->d_op == &nm_dops || nm_is_dops_chain(dentry->d_op)))
+        dentry->d_flags &= ~DCACHE_DONTCACHE;
+    spin_unlock(&dentry->d_lock);
+#endif
+}
+
 /* The real dir_node a possibly-virtual one hangs beneath.
  *
  * A virtual node carries its owner rule in _tag_ptr instead of a dir_inode, and that owner
@@ -4556,9 +4723,13 @@ static struct inode *nm_shadowed_inode(struct inode *inode)
     d = info ? info->s_path.dentry : NULL;
     if (!d)
         return NULL;
+    /* Not igrab: i_lock nests outside d_lock, and the positive dentry pins the inode.
+     * ihold() open-coded, since the 5.10 KMIs do not export it. */
     spin_lock(&d->d_lock);
-    if (d->d_inode && d->d_inode->i_sb == inode->i_sb && !nm_is_own_inode(d->d_inode))
-        s = igrab(d->d_inode);
+    if (d->d_inode && d->d_inode->i_sb == inode->i_sb && !nm_is_own_inode(d->d_inode)) {
+        s = d->d_inode;
+        atomic_inc(&s->i_count);
+    }
     spin_unlock(&d->d_lock);
     return s;
 }
@@ -5125,6 +5296,7 @@ static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode)
     dir_node->real_eof = 0;
     dir_node->max_real_pos = 0;
     dir_node->stock_eof = 0;
+    dir_node->eof_seen = 0;
     dir_node->max_stock_pos = 0;
     dir_node->real_end = 0;
     dir_node->stock_end = 0;
@@ -8471,6 +8643,24 @@ bool nm_inode_hidden_from_caller(const struct inode *inode)
     return nm_hidden_from_caller(inode->i_private);
 }
 
+#ifndef NM_OOT_COMPANION_STUBS
+/* The fs/namei.c do_open() hook (nomount_fionread_do_vfs_ioctl.patch), right after
+ * complete_walk(). Under openat2(RESOLVE_CACHED) nm_d_revalidate() passes an added name to a
+ * caller its rule does not serve rather than fail the walk with EAGAIN, and this answers it:
+ * ahead of do_open's ENOTDIR and may_open's EROFS and EISDIR, which come before the
+ * permission hook, so it is what a missing name gets. Any other open of such a name already
+ * failed in the walk. */
+int nm_open_gate(const struct path *path, int open_flag);
+int nm_open_gate(const struct path *path, int open_flag)
+{
+    struct inode *inode = path && path->dentry ? d_inode(path->dentry) : NULL;
+
+    if (likely(!nm_inode_hidden_from_caller(inode)))
+        return 0;
+    return nm_absent_errno(inode, (open_flag & O_CREAT) ? LOOKUP_CREATE : 0);
+}
+#endif
+
 /* The fs/ioctl.c FIONREAD hook (hookless/patches/nomount_fionread_*.patch). FIONREAD answers
  * i_size straight off the file's inode, before any of our ops run, and an engine inode is
  * shared by callers served different files: a hidden app reading the stock 56-byte hosts
@@ -8543,8 +8733,8 @@ loff_t nm_fioqsize_bytes(struct file *filp, struct inode *inode)
 #ifdef NM_OOT_COMPANION_STUBS
 /* The out-of-tree answers for those two readers, called from kprobe handlers in
  * lkm/nm_size_probes.c: nothing here sleeps. A replaced file's size is the file this caller
- * is served, as for FIONREAD; a directory it took over on erofs, the size stat last gave
- * (nm_dir_iops and overlay directories keep i_size there themselves). */
+ * is served, as for FIONREAD; a directory it took over on erofs or overlayfs, the size stat
+ * last gave a served caller, and none for a hidden one (nm_dir_iops keep i_size themselves). */
 bool nm_raw_eof(struct file *filp, loff_t *eof);
 bool nm_raw_eof(struct file *filp, loff_t *eof)
 {
@@ -8558,12 +8748,16 @@ bool nm_raw_eof(struct file *filp, loff_t *eof)
         *eof = nm_fionread_isize(filp, inode);
         return *eof != i_size_read(inode);
     }
-    if (!S_ISDIR(inode->i_mode) || inode->i_sb->s_magic != EROFS_SUPER_MAGIC_V1)
+    if (!S_ISDIR(inode->i_mode) ||
+        (inode->i_sb->s_magic != EROFS_SUPER_MAGIC_V1 && !nm_victim_is_overlay(inode->i_sb)))
         return false;
     rcu_read_lock();
     iop = __get_nm(smp_load_acquire(&inode->i_op), struct nm_iop, fake_iop,
                    getattr, nomount_hijacked_getattr);
     d = iop ? smp_load_acquire(&iop->dir_node) : NULL;
+    /* Per caller, as stat answers: a hidden one is measured from the stock i_size. */
+    if (d && nomount_is_uid_blocked(current_uid().val) && !READ_ONCE(d->has_public))
+        d = NULL;
     *eof = d ? READ_ONCE(d->eof_seen) : 0;
     rcu_read_unlock();
     return *eof > 0 && *eof != i_size_read(inode);

@@ -432,6 +432,20 @@ jobs:
             echo "FATAL: a SEEK_END case in fs/locks.c has no nm_lock_eof() hook for ${{ matrix.ver }} -- a lock range there is measured from the module's i_size"; exit 1; }
           make $MAKEOPTS fs/locks.o 2>&1 | tail -5
           ls -l out/fs/locks.o && echo "LOCKS_OK ${{ matrix.ver }}"
+          echo "== assert namei.c do_open gate placement =="
+          # The 5.10-6.18 variant carries it; 4.9-5.4 have no RESOLVE_CACHED to answer.
+          case "${{ matrix.ver }}" in 4.*|5.4) want=0 ;; *) want=1 ;; esac
+          awk -v want="$want" '/^static int do_open\(/ { f=1 } f && /^}/ { f=0 }
+               f && /error = complete_walk\(nd\);/ { cw=NR }
+               /nm_open_gate\(&nd->path, op->open_flag\)/ { n++; if (!f || !cw || NR - cw > 6) bad=1 }
+               END { exit !(n == want && !bad) }' fs/namei.c || {
+            echo "FATAL: the do_open() gate is missing, doubled or not right after complete_walk() for ${{ matrix.ver }} -- openat2(RESOLVE_CACHED) tells a hidden added name from a missing one"; exit 1; }
+          if [ "$want" = 1 ]; then
+            make $MAKEOPTS fs/namei.o 2>&1 | tail -5
+            ls -l out/fs/namei.o && echo "NAMEI_OK ${{ matrix.ver }}"
+            aarch64-linux-gnu-nm --defined-only out/fs/nomount.o | grep -qw nm_open_gate || {
+              echo "FATAL: nm_open_gate is not a global in nomount.o for ${{ matrix.ver }}"; exit 1; }
+          fi
           aarch64-linux-gnu-nm --defined-only out/fs/nomount.o | grep -qw 'nm_fionread_isize' || {
             echo "FATAL: nm_fionread_isize is not a global in nomount.o for ${{ matrix.ver }}"; exit 1; }
           for s in nm_fioqsize_bytes nm_lock_eof; do

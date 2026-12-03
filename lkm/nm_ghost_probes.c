@@ -55,6 +55,15 @@
 #include <linux/user_namespace.h>
 #include <linux/dcache.h>
 #include <linux/mount.h>
+#include <linux/kallsyms.h>
+#include <linux/sizes.h>
+#include <linux/string.h>
+#include <linux/namei.h>
+#include <linux/compat.h>
+#include <linux/uaccess.h>
+#include <linux/spinlock.h>
+#include <linux/atomic.h>
+#include <asm/unistd.h>
 
 #include "ghost.h"
 #include "nm_engine.h"
@@ -92,39 +101,47 @@ int nm_ghost_get_rule_fwd(int idx, char *out, size_t outsz)
  * The caller is never hidden from itself: a uid that appears on both lists has
  * to keep reaching its own files.
  */
+static bool nm_gp_owner_uid_concealed(kuid_t kowner)
+{
+	u32 owner = from_kuid(&init_user_ns, kowner);
+
+	return owner != from_kuid(&init_user_ns, current_uid()) && ghost_uid_concealed(owner);
+}
+
 static bool nm_gp_owner_concealed(const struct path *path)
 {
 	struct inode *inode;
-	u32 caller, owner;
 
 	if (!path || !path->dentry)
 		return false;
-
-	caller = from_kuid(&init_user_ns, current_uid());
-	if (!nm_uid_blocked(caller))
+	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
 		return false;
 
 	inode = d_backing_inode(path->dentry);
-	if (!inode)
-		return false;
-
-	owner = from_kuid(&init_user_ns, inode->i_uid);
-	if (owner == caller)
-		return false;
-
-	return ghost_uid_concealed(owner);
+	return inode && nm_gp_owner_uid_concealed(inode->i_uid);
 }
 
 struct nm_gp_ctx {
 	bool hide;
 };
 
-/* do_filp_open's own: it also needs the open flags and whether the caller is hidden. */
+/* The open guard's own: it also needs the open flags and whether the caller is hidden. */
 struct nm_gp_open_ctx {
 	bool blocked;
 	bool hide;
 	int oflags;
+	unsigned int lookup;	/* path_openat's attempt: LOOKUP_RCU, LOOKUP_REVAL */
+	const void *nd;		/* path_openat's nameidata */
+	const char *name;
 };
+
+/* security_file_open's: the answer, decided at entry. */
+struct nm_gp_fopen_ctx {
+	int err;
+};
+
+/* The security_file_open guard is armed, so do_filp_open can leave plain opens to it. */
+static bool nm_gp_fopen_live;
 
 /* The socket probe needs one more field than the others and is a COLD probe, so it gets
  * its own context: nm_gp_ctx is shared by the hot probes at maxactive 512, where every
@@ -165,7 +182,7 @@ static int nm_gp_stat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * cloak gates the lookup in vfs_statx() and leaves those alone too. */
 	ctx->hide = nm_gp_on_task_stack(path) &&
 		    (ghost_hidden_path(path) || nm_gp_owner_concealed(path));
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_stat_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -222,7 +239,7 @@ static int nm_gp_sock_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 #else
 	ctx->perr = NULL;
 #endif
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_sock_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -278,7 +295,8 @@ static int nm_gp_upa_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	struct nm_gp_upa_ctx *ctx = (struct nm_gp_upa_ctx *)ri->data;
 
 	ctx->out = (struct path *)regs->regs[3];
-	return 0;
+	/* Both predicates below answer false for a caller that is not hidden. */
+	return nm_uid_blocked(from_kuid(&init_user_ns, current_uid())) ? 0 : 1;
 }
 
 static int nm_gp_upa_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -326,15 +344,15 @@ static int nm_gp_prio_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	ctx->hide = false;
 	if (!args)
-		return 0;
+		return 1;
 
 	which = (int)args->regs[0];
 	who = (int)args->regs[1];
 	if (which != NM_GP_PRIO_USER || !who)
-		return 0;
+		return 1;
 
 	ctx->hide = ghost_uid_task_hidden((u32)who);
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 /* ioprio_get(2) asks the same question as getpriority(2) and answers it the same way:
@@ -359,15 +377,15 @@ static int nm_gp_ioprio_entry(struct kretprobe_instance *ri, struct pt_regs *reg
 
 	ctx->hide = false;
 	if (!args)
-		return 0;
+		return 1;
 
 	which = (int)args->regs[0];
 	who = (int)args->regs[1];
 	if (which != NM_GP_IOPRIO_WHO_USER || !who)
-		return 0;
+		return 1;
 
 	ctx->hide = ghost_uid_task_hidden((u32)who);
-	return 0;
+	return ctx->hide ? 0 : 1;
 }
 
 static int nm_gp_prio_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -399,21 +417,21 @@ static int nm_gp_prio_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * openat() resolves through do_filp_open(), not user_path_at(), so the guard
  * above never saw these at all. struct filename keeps the resolved name in its
  * first member, which is where the entry handler reads it.
+ *
+ * name is NULL where it is not known (path_openat before its offset is learned): the
+ * return handler then asks only about the file that opened.
  */
-static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+static int nm_gp_open_decide(struct nm_gp_open_ctx *ctx, const char *name, const int *op,
+			      const void *nd)
 {
-	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
-	const char * const *fname = (const char * const *)regs->regs[1];
-	/* struct open_flags starts with int open_flag on every kernel this builds for. */
-	const int *op = (const int *)regs->regs[2];
-
 	ctx->blocked = false;
 	ctx->hide = false;
+	ctx->name = name;
+	ctx->nd = nd;
+	/* struct open_flags starts with int open_flag on every kernel this builds for. */
 	ctx->oflags = op ? *op : 0;
-	if (!fname)
-		return 0;
 	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
-		return 0;
+		return 1;
 	ctx->blocked = true;
 
 	/* ghost_hidden_name(), not ghost_name_ignorable(). The bare class check made
@@ -425,8 +443,23 @@ static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * the folded-spelling bypass stays closed and unrelated paths are left alone. See
 	 * the note on ghost_hidden_name() for what it does NOT cover (relative names).
 	 */
-	ctx->hide = ghost_hidden_name(*fname);
+	ctx->hide = name && ghost_hidden_name(name);
+	/* Any other open is asked about at security_file_open (or do_dentry_open's entry where
+	 * that is inlined), before ->open can sleep (a FIFO with no writer) and pin an instance
+	 * here. O_PATH never gets that far. */
+	if (!ctx->hide && !(ctx->oflags & O_PATH) && READ_ONCE(nm_gp_fopen_live))
+		return 1;
 	return 0;
+}
+
+static int nm_gp_open_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	const char * const *fname = (const char * const *)regs->regs[1];
+
+	if (!fname)
+		return 1;
+	return nm_gp_open_decide((struct nm_gp_open_ctx *)ri->data, *fname,
+				 (const int *)regs->regs[2], NULL);
 }
 
 /* A failure an absent name gets too, so passing it through tells nothing.
@@ -466,6 +499,140 @@ static bool nm_gp_file_ro(const struct file *f)
 	return f->f_path.mnt->mnt_flags & MNT_READONLY;
 }
 
+/* What O_CREAT of an absent name answers, for a hidden file that does exist: EROFS on a
+ * read-only mount, ENOENT where the directory it would be made in is hidden too, else
+ * EACCES. Where the caller could write that directory stock would create the file, and no
+ * refusal matches that; EACCES is what an unwritable one answers. */
+static int nm_gp_creat_err(const struct file *f)
+{
+	struct path parent = { .mnt = f->f_path.mnt };
+	bool hidden;
+
+	if (nm_gp_file_ro(f))
+		return -EROFS;
+	rcu_read_lock();
+	parent.dentry = READ_ONCE(f->f_path.dentry->d_parent);
+	hidden = parent.dentry != f->f_path.dentry &&
+		 (ghost_hidden_path(&parent) || nm_gp_owner_concealed(&parent));
+	rcu_read_unlock();
+	return hidden ? -ENOENT : -EACCES;
+}
+
+/* struct nameidata starts with path, last and root, then the inode the walk stands on, on
+ * every kernel from 5.10 to 6.18, and terminate_walk() clears nd->path but not that. So
+ * when path_openat returns, nd->inode is the deepest inode the walk reached: the object
+ * that refused the open, or the directory it stopped in. Nothing holds a reference to it
+ * by then, so it is read with faults off, and only once live opens have confirmed the
+ * offset (a RANDSTRUCT or vendor layout refutes it instead). */
+#define NM_GP_ND_INODE	48
+#define NM_GP_NDI_VOTES	4
+static int nm_gp_ndi_state;	/* 0 unchecked, 1 confirmed, -1 refuted */
+static atomic_t nm_gp_ndi_hits = ATOMIC_INIT(0);
+static atomic_t nm_gp_ndi_miss = ATOMIC_INIT(0);
+
+static const struct inode *nm_gp_nd_inode(const struct nm_gp_open_ctx *ctx)
+{
+	if (!ctx->nd || READ_ONCE(nm_gp_ndi_state) <= 0)
+		return NULL;
+	return *(const struct inode * const *)((const char *)ctx->nd + NM_GP_ND_INODE);
+}
+
+/* A plain open that succeeded stands on the inode it opened. */
+static void nm_gp_ndi_vote(const struct nm_gp_open_ctx *ctx, const struct file *file)
+{
+	const struct inode *seen;
+	bool hit;
+
+	if (!ctx->nd || READ_ONCE(nm_gp_ndi_state) ||
+	    (ctx->oflags & (O_CREAT | O_PATH | __O_TMPFILE)))
+		return;
+	seen = *(const struct inode * const *)((const char *)ctx->nd + NM_GP_ND_INODE);
+	hit = seen == d_inode(file->f_path.dentry);
+	if (atomic_inc_return(hit ? &nm_gp_ndi_hits : &nm_gp_ndi_miss) != NM_GP_NDI_VOTES ||
+	    cmpxchg(&nm_gp_ndi_state, 0, hit ? 1 : -1))
+		return;
+	if (hit)
+		nm_say("nomount: ghost guard: path_openat's nameidata holds the inode at +%d\n",
+		       NM_GP_ND_INODE);
+	else
+		pr_warn("nomount: ghost guard: path_openat's nameidata has no inode at +%d; a failed open of a concealed owner's file keeps its errno.\n",
+			NM_GP_ND_INODE);
+}
+
+static bool nm_gp_inode_concealed(const struct inode *inode)
+{
+#ifdef get_kernel_nofault
+	kuid_t owner;
+
+	if (!inode || get_kernel_nofault(owner, &inode->i_uid))
+		return false;
+	return nm_gp_owner_uid_concealed(owner);
+#else
+	return false;
+#endif
+}
+
+static bool nm_gp_inode_ro(const struct inode *inode)
+{
+#ifdef get_kernel_nofault
+	struct super_block *sb;
+	unsigned long flags;
+
+	if (!inode || get_kernel_nofault(sb, &inode->i_sb) ||
+	    get_kernel_nofault(flags, &sb->s_flags))
+		return false;
+#ifdef SB_RDONLY
+	return flags & SB_RDONLY;
+#else
+	return flags & MS_RDONLY;
+#endif
+#else
+	return false;
+#endif
+}
+
+/* Did the walk stop before the hidden object? nd->last is the component it was on (it
+ * follows nd->path), and where that lies inside the name, the name up to it is what was
+ * reached. A rule for /data/local/tmp/q/y says nothing about the EACCES that searching a
+ * root-only /data/local/tmp/q gives every name under it, so that one passes through. */
+#define NM_GP_ND_LAST	16
+static bool nm_gp_walk_stopped_short(const struct nm_gp_open_ctx *ctx)
+{
+	const struct qstr *last;
+	const char *name = ctx->name, *at;
+	size_t nlen, end;
+
+	if (!name || !ctx->nd || READ_ONCE(nm_gp_ndi_state) <= 0)
+		return false;
+	last = (const struct qstr *)((const char *)ctx->nd + NM_GP_ND_LAST);
+	at = (const char *)last->name;
+	nlen = strnlen(name, PATH_MAX);
+	if (at <= name || at > name + nlen || last->len > nlen - (size_t)(at - name))
+		return false;
+	end = at - name + last->len;
+	while (end < nlen && name[end] == '/')
+		end++;
+	return end < nlen && !ghost_hidden_prefix(name, at - name + last->len);
+}
+
+/* What a failed open of a hidden object answers: what the same call gets with the object
+ * absent. That is ENOENT, except under O_CREAT, where an absent name is made or refused by
+ * its directory: EACCES and EROFS pass, and a failure that found the object (O_EXCL, a
+ * directory, a symlink under O_NOFOLLOW) gets what that directory would answer. */
+static long nm_gp_fail_answer(const struct nm_gp_open_ctx *ctx, long err,
+			      const struct inode *inode)
+{
+	if (err == -ENOENT || nm_gp_errno_is_about_the_call(err))
+		return err;
+	if (!(ctx->oflags & O_CREAT))
+		return -ENOENT;
+	if (err == -EACCES || err == -EROFS)
+		return err;
+	if ((err != -EEXIST && err != -EISDIR && err != -ELOOP) || ghost_hidden_parent(ctx->name))
+		return -ENOENT;
+	return nm_gp_inode_ro(inode) ? -EROFS : -EACCES;
+}
+
 /* What stock answers for an absent name: ENOENT, or EROFS when O_CREAT met a read-only
  * mount. A flat ENOENT for O_CREAT was the tell, since mkdir of the same name and
  * O_CREAT of any sibling answer EROFS there. */
@@ -480,32 +647,425 @@ static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	file = (struct file *)regs->regs[0];
 	if (IS_ERR(file)) {
-		if (!ctx->hide)
+		const struct inode *inode = nm_gp_nd_inode(ctx);
+
+		if (ctx->hide ? nm_gp_walk_stopped_short(ctx) : !nm_gp_inode_concealed(inode))
 			return 0;
-		if (nm_gp_errno_is_about_the_call(PTR_ERR(file)))
-			return 0;
-		if ((ctx->oflags & O_CREAT) &&
-		    (PTR_ERR(file) == -EROFS || PTR_ERR(file) == -EACCES))
-			return 0;
-		regs->regs[0] = (unsigned long)ERR_PTR(-ENOENT);
+		err = nm_gp_fail_answer(ctx, PTR_ERR(file), inode);
+		if (err != PTR_ERR(file))
+			regs->regs[0] = (unsigned long)ERR_PTR(err);
 		return 0;
 	}
 	if (!file)
 		return 0;
+	nm_gp_ndi_vote(ctx, file);
 	/* The string matched no rule, but `//`, `/./` or a symlinked prefix still names
 	 * one: ask about the file that actually opened. */
-	if (!ctx->hide && !ghost_hidden_path(&file->f_path))
+	if (!ctx->hide && !ghost_hidden_path(&file->f_path) &&
+	    !nm_gp_owner_concealed(&file->f_path))
 		return 0;
 #ifdef FMODE_CREATED
 	/* The caller made it just now, in a place it could write: not ours to deny. */
 	if (file->f_mode & FMODE_CREATED)
 		return 0;
 #endif
-	if ((ctx->oflags & O_CREAT) && nm_gp_file_ro(file))
-		err = -EROFS;
+	if (ctx->oflags & O_CREAT)
+		err = nm_gp_creat_err(file);
 	fput(file);
 	regs->regs[0] = (unsigned long)ERR_PTR(err);
 	return 0;
+}
+
+/* Where LTO folded do_filp_open into the open syscalls they call path_openat themselves,
+ * and the out-of-line do_filp_open is left to file_open_name() (measured on the OPlus
+ * android13-5.15 kernel: openat, openat2, exec and io_uring). path_openat(nd, op, flags)
+ * takes the same open_flags, but the name is in struct nameidata, private to fs/namei.c.
+ *
+ * Its offset is read off live openat() calls, on the first (RCU) attempt, when nothing but
+ * set_nameidata() has written the struct (GKI zero-initialises stack variables). The first
+ * word that points at a struct filename whose uptr is the syscall's own path argument and
+ * whose name is its own iname is the member; both are read with faults off. Past the end
+ * of the struct the caller's frame holds its own copy of the pointer (measured on 6.1:
+ * +200 is the member, +296 the caller's), which is why it is the first. Until
+ * NM_GP_ND_VOTES calls agree the name is unknown, and the return handler asks only about
+ * the file that opened, which still answers O_PATH. */
+#define NM_GP_ND_SCAN	384
+#define NM_GP_ND_VOTES	4
+#define NM_GP_ND_TRIES	4096
+#define NM_GP_ND_GAVEUP	(-2)
+
+static int nm_gp_nd_off = -1;
+static int nm_gp_nd_cand = -1;
+static unsigned int nm_gp_nd_votes;
+static atomic_t nm_gp_nd_tries = ATOMIC_INIT(0);
+static DEFINE_RAW_SPINLOCK(nm_gp_nd_lock);
+
+static bool nm_gp_on_stack(const void *p, size_t len)
+{
+	unsigned long base = (unsigned long)current->stack;
+	unsigned long addr = (unsigned long)p;
+
+	return base && addr >= base && addr + len <= base + THREAD_SIZE;
+}
+
+static void nm_gp_nd_learn(const void *nd, unsigned int lookup)
+{
+#ifdef get_kernel_nofault
+	const struct pt_regs *u = task_pt_regs(current);
+	const char __user *arg;
+	int off, found = -1, learned = -1;
+
+	if (!(lookup & LOOKUP_RCU) || is_compat_task() || (u->syscallno != __NR_openat
+#ifdef __NR_openat2
+							   && u->syscallno != __NR_openat2
+#endif
+							   ))
+		return;
+	arg = (const char __user *)u->regs[1];
+	for (off = 0; off < NM_GP_ND_SCAN; off += sizeof(void *)) {
+		const struct filename * const *w =
+			(const struct filename * const *)((const char *)nd + off);
+		const struct filename *fn;
+		const char __user *up;
+		const char *name;
+
+		if (!nm_gp_on_stack(w, sizeof(*w)))
+			break;
+		fn = *w;
+		if ((long)fn >= 0 || !IS_ALIGNED((unsigned long)fn, sizeof(void *)))
+			continue;
+		if (get_kernel_nofault(name, &fn->name) || get_kernel_nofault(up, &fn->uptr) ||
+		    name != fn->iname || up != arg)
+			continue;
+		found = off;
+		break;
+	}
+	if (found < 0) {
+		if (atomic_inc_return(&nm_gp_nd_tries) == NM_GP_ND_TRIES) {
+			WRITE_ONCE(nm_gp_nd_off, NM_GP_ND_GAVEUP);
+			pr_warn("nomount: ghost guard: path_openat's name not found; a failed open of a hidden name keeps its errno.\n");
+		}
+		return;
+	}
+	if (!raw_spin_trylock(&nm_gp_nd_lock))
+		return;
+	if (READ_ONCE(nm_gp_nd_off) == -1) {
+		if (found != nm_gp_nd_cand) {
+			nm_gp_nd_cand = found;
+			nm_gp_nd_votes = 0;
+		}
+		if (++nm_gp_nd_votes == NM_GP_ND_VOTES) {
+			WRITE_ONCE(nm_gp_nd_off, found);
+			learned = found;
+		}
+	}
+	raw_spin_unlock(&nm_gp_nd_lock);
+	if (learned >= 0)
+		nm_say("nomount: ghost guard: path_openat's name is at nameidata+%d\n", learned);
+#endif
+}
+
+static const char *nm_gp_nd_name(const void *nd)
+{
+#ifdef get_kernel_nofault
+	int off = READ_ONCE(nm_gp_nd_off);
+	const struct filename *fn;
+	const char *name;
+
+	if (off < 0 ||
+	    get_kernel_nofault(fn, (const struct filename * const *)((const char *)nd + off)) ||
+	    (long)fn >= 0 || get_kernel_nofault(name, &fn->name))
+		return NULL;
+	return name;
+#else
+	return NULL;
+#endif
+}
+
+static int nm_gp_pathat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+	const void *nd = (const void *)regs->regs[0];
+	const int *op = (const int *)regs->regs[1];
+
+	if (!nm_gp_on_stack(nd, NM_GP_ND_INODE + sizeof(void *)))
+		return 1;
+	ctx->lookup = (unsigned int)regs->regs[2];
+	if (READ_ONCE(nm_gp_nd_off) == -1)
+		nm_gp_nd_learn(nd, ctx->lookup);
+	if (!nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
+		return 1;
+	/* Every caller passes its own local open_flags: anything else is not this signature. */
+	return nm_gp_open_decide(ctx, nm_gp_nd_name(nd),
+				 nm_gp_on_stack(op, sizeof(*op)) ? op : NULL, nd);
+}
+
+/* do_filp_open retries on these, and the next attempt gets its own verdict. */
+static bool nm_gp_pathat_retry(const struct nm_gp_open_ctx *ctx, long r)
+{
+	return (r == -ECHILD && (ctx->lookup & LOOKUP_RCU)) ||
+	       (r == -ESTALE && !(ctx->lookup & LOOKUP_REVAL));
+}
+
+static int nm_gp_pathat_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+
+	if (nm_gp_pathat_retry(ctx, (long)regs_return_value(regs)))
+		return 0;
+	return nm_gp_open_ret(ri, regs);
+}
+
+/* The concealed-owner answer for the opens the guard above leaves to the open check.
+ *
+ * A failed open never reaches that check, so EISDIR, EEXIST or ENOTDIR came back about a
+ * directory or file a concealed uid owns, which stat() and access() already call absent.
+ * The name says nothing here, only the inode the walk stopped on does, so this has to see
+ * every open a hidden caller makes. Such a caller can park those (a FIFO with no writer),
+ * which is why this is a second kretprobe with its own pool: draining it costs this answer
+ * only, never the guard above.
+ */
+static int nm_gp_own_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+	const void *nd = (const void *)regs->regs[0];
+	const int *op = (const int *)regs->regs[1];
+
+	/* O_PATH opens are the guard above's. */
+	if (READ_ONCE(nm_gp_ndi_state) < 0 ||
+	    !nm_uid_blocked(from_kuid(&init_user_ns, current_uid())) ||
+	    !nm_gp_on_stack(nd, NM_GP_ND_INODE + sizeof(void *)) ||
+	    !nm_gp_on_stack(op, sizeof(*op)) || (*op & O_PATH))
+		return 1;
+	ctx->blocked = true;
+	ctx->hide = false;
+	ctx->oflags = *op;
+	ctx->lookup = (unsigned int)regs->regs[2];
+	ctx->nd = nd;
+	ctx->name = NULL;
+	return 0;
+}
+
+static int nm_gp_own_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+	struct file *file = (struct file *)regs_return_value(regs);
+	const struct inode *inode;
+
+	if (nm_gp_pathat_retry(ctx, (long)file))
+		return 0;
+	if (!IS_ERR(file)) {
+		if (file)
+			nm_gp_ndi_vote(ctx, file);
+		return 0;
+	}
+	inode = nm_gp_nd_inode(ctx);
+	if (!nm_gp_inode_concealed(inode))
+		return 0;
+	ctx->name = nm_gp_nd_name(ctx->nd);
+	regs->regs[0] = (unsigned long)ERR_PTR(nm_gp_fail_answer(ctx, PTR_ERR(file), inode));
+	return 0;
+}
+
+/* An open that resolved to a hidden file, refused before it happens.
+ *
+ * do_filp_open's return handler sees the file after the open: ->open has run, O_TRUNC has
+ * truncated, and the fput it ends with sends IN_CLOSE_* naming the entry (IN_OPEN as well
+ * on 6.10+). security_file_open runs in do_dentry_open before all of that, and a failure
+ * there unwinds a file that was never FMODE_OPENED, so __fput reports nothing. O_PATH
+ * returns before it, which is why do_filp_open still answers those.
+ *
+ * Decided at entry, so an instance is held only by an open about to be refused, and that
+ * open never reaches ->open to sleep in.
+ */
+static int nm_gp_fopen_verdict(struct file *file)
+{
+	if (!file || !nm_uid_blocked(from_kuid(&init_user_ns, current_uid())))
+		return 0;
+	if (!ghost_hidden_path(&file->f_path) && !nm_gp_owner_concealed(&file->f_path))
+		return 0;
+#ifdef FMODE_CREATED
+	if (file->f_mode & FMODE_CREATED)
+		return 0;
+#endif
+	/* f_flags still carries O_CREAT here; do_dentry_open clears it after ->open. */
+	return (file->f_flags & O_CREAT) ? nm_gp_creat_err(file) : -ENOENT;
+}
+
+static int nm_gp_fopen_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
+
+	ctx->err = nm_gp_fopen_verdict((struct file *)regs->regs[0]);
+	return ctx->err ? 0 : 1;
+}
+
+static int nm_gp_fopen_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
+
+	regs->regs[0] = (unsigned long)(long)ctx->err;
+	return 0;
+}
+
+/* Where LTO inlined security_file_open (android12/13-5.10, android13/14-5.15 GKI), its
+ * out-of-line copy has no caller and a probe on it never fires. Its fsnotify_perm call
+ * cannot be probed either: fsnotify_perm also serves every read() and write(), and arm64
+ * refuses a probe on the call instruction when a casal sits before it in the function.
+ * do_dentry_open is still a real function there and every open runs through it, so the
+ * probe goes on its entry. A refusal returns straight to the caller with the errno, before
+ * do_dentry_open has taken anything to put back. */
+static int nm_gp_dopen_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct file *file = (struct file *)regs->regs[0];
+	int err;
+
+	if (!file || (file->f_flags & O_PATH))
+		return 0;
+	err = nm_gp_fopen_verdict(file);
+	if (!err)
+		return 0;
+	regs->regs[0] = (unsigned long)(long)err;
+	regs->pc = regs->regs[30];
+	return 1;
+}
+
+static struct kprobe nm_gp_dopen = { .pre_handler = nm_gp_dopen_pre };
+static bool nm_gp_dopen_armed;
+
+/* The open path's functions, and do_dentry_open last: where its body can end up inlined. */
+static const char * const nm_gp_open_hosts[] = { "path_openat", "vfs_open", "finish_open",
+						 "do_dentry_open" };
+#define NM_GP_HOST_DOPEN (ARRAY_SIZE(nm_gp_open_hosts) - 1)
+
+static char nm_gp_symbuf[KSYM_SYMBOL_LEN];
+
+/* Is addr inside `name` (or an LTO-suffixed copy of it)? Its offset and length come back. */
+static bool nm_gp_sym_is(unsigned long addr, const char *name, unsigned long *off,
+			 unsigned long *size)
+{
+	size_t n = strlen(name);
+	char *plus, *slash;
+
+	snprintf(nm_gp_symbuf, sizeof(nm_gp_symbuf), "%pS", (void *)addr);
+	if (strncmp(nm_gp_symbuf, name, n) || (nm_gp_symbuf[n] != '+' && nm_gp_symbuf[n] != '.'))
+		return false;
+	plus = strrchr(nm_gp_symbuf, '+');
+	slash = strrchr(nm_gp_symbuf, '/');
+	if (!plus || !slash || slash < plus)
+		return false;
+	*slash = 0;
+	return !kstrtoul(plus + 1, 16, off) && !kstrtoul(slash + 1, 16, size);
+}
+
+static unsigned long nm_gp_sym_addr(const char *name)
+{
+	struct kprobe kp = { .symbol_name = name, .flags = KPROBE_FLAG_DISABLED };
+	unsigned long addr;
+
+	if (register_kprobe(&kp))
+		return 0;
+	addr = (unsigned long)kp.addr;
+	unregister_kprobe(&kp);
+	return addr;
+}
+
+/* Which of names[] the function `host` calls with a bl: bit i for names[i]. *start gets
+ * host's address, or 0 where kallsyms does not have it or it is too large to read. LTO
+ * makes syscalls large: OPlus 5.15's __arm64_sys_fcntl is 27 KiB, its path_openat 44. */
+unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
+			  unsigned long *start)
+{
+	unsigned long at = nm_gp_sym_addr(host), off, size, pc, mask = 0;
+	size_t i;
+
+	if (start)
+		*start = 0;
+	if (!at || !nm_gp_sym_is(at, host, &off, &size) || off > at || size > SZ_64K)
+		return 0;
+	at -= off;
+	if (start)
+		*start = at;
+	for (pc = at; pc + 4 <= at + size; pc += 4) {
+		u32 insn = le32_to_cpu(*(const __le32 *)pc);
+		unsigned long to;
+
+		if ((insn & 0xfc000000) != 0x94000000)
+			continue;
+		to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
+		for (i = 0; i < n; i++)
+			if (nm_gp_sym_is(to, names[i], &off, &size) && !off)
+				mask |= 1UL << i;
+	}
+	return mask;
+}
+
+enum nm_gp_open_site { NM_GP_SITE_FILP, NM_GP_SITE_PATHAT, NM_GP_SITE_FOLDED };
+
+/* Where the open guard goes. path_openat holds the nameidata the failure answers read, so
+ * it is the probe wherever openat() and openat2() reach it through a bl: from do_filp_open
+ * (PATHAT, every GKI measured), or from the syscalls themselves where LTO folded
+ * do_filp_open into them (FOLDED, OPlus android13-5.15). Each syscall's chain is read from
+ * the top, and the first function on it that calls either one says. */
+static enum nm_gp_open_site nm_gp_open_site(void)
+{
+	static const char * const callee[] = { "do_filp_open", "path_openat" };
+	static const char * const chain[][3] = {
+		{ "__arm64_sys_openat", "do_sys_openat2", "do_sys_open" },
+		{ "__arm64_sys_openat2", "do_sys_openat2", NULL },
+	};
+	bool via_filp = false, folded = false;
+	size_t s, i;
+
+	for (s = 0; s < ARRAY_SIZE(chain); s++) {
+		for (i = 0; i < ARRAY_SIZE(chain[s]) && chain[s][i]; i++) {
+			unsigned long m = nm_gp_calls(chain[s][i], callee, ARRAY_SIZE(callee), NULL);
+
+			if (m & 1) {
+				via_filp = true;
+				break;
+			}
+			if (m & 2) {
+				folded = true;
+				break;
+			}
+		}
+	}
+	if (folded)
+		return NM_GP_SITE_FOLDED;
+	if (via_filp && (nm_gp_calls("do_filp_open", callee + 1, 1, NULL) & 1))
+		return NM_GP_SITE_PATHAT;
+	return NM_GP_SITE_FILP;
+}
+
+enum nm_gp_fopen_mode { NM_GP_FOPEN_NONE, NM_GP_FOPEN_CALLEE, NM_GP_FOPEN_DOPEN };
+
+/* Read the open path's own code for the calls the open check makes. A bl to
+ * security_file_open means it is out of line and probing it covers every open, as long
+ * as no host also holds an inlined copy, which shows as a direct bl to fsnotify_perm.
+ * Where only do_dentry_open holds that, its entry is the one place every open passes. */
+static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
+{
+	static const char * const callee[] = { "security_file_open", "fsnotify_perm" };
+	bool sfo = false, fsn_elsewhere = false, fsn_dopen = false;
+	size_t h;
+
+	for (h = 0; h < ARRAY_SIZE(nm_gp_open_hosts); h++) {
+		unsigned long at, m = nm_gp_calls(nm_gp_open_hosts[h], callee,
+						  ARRAY_SIZE(callee), &at);
+
+		if (h == NM_GP_HOST_DOPEN && at)
+			nm_gp_dopen.addr = (kprobe_opcode_t *)at;
+		if (m & 1)
+			sfo = true;
+		if (m & 2)
+			*(h == NM_GP_HOST_DOPEN ? &fsn_dopen : &fsn_elsewhere) = true;
+	}
+	if (sfo && !fsn_dopen && !fsn_elsewhere)
+		return NM_GP_FOPEN_CALLEE;
+	if (!sfo && fsn_dopen && !fsn_elsewhere && nm_gp_dopen.addr)
+		return NM_GP_FOPEN_DOPEN;
+	return NM_GP_FOPEN_NONE;
 }
 
 /* maxactive is the number of concurrent in-flight calls a kretprobe can shadow.
@@ -514,19 +1074,24 @@ static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * fails OPEN, and silently, because nmissed is only legible through
  * /sys/kernel/debug/kprobes/list, which is not mounted on a phone.
  *
- * The default is max(10, 2 * NR_CPUS). That is sized for a function that
- * returns promptly; do_filp_open(), user_path_at() and the two getattr paths
- * all sleep on disk, so the number of tasks inside one of them at once is
- * bounded by runnable tasks, not by cores. 64 per core on an 8-core target is
- * the budget here: ~512 shadow records of sizeof(struct kretprobe_instance) +
- * data_size each, a few hundred KB across the hot probes and permanently
- * allocated. That is the right trade against a cloak that opens under load.
+ * So every entry handler here declines (returns 1) unless its return handler has
+ * something to do, and an instance is held only by a hidden caller, or by a call
+ * already known to be rewritten. That bound matters more than the pool size: a
+ * caller that can park calls inside a probed function (a FIFO open with no
+ * writer, an F_OFD_SETLKW wait) could otherwise drain any pool and switch the
+ * guard off. None of the calls left holding an instance can be parked that way:
+ * O_PATH opens never reach ->open, and a refused open is refused before it.
  *
- * The cold probes keep the smaller number: a mount table is read rarely and
- * mincore()/PAGEMAP_SCAN rarer still.
+ * 64 per core on an 8-core target is the budget for the hot probes: ~512 shadow
+ * records of sizeof(struct kretprobe_instance) + data_size each, a few hundred KB
+ * permanently allocated. The cold probes keep the smaller number: a mount table
+ * is read rarely and mincore()/PAGEMAP_SCAN rarer still.
  */
 #define NM_GP_MAXACTIVE_HOT  512
 #define NM_GP_MAXACTIVE_COLD 64
+
+/* nm_gp_krp[NM_GP_FILP] moves to path_openat where nm_gp_open_site() says so. */
+#define NM_GP_FILP 0
 
 static struct kretprobe nm_gp_krp[] = {
 	{
@@ -592,7 +1157,25 @@ static struct kretprobe nm_gp_krp[] = {
 		.data_size      = sizeof(struct nm_gp_sock_ctx),
 		.maxactive      = NM_GP_MAXACTIVE_COLD,
 	},
+	{
+		.kp.symbol_name = "security_file_open",
+		.entry_handler  = nm_gp_fopen_entry,
+		.handler        = nm_gp_fopen_ret,
+		.data_size      = sizeof(struct nm_gp_fopen_ctx),
+		.maxactive      = NM_GP_MAXACTIVE_HOT,
+	},
 };
+
+#define NM_GP_FOPEN (ARRAY_SIZE(nm_gp_krp) - 1)
+
+static struct kretprobe nm_gp_own = {
+	.kp.symbol_name = "path_openat",
+	.entry_handler  = nm_gp_own_entry,
+	.handler        = nm_gp_own_ret,
+	.data_size      = sizeof(struct nm_gp_open_ctx),
+	.maxactive      = NM_GP_MAXACTIVE_HOT,
+};
+static bool nm_gp_own_armed;
 
 static const char * const nm_gp_surface[] = {
 	"an invisible-character path still opens a directory the plain name cannot",
@@ -604,6 +1187,7 @@ static const char * const nm_gp_surface[] = {
 	"a hidden path still answers stat() on the no-security path",
 	"a hidden path answers EACCES instead of ENOENT when SELinux denies it",
 	"a hidden abstract socket still answers connect() instead of refusing it",
+	"open() of a hidden file is refused only after it ran: O_TRUNC truncates and inotify names it",
 };
 
 /* Where a probed name is a static inline on some kernels, the out-of-line function the
@@ -633,6 +1217,7 @@ static const char * const nm_gp_alt[] = {
 	NULL,			/* vfs_getattr_nosec */
 	NULL,			/* security_inode_getattr */
 	NULL,			/* unix_find_other */
+	NULL,			/* security_file_open */
 };
 
 static bool nm_gp_armed[ARRAY_SIZE(nm_gp_krp)];
@@ -640,7 +1225,10 @@ static bool nm_gp_armed[ARRAY_SIZE(nm_gp_krp)];
 int nm_ghost_probes_init(void)
 {
 	size_t i;
-	int armed = 0;
+	int armed = 0, dopen_rc = 0;
+	enum nm_gp_fopen_mode mode;
+	enum nm_gp_open_site site;
+	bool live;
 
 	/* A misindexed alias would probe an unrelated function with these handlers, which
 	 * is worse than not probing at all. BUILD_BUG_ON rather than static_assert: the
@@ -649,9 +1237,35 @@ int nm_ghost_probes_init(void)
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_alt) != ARRAY_SIZE(nm_gp_krp));
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_surface) != ARRAY_SIZE(nm_gp_krp));
 
+	mode = nm_gp_fopen_scan();
+	site = nm_gp_open_site();
+	if (site != NM_GP_SITE_FILP) {
+		nm_gp_krp[NM_GP_FILP].kp.symbol_name = "path_openat";
+		nm_gp_krp[NM_GP_FILP].entry_handler = nm_gp_pathat_entry;
+		nm_gp_krp[NM_GP_FILP].handler = nm_gp_pathat_ret;
+	}
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		const char *want = nm_gp_krp[i].kp.symbol_name;
-		int rc = register_kretprobe(&nm_gp_krp[i]);
+		int rc;
+
+		if (i == NM_GP_FOPEN && mode != NM_GP_FOPEN_CALLEE) {
+			nm_gp_armed[i] = false;
+			continue;
+		}
+		rc = register_kretprobe(&nm_gp_krp[i]);
+
+		/* do_filp_open still reaches every openat there, without the failure answers. */
+		if (rc && i == NM_GP_FILP && site == NM_GP_SITE_PATHAT) {
+			nm_gp_krp[i].kp.symbol_name = "do_filp_open";
+			nm_gp_krp[i].kp.addr = NULL;
+			nm_gp_krp[i].entry_handler = nm_gp_open_entry;
+			nm_gp_krp[i].handler = nm_gp_open_ret;
+			site = NM_GP_SITE_FILP;
+			pr_warn("nomount: ghost guard: cannot probe path_openat (%d); probing do_filp_open, so a failed open of a concealed owner's file keeps its errno.\n",
+				rc);
+			rc = register_kretprobe(&nm_gp_krp[i]);
+			want = nm_gp_krp[i].kp.symbol_name;
+		}
 
 		if (rc && nm_gp_alt[i]) {
 			nm_gp_krp[i].kp.symbol_name = nm_gp_alt[i];
@@ -673,6 +1287,35 @@ int nm_ghost_probes_init(void)
 		armed++;
 	}
 
+	if (site == NM_GP_SITE_FOLDED && nm_gp_armed[NM_GP_FILP])
+		nm_say("nomount: ghost guard: do_filp_open is folded into the open syscalls on this "
+			"kernel; probed path_openat instead\n");
+	if (mode == NM_GP_FOPEN_DOPEN) {
+		dopen_rc = register_kprobe(&nm_gp_dopen);
+		nm_gp_dopen_armed = !dopen_rc;
+		if (nm_gp_dopen_armed)
+			nm_say("nomount: ghost guard: security_file_open is inlined on this kernel; "
+				"probed do_dentry_open instead\n");
+	}
+	/* Plain opens are left to this guard only when it sees every one; otherwise
+	 * do_filp_open refuses them after the fact, which leaks but never lets one through. */
+	live = nm_gp_armed[NM_GP_FOPEN] || nm_gp_dopen_armed;
+	if (!live && mode != NM_GP_FOPEN_CALLEE)
+		pr_warn("nomount: ghost guard: no probe-able open check on this kernel (mode %d, %d). %s.\n",
+			mode, dopen_rc, nm_gp_surface[NM_GP_FOPEN]);
+	if (nm_gp_dopen_armed)
+		armed++;
+	/* Where the open check is not live, the guard above holds every hidden open itself. */
+	if (live && site != NM_GP_SITE_FILP && nm_gp_armed[NM_GP_FILP]) {
+		int rc = register_kretprobe(&nm_gp_own);
+
+		nm_gp_own_armed = !rc;
+		if (rc)
+			pr_warn("nomount: ghost guard: cannot probe path_openat twice (%d). A failed open of a concealed owner's file keeps its errno.\n",
+				rc);
+	}
+	WRITE_ONCE(nm_gp_fopen_live, live);
+
 	if (!armed) {
 		pr_warn("nomount: ghost guards off: the existence cloak has no "
 			"call sites on this kernel.\n");
@@ -688,6 +1331,15 @@ void nm_ghost_probes_exit(void)
 {
 	size_t i;
 
+	if (nm_gp_own_armed) {
+		nm_gp_own_armed = false;
+		unregister_kretprobe(&nm_gp_own);
+	}
+	WRITE_ONCE(nm_gp_fopen_live, false);
+	if (nm_gp_dopen_armed) {
+		nm_gp_dopen_armed = false;
+		unregister_kprobe(&nm_gp_dopen);
+	}
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
 		if (!nm_gp_armed[i])
 			continue;

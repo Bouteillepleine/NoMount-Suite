@@ -18,7 +18,7 @@
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
-#define NM_MODULE_VERSION "1.36.8"
+#define NM_MODULE_VERSION "1.36.11"
 
 #define NOMOUNT_VERSION    36
 #define NOMOUNT_HASH_BITS  12
@@ -300,6 +300,10 @@ static const struct file_operations nm_file_fops_mmap_prepare_thp;
 #endif
 static const struct file_operations nm_file_fops;
 static const struct file_operations nm_file_fops_thp;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+static const struct file_operations nm_file_fops_nodio;
+static const struct file_operations nm_file_fops_thp_nodio;
+#endif
 static const struct inode_operations nm_file_iops;
 static const struct file_operations nm_dir_fops;
 static const struct inode_operations nm_dir_iops;
@@ -599,5 +603,6 @@ static inline void nm_install_dentry_ops(struct dentry *dentry)
  */
 static void nm_tag_passthrough_dentry(struct dentry *dentry);
 static void nm_retag_passthrough_dentry(struct dentry *dentry);
+static void nm_keep_unserved_negative(struct dentry *dentry);
 
 #endif

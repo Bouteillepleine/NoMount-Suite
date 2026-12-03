@@ -54,6 +54,7 @@ Four hunks, plus the size hooks that ship as their own patch:
 | `fs/xattr.c` | `nm_inode_hidden_from_caller()` in `vfs_getxattr()`, so a caller denied `open()` is also denied `security.selinux` |
 | `fs/ioctl.c` | `nm_fionread_isize()` in `case FIONREAD`, so a caller served the stock file is told the stock size, not the module file's; `nm_fioqsize_bytes()` in `case FIOQSIZE`, so the byte count is `st_blocks` in bytes |
 | `fs/locks.c` | `nm_lock_eof()` in the `SEEK_END` case of `flock64_to_posix_lock()`, so a byte-range lock from the end is measured from `st_size`, not the inode's `i_size` |
+| `fs/namei.c` (5.10-6.18 variant only) | `nm_open_gate()` in `do_open()` right after `complete_walk()`, so `openat2(RESOLVE_CACHED)` of an added name answers a caller its rule does not serve what a missing name gets, ahead of `ENOTDIR`, `EROFS` and `EISDIR`. It ends on the block's own `return error;`, which keeps `_ghost`'s `ghost_open.patch` applying at `--fuzz=0` after it |
 
 The size hooks are two variant patches because the FIONREAD case moved: `file_ioctl()`
 on 4.9-5.4, `do_vfs_ioctl()` on 5.10-6.18. Both carry the same `fs/locks.c` hunk, since

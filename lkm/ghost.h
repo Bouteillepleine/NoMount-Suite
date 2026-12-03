@@ -17,6 +17,8 @@ bool ghost_hidden_path(const struct path *path);
  * both. */
 bool ghost_name_ignorable(const char *p);
 bool ghost_hidden_name(const char *name);
+bool ghost_hidden_parent(const char *name);
+bool ghost_hidden_prefix(const char *name, size_t len);
 bool ghost_hidden_mount(struct vfsmount *mnt);
 
 bool ghost_abstract_hidden(const char *name, int len);
@@ -25,5 +27,10 @@ bool ghost_uid_task_hidden(u32 uid);
 
 int ghost_ctl(const char *buf, size_t count);
 int ghost_get_rule(int idx, char *out, size_t outsz);
+
+#ifdef MODULE
+int ghost_pathbuf_init(void);
+void ghost_pathbuf_exit(void);
+#endif
 
 #endif

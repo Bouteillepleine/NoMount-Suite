@@ -59,7 +59,26 @@ static bool ph_match_str(const char *path)
 	return hit;
 }
 
+#ifdef MODULE
+/* Out of the shared module per-cpu reserve, as ghost.c's: see ghost_pathbuf. */
+static char (__percpu *ph_pathbuf)[PATH_MAX];
+#define PH_PATHBUF ph_pathbuf
+
+int pathhide_pathbuf_init(void)
+{
+	ph_pathbuf = alloc_percpu(char [PATH_MAX]);
+	return ph_pathbuf ? 0 : -ENOMEM;
+}
+
+void pathhide_pathbuf_exit(void)
+{
+	free_percpu(ph_pathbuf);
+	ph_pathbuf = NULL;
+}
+#else
 static DEFINE_PER_CPU(char [PATH_MAX], ph_pathbuf);
+#define PH_PATHBUF (&ph_pathbuf)
+#endif
 
 /* The rendering and the rule scan in one place, so a caller that has a path but
  * no file cannot end up matching a different string with a different loop.
@@ -77,11 +96,11 @@ bool pathhide_match_path(const struct path *path)
 	if (!path || !path->dentry || !READ_ONCE(ph_nrules))
 		return false;
 
-	bufp = get_cpu_ptr(&ph_pathbuf);
+	bufp = get_cpu_ptr(PH_PATHBUF);
 	p = d_path(path, *bufp, PATH_MAX);
 	if (!IS_ERR(p))
 		hit = ph_match_str(p);
-	put_cpu_ptr(&ph_pathbuf);
+	put_cpu_ptr(PH_PATHBUF);
 
 	return hit;
 }

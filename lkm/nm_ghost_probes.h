@@ -9,4 +9,12 @@ int nm_ghost_get_rule_fwd(int idx, char *out, size_t outsz);
 int nm_ghost_probes_init(void);
 void nm_ghost_probes_exit(void);
 
+/* Which of names[] the function host calls with a bl (bit i for names[i]); init only. */
+unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
+			  unsigned long *start);
+
+/* ghost.c's path buffer: allocated before any guard arms, freed after they are gone. */
+int ghost_pathbuf_init(void);
+void ghost_pathbuf_exit(void);
+
 #endif

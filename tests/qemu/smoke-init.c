@@ -11,14 +11,19 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/loop.h>
+#include <linux/netlink.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/inotify.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
@@ -28,6 +33,7 @@
 #include <unistd.h>
 
 #define HIDDEN_UID 10123
+#define CONCEALED_UID 10777
 
 static char mode[32] = "builtin";
 static char xfails[256];
@@ -348,17 +354,323 @@ static void seek_end_check(const char *dir, const char *name)
 	close(fd);
 }
 
-/* What a uid on the hide list sees, from a child that has dropped to it. */
-static void hidden_checks(void)
+/* The size a SEEK_END lock measures from: the largest k for which l_start = -k still lands at
+ * or after offset 0. */
+static long long lock_size(int fd)
 {
-	int p[2], st;
+	long long lo = 0, hi = 1LL << 40;
+
+	while (lo < hi) {
+		long long mid = lo + (hi - lo + 1) / 2;
+		struct flock f = { .l_type = F_RDLCK, .l_whence = SEEK_END, .l_start = -mid, .l_len = 1 };
+
+		if (fcntl(fd, F_OFD_GETLK, &f))
+			hi = mid - 1;
+		else
+			lo = mid;
+	}
+	return lo;
+}
+
+static volatile int spin_val, spin_stop, spin_seen, parked;
+static int spin_bad;
+static const char *park_at;
+
+static void *spin_reader(void *a)
+{
+	(void)a;
+	while (!spin_stop)
+		if (spin_val == spin_bad)
+			spin_seen = 1;
+	return NULL;
+}
+
+/* Parks in open() of a FIFO nobody writes to. */
+static void *park_fifo(void *a)
+{
+	int fd;
+
+	(void)a;
+	__sync_fetch_and_add(&parked, 1);
+	fd = open(park_at, O_RDONLY | O_CLOEXEC);
+	if (fd >= 0)
+		close(fd);
+	return NULL;
+}
+
+/* Parks in F_OFD_SETLKW behind a lock the caller itself holds. */
+static void *park_lock(void *a)
+{
+	struct flock f = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+	int fd = open(park_at, O_RDWR | O_CLOEXEC);
+
+	(void)a;
+	__sync_fetch_and_add(&parked, 1);
+	if (fd >= 0) {
+		fcntl(fd, F_OFD_SETLKW, &f);
+		close(fd);
+	}
+	return NULL;
+}
+
+/* Start n threads in fn and return once all of them are inside it. */
+static int park(pthread_t *t, int n, void *(*fn)(void *))
+{
+	pthread_attr_t at;
+	int i, started = 0;
+
+	pthread_attr_init(&at);
+	pthread_attr_setstacksize(&at, 64 * 1024);
+	parked = 0;
+	for (i = 0; i < n; i++)
+		if (!pthread_create(&t[i], &at, fn, NULL))
+			started++;
+		else
+			t[i] = 0;
+	while (parked < started)
+		usleep(10000);
+	usleep(300000);
+	pthread_attr_destroy(&at);
+	return started;
+}
+
+static void unpark(pthread_t *t, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (t[i])
+			pthread_join(t[i], NULL);
+}
+
+#define FIFO_PARKED 520 /* past do_filp_open's 512 instances */
+#define LOCK_PARKED 72  /* past fcntl_setlk's 64 */
+
+/* The checks a hidden child runs against what the LKM's kretprobes guard. A full instance
+ * pool runs neither handler, so each guard is asked again while the caller has parked more
+ * calls in the probed function than the pool holds. */
+static void hidden_pool_checks(int builtin)
+{
+	static pthread_t t[FIFO_PARKED];
+	struct flock q = { .l_type = F_RDLCK, .l_whence = SEEK_END,
+			   .l_start = -(off_t)strlen(stock_hosts) - 1, .l_len = 1 };
+	int fd, lk, n, e, w;
+
+	/* F_OFD_SETLKW waiters behind the child's own lock, then the SEEK_END query through
+	 * fcntl_setlk: stock refuses it (EINVAL), measured from the module copy it is valid. */
+	park_at = "/tmp/hn/lk";
+	lk = open(park_at, O_RDWR | O_CLOEXEC);
+	if (lk >= 0) {
+		struct flock own = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+		struct flock un = { .l_type = F_UNLCK, .l_whence = SEEK_SET };
+
+		fcntl(lk, F_OFD_SETLK, &own);
+		n = park(t, LOCK_PARKED, park_lock);
+		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
+		e = fd < 0 ? errno : fcntl(fd, F_OFD_SETLK, &q) ? errno : 0;
+		if (fd >= 0)
+			close(fd);
+		fcntl(lk, F_OFD_SETLK, &un);
+		unpark(t, LOCK_PARKED);
+		close(lk);
+		say("%s setlkw_pool_hidden %d waiters parked, before-start SETLK errno %d (stock EINVAL)",
+		    n == LOCK_PARKED && e == EINVAL ? "ok" : "bad", n, e);
+	} else {
+		say("bad setlkw_pool_hidden open %s: %s", park_at, strerror(errno));
+	}
+	if (builtin)
+		return;
+
+	/* FIFO opens with no writer, then an O_PATH open of a ghost-hidden path. */
+	park_at = "/tmp/hn/f";
+	if (mkfifo(park_at, 0600) && errno != EEXIST) {
+		say("bad fifo_pool_hidden mkfifo: %s", strerror(errno));
+		return;
+	}
+	n = park(t, FIFO_PARKED, park_fifo);
+	fd = open("/tmp/g/x", O_PATH | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	w = open(park_at, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	unpark(t, FIFO_PARKED);
+	if (w >= 0)
+		close(w);
+	say("%s fifo_pool_hidden %d opens parked, O_PATH of a hidden path errno %d (stock ENOENT)",
+	    n == FIFO_PARKED && e == ENOENT ? "ok" : "bad", n, e);
+}
+
+/* The ghost open guard: a spelling no rule names (`//`) still resolves to a hidden file, and
+ * refusing it must leave no trace: no inotify event, no truncation. And a directory a
+ * concealed uid owns is absent to stat and to open(O_PATH) alike. */
+static void hidden_ghost_checks(void)
+{
+	char ev[4096];
+	struct stat s;
+	ssize_t got;
+	int in, fd, e, es, eo;
+
+	in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (in < 0 || inotify_add_watch(in, "/tmp/g", IN_ALL_EVENTS) < 0) {
+		say("bad open_guard_quiet_hidden inotify: %s", strerror(errno));
+	} else {
+		fd = open("/tmp/g//x", O_RDWR | O_TRUNC | O_CLOEXEC);
+		e = fd < 0 ? errno : 0;
+		if (fd >= 0)
+			close(fd);
+		got = read(in, ev, sizeof(ev));
+		say("%s open_guard_quiet_hidden open errno %d (stock ENOENT), %zd bytes of inotify events",
+		    e == ENOENT && got < 0 ? "ok" : "bad", e, got);
+	}
+	if (in >= 0)
+		close(in);
+
+	/* Refused before any file exists, so only the name can answer it. */
+	fd = open("/tmp/g/x", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_errno_hidden open(O_DIRECTORY) errno %d (stock ENOENT, ENOTDIR names the file)",
+	    e == ENOENT ? "ok" : "bad", e);
+
+	es = stat("/tmp/own", &s) ? errno : 0;
+	fd = open("/tmp/own", O_PATH | O_CLOEXEC);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s opath_owner_hidden stat errno %d, O_PATH errno %d (stock ENOENT both)",
+	    es == ENOENT && eo == ENOENT ? "ok" : "bad", es, eo);
+
+	/* O_CREAT of an absent name is the directory's to refuse: root's 0755 /tmp/g. */
+	fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_creat_hidden O_CREAT errno %d, O_EXCL errno %d (stock EACCES both)",
+	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
+
+	/* A failed open never reaches the open check: only the inode the walk stopped on says
+	 * whose it is. /tmp is root's 0755, so O_CREAT there is refused. */
+	fd = open("/tmp/own", O_RDWR | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/own", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/own", O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	es = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s owner_errno_hidden O_RDWR errno %d, O_EXCL errno %d, O_CREAT errno %d (stock ENOENT, EACCES, EACCES)",
+	    e == ENOENT && eo == EACCES && es == EACCES ? "ok" : "bad", e, eo, es);
+
+	/* A hidden name under a root-only directory: searching that directory is what fails,
+	 * for this name and every sibling alike. */
+	fd = open("/tmp/q/y", O_RDONLY | O_CLOEXEC);
+	e = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	fd = open("/tmp/q/zzz", O_RDONLY | O_CLOEXEC);
+	eo = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
+	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
+}
+
+/* What a uid on the hide list sees, from a child that has dropped to it. */
+struct nm_open_how {
+	unsigned long long flags, mode, resolve;
+};
+
+static int cached_open_errno(const char *path, int flags)
+{
+	struct nm_open_how h = { .flags = (unsigned long long)(flags | O_CLOEXEC), .resolve = 0x20 };
+	long fd = syscall(437, AT_FDCWD, path, &h, sizeof(h));	/* openat2, RESOLVE_CACHED */
+
+	if (fd < 0)
+		return errno;
+	close((int)fd);
+	return 0;
+}
+
+/* openat2(RESOLVE_CACHED) answers from the dcache alone, and a name hidden from this caller
+ * must read what a missing one does after the same stat(). That is ENOENT for O_RDONLY, which
+ * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. Before
+ * 5.12 the flag is EINVAL (and openat2 ENOSYS before 5.6) for any name: nothing to tell. */
+static void cached_open_check(const char *check_name, const char *hidden, const char *missing)
+{
+	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
+	char got[64];
+	size_t o = 0;
+	struct stat s;
+	int i, ok = 1;
+
+	stat(hidden, &s);
+	stat(missing, &s);
+	for (i = 0; i < 3; i++) {
+		int a = cached_open_errno(hidden, fl[i]), b = cached_open_errno(missing, fl[i]);
+
+		ok &= a == b && (i || b == ENOENT || b == EINVAL || b == ENOSYS);
+		o += snprintf(got + o, sizeof(got) - o, " %d/%d", a, b);
+	}
+	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+}
+
+static void hidden_checks(int builtin)
+{
+	int p[2], st, fd, warm;
 	pid_t pid;
-	char res[2048];
+	char res[8192];
 	size_t got = 0;
 
 	if (nm("block", "10123", NULL)) {
 		check("hidden_block", 0, "nm block %d failed", HIDDEN_UID);
 		return;
+	}
+	mkdir("/tmp/hn", 0);
+	chmod("/tmp/hn", 01777);
+	fd = open("/tmp/hn/lk", O_RDWR | O_CREAT | O_CLOEXEC, 0);
+	if (fd >= 0) {
+		fchmod(fd, 0666);
+		close(fd);
+	}
+	nm("add", "/v/etc/shrink.conf", "/m/v/etc/shrink.conf");
+	/* Cold: nothing served looks it up before the hidden child. Warm: a served open holds
+	 * the engine's dentry while the child asks. */
+	nm("add", "/v/etc/cold.conf", "/m/v/etc/cold.conf");
+	nm("add", "/v/etc/warm.conf", "/m/v/etc/warm.conf");
+	warm = open("/v/etc/warm.conf", O_RDONLY | O_CLOEXEC);
+	if (warm < 0)
+		say("NMSMOKE INFO served open of /v/etc/warm.conf: %s", strerror(errno));
+	if (!builtin) {
+		/* What `nomount ghost sync` adds for every rule target. */
+		nm("k", "g", "p+/v/etc/cold.conf");
+		nm("k", "g", "p+/v/etc/warm.conf");
+		mkdir("/tmp/g", 0755);
+		fd = open("/tmp/g/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0);
+		if (fd >= 0) {
+			fchmod(fd, 0666);
+			if (write(fd, "ghost", 5) != 5)
+				say("NMSMOKE INFO write /tmp/g/x: %s", strerror(errno));
+			close(fd);
+		}
+		mkdir("/tmp/own", 0755);
+		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
+			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
+		mkdir("/tmp/q", 0700);
+		fd = open("/tmp/q/y", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
+		nm("k", "g", "p+/tmp/g/x");
+		nm("k", "g", "p+/tmp/q/y");
+		nm("k", "g", "c+10777");
 	}
 	if (pipe(p))
 		return;
@@ -367,7 +679,7 @@ static void hidden_checks(void)
 		char buf[512];
 		struct stat s;
 		long n;
-		int e, hits, fd, avail = -1;
+		int e, hits, avail = -1;
 
 		close(p[0]);
 		dup2(p[1], 1);
@@ -375,6 +687,22 @@ static void hidden_checks(void)
 			say("NMSMOKE FAIL hidden_setuid: %s", strerror(errno));
 			_exit(1);
 		}
+		/* First, before anything here stats /v/etc (glibc's opendir does): the size a lock
+		 * measures from must be this caller's, not the one a served stat left behind. */
+		fd = open("/v/etc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (fd >= 0) {
+			long long a = lock_size(fd), b;
+
+			e = fstat(fd, &s) ? errno : 0;
+			b = lock_size(fd);
+			say("%s lock_dir_hidden lock before fstat %lld, st_size %lld, lock after %lld",
+			    !e && a == (long long)s.st_size && b == a ? "ok" : "bad", a, (long long)s.st_size, b);
+			close(fd);
+		} else {
+			say("bad lock_dir_hidden open /v/etc: %s", strerror(errno));
+		}
+		cached_open_check("cached_cold_hidden", "/v/etc/cold.conf", "/v/etc/never-cold.conf");
+		cached_open_check("cached_warm_hidden", "/v/etc/warm.conf", "/v/etc/never-warm.conf");
 		n = slurp("/v/etc/hosts", buf, sizeof(buf));
 		say("%s hidden_stock_bytes read %ld bytes", same(buf, n, stock_hosts) ? "ok" : "bad", n);
 		e = stat("/v/etc/hosts", &s) ? errno : 0;
@@ -415,6 +743,46 @@ static void hidden_checks(void)
 				close(bf);
 			close(fd);
 		}
+		fd = open("/v/etc/shrink.conf", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0 && !fstat(fd, &s)) {
+			/* Past the end stock measures from: EOVERFLOW. The module copy is smaller,
+			 * so measured from it the same range fits. */
+			struct flock o = { .l_type = F_RDLCK, .l_whence = SEEK_END,
+					   .l_start = LLONG_MAX - s.st_size + 1, .l_len = 0 };
+
+			e = fcntl(fd, F_OFD_GETLK, &o) ? errno : 0;
+			say("%s lock_overflow_hidden st_size %lld, errno %d (stock EOVERFLOW)",
+			    e == EOVERFLOW ? "ok" : "bad", (long long)s.st_size, e);
+		} else {
+			say("bad lock_overflow_hidden open: %s", strerror(errno));
+		}
+		if (fd >= 0)
+			close(fd);
+		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			/* Another core watching the int FIONREAD writes sees only what stock writes. */
+			pthread_t r;
+			int i, last = -1;
+
+			spin_bad = (int)strlen(module_hosts);
+			if (!pthread_create(&r, NULL, spin_reader, NULL)) {
+				for (i = 0; i < 20000; i++) {
+					spin_val = -1;
+					if (ioctl(fd, FIONREAD, (int *)&spin_val))
+						break;
+					last = spin_val;
+				}
+				spin_stop = 1;
+				pthread_join(r, NULL);
+				say("%s fionread_spin_hidden %d calls, last %d, module size %s", i == 20000 &&
+				    last == (int)strlen(stock_hosts) && !spin_seen ? "ok" : "bad", i, last,
+				    spin_seen ? "seen" : "never seen");
+			}
+			close(fd);
+		}
+		hidden_pool_checks(builtin);
+		if (!builtin)
+			hidden_ghost_checks();
 		_exit(0);
 	}
 	close(p[1]);
@@ -430,7 +798,16 @@ static void hidden_checks(void)
 	waitpid(pid, &st, 0);
 	{
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected",
-					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden" };
+					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
+					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
+					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
+					builtin ? NULL : "fifo_pool_hidden",
+					builtin ? NULL : "open_guard_quiet_hidden",
+					builtin ? NULL : "ghost_errno_hidden",
+					builtin ? NULL : "opath_owner_hidden",
+					builtin ? NULL : "ghost_creat_hidden",
+					builtin ? NULL : "owner_errno_hidden",
+					builtin ? NULL : "ghost_unsearchable_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -456,7 +833,56 @@ static void hidden_checks(void)
 			}
 		}
 	}
+	if (!builtin) {
+		struct stat s;
+
+		nm("k", "g", "p-");
+		nm("k", "g", "c-");
+		check("open_guard_no_trunc", !stat("/tmp/g/x", &s) && s.st_size == 5,
+		      "/tmp/g/x is %lld bytes after the hidden open(O_TRUNC), was 5", (long long)s.st_size);
+	}
+	if (warm >= 0)
+		close(warm);
+	nm("del", "/v/etc/cold.conf", NULL);
+	nm("del", "/v/etc/warm.conf", NULL);
+	nm("del", "/v/etc/shrink.conf", NULL);
 	check("hidden_unblock", nm("unblock", "10123", NULL) == 0, "nm unblock failed");
+}
+
+/* A listener on the kernel's uevent socket, opened before the module loads. */
+static int uevent_open(void)
+{
+	struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+	int s = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+
+	if (s >= 0 && bind(s, (struct sockaddr *)&a, sizeof(a))) {
+		close(s);
+		s = -1;
+	}
+	return s;
+}
+
+/* The load must not announce the module it hides. */
+static void uevent_check(int s)
+{
+	char buf[4096];
+	ssize_t n;
+	int all = 0, ours = 0;
+
+	if (s < 0) {
+		check("uevent_quiet", 0, "no uevent socket: %s", strerror(errno));
+		return;
+	}
+	while ((n = recv(s, buf, sizeof(buf) - 1, 0)) > 0) {
+		buf[n] = 0;
+		all++;
+		/* The header only: "add@/module/nomount", or "add@/nomount" once the
+		 * module has unlinked its kobject from /sys/module. */
+		if (strstr(buf, "/nomount"))
+			ours++;
+	}
+	check("uevent_quiet", !ours, "%d uevent(s) since the load, %d naming the module", all, ours);
+	close(s);
 }
 
 static int load_module(void)
@@ -495,9 +921,13 @@ int main(void)
 		uts[got - 1] = 0;
 	say("NMSMOKE BEGIN mode=%s kernel=%s xfail=%s", mode, got > 0 ? uts : "?", xfails[0] ? xfails : "-");
 
+	mkdir("/tmp", 0755);
 	if (!builtin) {
+		int ue = uevent_open();
+
 		rc = load_module();
 		check("module_loaded", rc == 0, "ko-loader exited %d", rc);
+		uevent_check(ue);
 	}
 	rc = run(vargv, ver, sizeof(ver));
 	check("engine_answers", rc == 0 && atoi(ver) >= 36, "nm v rc %d: %s", rc, ver);
@@ -513,7 +943,7 @@ int main(void)
 	victim_checks("/v", "erofs", n);
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
-	hidden_checks();
+	hidden_checks(builtin);
 
 	rc = nm("del", "/v/etc/hosts", NULL);
 	got = slurp("/v/etc/hosts", buf, sizeof(buf));

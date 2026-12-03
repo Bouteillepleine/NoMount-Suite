@@ -359,6 +359,31 @@ jobs:
               echo "::error::.BTF is still in nomount-${{ matrix.kmi }}.ko after the strip"
               exit 1
             fi
+            # A module's static per-cpu data comes out of the reserve every loaded module
+            # shares (8 KiB), and a phone's vendor modules leave less: v1.3.219 asked for
+            # 8192 bytes and init_module answered ENOMEM on an OPlus 6.1 GKI. qemu loads
+            # nothing else, so smoke cannot see it. Allocate per-cpu memory at init instead.
+            # The kernel's own counters are the exception: with MEM_ALLOC_PROFILING (android16-6.12)
+            # each allocation call site in a module gets a 16-byte static counter, and that kernel
+            # raises the reserve to 128 KiB for them. An OP15 on 6.12.69 with 687 modules loaded had
+            # 32-48 KiB of it free; the 2 KiB budget keeps a wide margin. Names come from the unstripped module.
+            pidx=$("$_re" -SW lkm/nomount.ko | sed -n 's/^ *\[ *\([0-9]*\)\] \.data\.\.percpu .*/\1/p')
+            if [ -n "$pidx" ]; then
+              psz=$("$_re" -SW lkm/nomount.ko \
+                    | sed -n 's/^ *\[ *[0-9]*\] \.data\.\.percpu *[A-Z_]* *[0-9a-f]* [0-9a-f]* \([0-9a-f]*\) .*/\1/p')
+              psz=$(printf '%d' "0x${psz:-0}")
+              psyms=$("$_re" -sW lkm/nomount.ko | awk -v n="$pidx" '$7 == n && $4 == "OBJECT" { print $8 }')
+              own=$(printf '%s\n' "$psyms" | grep -vE '\._alloc_tag_cntr(\.[0-9]+)?$' | grep . | head -5 | tr '\n' ' ' || true)
+              if [ -z "$psyms" ] || [ -n "$own" ]; then
+                echo "::error::nomount-${{ matrix.kmi }}.ko declares static per-cpu data (${own:-unnamed}): it fails to load wherever vendor modules have used the module reserve"
+                exit 1
+              fi
+              if [ "$psz" -gt 2048 ]; then
+                echo "::error::nomount-${{ matrix.kmi }}.ko carries $psz bytes of allocation-profiling counters, over the 2048-byte budget"
+                exit 1
+              fi
+              echo "per-cpu: $psz bytes, allocation-profiling counters only"
+            fi
             break
           done
           # A non-empty __versions is not enough: v1.3.218's 6.12 module carried 155 CRCs, none of

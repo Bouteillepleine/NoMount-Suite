@@ -30,12 +30,16 @@ COMMON = [
     "injected_bytes_ext4",
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
-    "fioqsize_hidden", "fionread_hidden", "hidden_unblock",
+    "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
+    "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
+    "hidden_unblock",
     "del_restores", "clear_restores_listing",
 ]
 EXPECTED = {
     "builtin": COMMON,
-    "lkm": ["module_loaded"] + COMMON,
+    "lkm": ["module_loaded", "uevent_quiet", "fifo_pool_hidden", "open_guard_quiet_hidden",
+            "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
+            "owner_errno_hidden", "ghost_unsearchable_hidden", "open_guard_no_trunc"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"
@@ -94,6 +98,8 @@ def victim_tree(root):
         "fstab.stub": "none\n",
         "sub/c.conf": "c\n",
         "sub/big.bin": "s\n",
+        # Larger than the module copy: a lock past its end overflows only from the stock size.
+        "shrink.conf": "s" * 600 + "\n",
     }
     for rel, text in files.items():
         with open(os.path.join(etc, rel), "w") as f:
@@ -112,7 +118,7 @@ def build_images(work):
 
 def build_init(cc, work):
     out = os.path.join(work, "init")
-    sh(cc, "-static", "-O2", "-Wall", "-Wextra", "-Werror", os.path.join(HERE, "smoke-init.c"), "-o", out)
+    sh(cc, "-static", "-pthread", "-O2", "-Wall", "-Wextra", "-Werror", os.path.join(HERE, "smoke-init.c"), "-o", out)
     return out
 
 
@@ -138,6 +144,10 @@ def initramfs(args, work):
         c.file("m/%s/etc/injected.conf" % r, MODULE_INJECTED.encode())
         # Three blocks where the stock file has one: FIOQSIZE tells the two copies apart.
         c.file("m/%s/etc/sub/big.bin" % r, b"M" * 12288)
+        c.file("m/%s/etc/shrink.conf" % r, b"m\n")
+    # Added names for the RESOLVE_CACHED checks: one nothing served looks up, one it holds open.
+    c.file("m/v/etc/cold.conf", b"cold\n")
+    c.file("m/v/etc/warm.conf", b"warm\n")
     c.file("init", read(init), 0o755)
     c.file("bin/nm", read(args.nm), 0o755)
     c.file("victim.erofs", read(erofs))

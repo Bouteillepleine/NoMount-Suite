@@ -16,9 +16,8 @@
  *
  * FIONREAD on a regular file is answered inline in do_vfs_ioctl(), which is inlined into the
  * ioctl syscall itself on the GKI builds measured, so the probe sits on the syscall: its entry
- * declines every command but FIONREAD (no return handler is armed for them), and its return
- * handler, in task context, rewrites the int the kernel just wrote to user memory with the
- * size of the file the caller is served.
+ * declines every command but FIONREAD on a file whose raw size is not the caller's, and the
+ * caller's int gets only the size of the file it is served (nm_sp_ioctl_entry has how).
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -34,12 +33,15 @@
 #include "nm_hide.h"
 #include "nm_size_probes.h"
 #include "nm_engine.h"
+#include "nm_ghost_probes.h"
 
 struct nm_sp_lock_ctx {
 	struct flock *l;
 	short whence;
 	loff_t start;
+	loff_t len;
 	bool getlk;
+	bool overflow;
 };
 
 struct nm_sp_bytes_ctx {
@@ -50,6 +52,8 @@ struct nm_sp_bytes_ctx {
 struct nm_sp_fionread_ctx {
 	unsigned int fd;
 	int __user *uptr;
+	struct pt_regs *u;
+	int v;
 };
 
 /* The struct flock do_fcntl() and the compat path copy in is a local: anything else means
@@ -74,15 +78,26 @@ static int nm_sp_lock_entry_at(struct kretprobe_instance *ri, struct pt_regs *re
 
 	ctx->l = NULL;
 	ctx->getlk = getlk;
+	ctx->overflow = false;
+	/* Nothing to rewrite holds no instance: an F_OFD_SETLKW parked on a lock of the
+	 * caller's own would otherwise keep one for as long as it waits. */
 	if (!filp || !nm_sp_on_task_stack(l) || l->l_whence != SEEK_END)
-		return 0;
+		return 1;
 	if (!nm_raw_eof(filp, &eof))
-		return 0;
-	if (l->l_start > 0 && eof > OFFSET_MAX - l->l_start)
-		return 0;
+		return 1;
 	ctx->l = l;
 	ctx->whence = l->l_whence;
 	ctx->start = l->l_start;
+	ctx->len = l->l_len;
+	if (l->l_start > 0 && eof > OFFSET_MAX - l->l_start) {
+		/* Stock overflows here from the caller's size. Measured from the raw size it may
+		 * not, so ask for a range that does: its end check answers EOVERFLOW. */
+		ctx->overflow = true;
+		l->l_whence = SEEK_SET;
+		l->l_start = OFFSET_MAX;
+		l->l_len = 2;
+		return 0;
+	}
 	l->l_whence = SEEK_SET;
 	l->l_start += eof;
 	return 0;
@@ -102,9 +117,10 @@ static int nm_sp_lock_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_sp_lock_ctx *ctx = (struct nm_sp_lock_ctx *)ri->data;
 
-	if (ctx->l && (!ctx->getlk || ctx->l->l_type == F_UNLCK)) {
+	if (ctx->l && (ctx->overflow || !ctx->getlk || ctx->l->l_type == F_UNLCK)) {
 		ctx->l->l_whence = ctx->whence;
 		ctx->l->l_start = ctx->start;
+		ctx->l->l_len = ctx->len;
 	}
 	return 0;
 }
@@ -115,7 +131,7 @@ static int nm_sp_bytes_entry(struct kretprobe_instance *ri, struct pt_regs *regs
 	const struct inode *inode = (const struct inode *)regs->regs[0];
 
 	ctx->set = inode && nm_raw_bytes(inode, &ctx->bytes);
-	return 0;
+	return ctx->set ? 0 : 1;
 }
 
 static int nm_sp_bytes_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -128,16 +144,46 @@ static int nm_sp_bytes_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 }
 
 /* __arm64_sys_ioctl(const struct pt_regs *regs) and its compat twin: the syscall's own
- * registers are behind x0. */
+ * registers are behind x0.
+ *
+ * Rewriting after the kernel's put_user() left the module copy's size in user memory for
+ * the length of the return path, where a thread spinning on the int could read it. So the
+ * served value is decided here, and if the caller's int is present (a probe read with
+ * faults off; a handler cannot fault a page in) the syscall's argument is nulled: the
+ * kernel's put_user() then fails without writing, and the return handler puts the argument
+ * back and writes the one value stock would. An int that is not present falls back to the
+ * rewrite after the fact, where the kernel's own write has faulted it in.
+ */
 static int nm_sp_ioctl_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_sp_fionread_ctx *ctx = (struct nm_sp_fionread_ctx *)ri->data;
-	const struct pt_regs *u = (const struct pt_regs *)regs->regs[0];
+	struct pt_regs *u = (struct pt_regs *)regs->regs[0];
+	struct file *f;
+	loff_t eof;
+	int probe, err;
+	bool ours;
 
 	if (!u || (unsigned int)u->regs[1] != FIONREAD)
 		return 1;
 	ctx->fd = (unsigned int)u->regs[0];
 	ctx->uptr = (int __user *)u->regs[2];
+	ctx->u = NULL;
+	f = fget(ctx->fd);
+	if (!f)
+		return 1;
+	ours = S_ISREG(file_inode(f)->i_mode) && nm_raw_eof(f, &eof);
+	if (ours)
+		ctx->v = (int)(eof - f->f_pos);
+	fput(f);
+	if (!ours)
+		return 1;
+	pagefault_disable();
+	err = get_user(probe, ctx->uptr);
+	pagefault_enable();
+	if (!err) {
+		ctx->u = u;
+		u->regs[2] = 0;
+	}
 	return 0;
 }
 
@@ -148,6 +194,19 @@ static int nm_sp_ioctl_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	loff_t eof;
 	int v, err;
 
+	if (ctx->u) {
+		ctx->u->regs[2] = (unsigned long)ctx->uptr;
+		/* Anything but the NULL fault (an LSM refusal, a closed fd) is stock's answer,
+		 * and stock wrote nothing for it. A read-only int stays EFAULT, as stock. */
+		if ((long)regs_return_value(regs) != -EFAULT)
+			return 0;
+		pagefault_disable();
+		err = put_user(ctx->v, ctx->uptr);
+		pagefault_enable();
+		if (!err)
+			regs->regs[0] = 0;
+		return 0;
+	}
 	if (regs_return_value(regs) != 0)
 		return 0;
 	f = fget(ctx->fd);
@@ -214,6 +273,21 @@ static const char *const nm_sp_surface[] = {
 	"FIONREAD from 32-bit callers reports the module copy's size",
 };
 static bool nm_sp_armed[ARRAY_SIZE(nm_sp_krp)];
+#define NM_SP_LOCKS 2	/* nm_sp_krp[0] and [1]: fcntl_getlk, fcntl_setlk */
+
+/* fcntl_getlk() and fcntl_setlk() are globals, yet LTO can still fold one into the fcntl
+ * syscall: the OPlus android13-5.15 kernel keeps the call to fcntl_getlk and inlines
+ * fcntl_setlk, whose probe then sees only 32-bit callers. The range is checked inside the
+ * syscall before anything probe-able runs, so that is reported rather than covered. */
+static bool nm_sp_lock_reached(const char *fn)
+{
+	const char * const callee[] = { fn, "do_fcntl" };
+	unsigned long at, m = nm_gp_calls("__arm64_sys_fcntl", callee, ARRAY_SIZE(callee), &at);
+
+	if (!at || (m & 1))
+		return true;
+	return (m & 2) && (nm_gp_calls("do_fcntl", callee, 1, NULL) & 1);
+}
 
 int nm_size_probes_init(void)
 {
@@ -233,6 +307,10 @@ int nm_size_probes_init(void)
 		nm_sp_armed[i] = true;
 		armed++;
 	}
+	for (i = 0; i < NM_SP_LOCKS; i++)
+		if (nm_sp_armed[i] && !nm_sp_lock_reached(nm_sp_krp[i].kp.symbol_name))
+			pr_warn("nomount: size guard: %s is inlined into the fcntl syscall on this kernel: %s.\n",
+				nm_sp_krp[i].kp.symbol_name, nm_sp_surface[i]);
 	return armed ? 0 : -ENOENT;
 }
 
