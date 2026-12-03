@@ -332,7 +332,15 @@ fi
 # next step: reboot" and then injected nothing -- the user learned otherwise from
 # incident.log after a boot, which service.sh:47 names as a top failure mode. Say it here,
 # while they are still looking at the installer.
-if command -v ksud >/dev/null 2>&1 && ! ksud module metamodule >/dev/null 2>&1; then
+# `ksud module metamodule` exits 1 when none is installed yet (this install makes one) and
+# 2 when the subcommand does not exist.
+_mmrc=0
+if command -v ksud >/dev/null 2>&1; then
+    ksud module metamodule >/dev/null 2>&1
+    _mmrc=$?
+    [ "$_mmrc" = 2 ] && grep -q metamount.sh "$(command -v ksud)" 2>/dev/null && _mmrc=0
+fi
+if [ "$_mmrc" = 2 ]; then
     ui_print "*********************************************************"
     ui_print "! This manager does not support metamodules."
     ui_print "! NoMount will install and then inject NOTHING: metamount.sh"
