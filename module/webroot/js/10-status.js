@@ -76,15 +76,20 @@
           "Nothing is being injected. Prebuilt OnePlus kernels: " +
           "github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · " +
           "source: github.com/Bouteillepleine/NoMount-Suite";
-      } else if (/ended early|list is incomplete/.test(e)) {
+      } else if (/ended early|list is incomplete|list above is INCOMPLETE|refused this dump (at its end|partway)|dump with a truncated/.test(e)) {
         $("state").textContent = "Rule list incomplete";
         $("substate").textContent =
           "the engine's rule list was cut off mid-read (rules were changing), so its state is " +
           "unknown, not missing. Press refresh to ask again.";
-      } else if (/did not answer/.test(e)) {
+      } else if (/did not answer|no answer from the kernel/.test(e)) {
         $("state").textContent = "Engine slow to answer";
         $("substate").textContent =
           "the rule list timed out, so its state is unknown. Press refresh to ask again.";
+      } else if (/refused this dump - unsupported/.test(e)) {
+        $("state").textContent = "Engine too old";
+        $("substate").textContent =
+          "the engine refused the rule-list request, so it predates this Suite. Flash a " +
+          "kernel built from a current NoMount ref.";
       } else if (/no webui env/.test(e)) {
         $("state").textContent = "No root manager";
         $("substate").textContent =
