@@ -452,16 +452,24 @@ nm_guard_fg_done() {
     : > "$NMDIR/.guard_fg"
 }
 
-# $1 = this boot's count, read before the late pass was forked.
+# $1 = this boot's count, read before the late pass was forked; $2 = the foreground's pid,
+# waited on rather than a fixed time so a slow foreground's fg_done cannot delete the hold.
 nm_guard_late_hold() {
     _gw=0
-    while [ ! -e "$NMDIR/.guard_fg" ] && [ "$_gw" -lt "${NM_GUARD_FG_WAIT:-60}" ]; do
+    while [ ! -e "$NMDIR/.guard_fg" ]; do
+        if [ -n "${2:-}" ]; then
+            kill -0 "$2" 2>/dev/null || break
+            [ "$_gw" -lt 300 ] || break
+        elif [ "$_gw" -ge "${NM_GUARD_FG_WAIT:-60}" ]; then
+            break
+        fi
         sleep 2
         _gw=$((_gw + 1))
     done
     unset _gw
     case "$1" in ''|*[!0-9]*|0) return 0 ;; esac
     echo "$1" > "$NMDIR/bootcount"
+    sync 2>/dev/null
 }
 
 nm_guard_late_release() {
