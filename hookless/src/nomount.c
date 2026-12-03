@@ -836,7 +836,10 @@ static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, st
 
             inode->i_op = &nm_file_iops;
         #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
-            if (!S_ISLNK(real_inode->i_mode) && real_inode->i_fop && real_inode->i_fop->mmap_prepare)
+            /* ->mmap_prepare cannot swap the file, so a reader of a handed fd that is served
+             * the stock file needs ->mmap (engine-core-2). */
+            if (!S_ISLNK(real_inode->i_mode) && real_inode->i_fop && real_inode->i_fop->mmap_prepare &&
+                !(rule_info->flags & NM_FLAG_SHADOWS_STOCK))
                 inode->i_fop = thp ? &nm_file_fops_mmap_prepare_thp : &nm_file_fops_mmap_prepare;
             else
         #endif
@@ -1214,7 +1217,10 @@ static int nm_open(struct inode *inode, struct file *file)
             real_file = dentry_open(stock, file->f_flags, current_cred());
             if (IS_ERR(real_file)) return PTR_ERR(real_file);
             file->private_data = real_file;
-            file->f_mapping = real_file->f_mapping;
+            /* overlayfs maps through its real file, and its own aops cannot read a page:
+             * mmap of that mapping is ENOEXEC (engine-oracles-1). */
+            file->f_mapping = nm_victim_is_overlay(file_inode(real_file)->i_sb) ?
+                              d_real_inode(stock->dentry)->i_mapping : real_file->f_mapping;
             /* This caller reads the stock file: it gets that file's NOWAIT and O_DIRECT
              * answers, not the engine table's (engine-oracles-3). */
             file->f_mode |= real_file->f_mode & NM_FMODE_FROM_REAL;
@@ -1535,26 +1541,46 @@ static int nm_mmap(struct file *file, struct vm_area_struct *vma)
 {
     struct file *real_file = file->private_data;
     struct file *alt;
+    int ret;
 
-    if (!real_file) return -ENODEV;
+    if (!real_file || !S_ISREG(file_inode(real_file)->i_mode)) return -ENODEV;
     alt = nm_alt_for_caller(file, true);
     if (IS_ERR(alt))
         return PTR_ERR(alt);
-    if (alt) {
-        /* The stock file's own mapping, as overlayfs maps its real file: maps then names
-         * the stock file and the pages are the stock bytes this reader gets from read(). */
-        if (!alt->f_op->mmap)
-            return -ENODEV;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
-        vma_set_file(vma, alt);
+    if (!alt)
+        return generic_file_readonly_mmap(file, vma);
+    /* The stock file's own mapping, as overlayfs maps its real file: maps then names
+     * the stock file and the pages are the stock bytes this reader gets from read(). */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+    if (!alt->f_op->mmap && !alt->f_op->mmap_prepare)
 #else
-        get_file(alt);
-        fput(vma->vm_file);
-        vma->vm_file = alt;
+    if (!alt->f_op->mmap)
 #endif
-        return alt->f_op->mmap(alt, vma);
+        return -ENODEV;
+    /* alt is a read-only open, whatever the opener's mode was. */
+    if ((vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == (VM_SHARED | VM_MAYWRITE))
+        return -EACCES;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+    vma_set_file(vma, alt);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+    ret = vfs_mmap(alt, vma);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+    ret = call_mmap(alt, vma);
+#else
+    ret = alt->f_op->mmap(alt, vma);
+#endif
+#else
+    get_file(alt);
+    fput(vma->vm_file);
+    vma->vm_file = alt;
+    ret = alt->f_op->mmap(alt, vma);
+    if (ret) {
+        /* mmap_region()'s error path puts the file it was handed, not ours. */
+        vma->vm_file = get_file(file);
+        fput(alt);
     }
-    return generic_file_readonly_mmap(file, vma);
+#endif
+    return ret;
 }
 
 /* 6.16 has ->mmap_prepare but no generic_file_readonly_mmap_prepare(); there the plain
