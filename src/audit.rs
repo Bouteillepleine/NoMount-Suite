@@ -879,11 +879,74 @@ fn stock_dev_range(parent: &Path, engine_dirs: &[PathBuf]) -> HashMap<u64, (u64,
     out
 }
 
+/// The lowest and highest stock directory inode on `dev` under `root`, descending only
+/// into directories on that device, so climbing to a mount root such as `/` does not walk
+/// /proc or /data. Same cap as `stock_dev_range`.
+fn stock_range_on_dev(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    const CAP: usize = 20_000;
+    let mut range: Option<(u64, u64)> = None;
+    let mut queue: Vec<PathBuf> = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = queue.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            if seen >= CAP {
+                return range;
+            }
+            seen += 1;
+            let p = e.path();
+            let Ok(md) = fs::symlink_metadata(&p) else { continue };
+            if !md.is_dir() || md.dev() != dev {
+                continue;
+            }
+            queue.push(p.clone());
+            if engine_dirs.contains(&p) {
+                continue;
+            }
+            let i = md.ino();
+            range = Some(match range {
+                None => (i, i),
+                Some((lo, hi)) => (lo.min(i), hi.max(i)),
+            });
+        }
+    }
+    range
+}
+
+/// A synthesized directory whose parent holds no stock directory - the engine's own
+/// `lib/` under `/product/priv-app/Mms` on a CPH2449 - still sits on a filesystem that has
+/// issued numbers to stock directories elsewhere, and a filtered find runs over that whole
+/// mount. Climb while the ancestor is on the same device, so the mount root is the last
+/// one tried, and take the first stock range found.
+fn ancestor_stock_range(
+    parent: &Path,
+    dev: u64,
+    engine_dirs: &[PathBuf],
+    cache: &mut HashMap<PathBuf, Option<(u64, u64)>>,
+) -> Option<(u64, u64)> {
+    let mut cur = parent.parent();
+    while let Some(a) = cur {
+        if dev_ino_of(a).map(|(d, _)| d) != Some(dev) {
+            return None;
+        }
+        let r = *cache
+            .entry(a.to_path_buf())
+            .or_insert_with(|| stock_range_on_dev(a, dev, engine_dirs));
+        if r.is_some() {
+            return r;
+        }
+        cur = a.parent();
+    }
+    None
+}
+
 fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
     let mut outliers = Vec::new();
     let mut unranged = Vec::new();
     let mut examined = 0usize;
     let mut unread = 0usize;
+    let mut ancestors: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
     let subjects: Vec<PathBuf> =
         targets.iter().chain(engine_dirs.iter()).cloned().collect();
     // Not gated on fs_type == "overlay" any more.
@@ -951,8 +1014,13 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
                 (Some(&sm), _) => (stock_min.get(&d).copied().unwrap_or(0), sm),
                 (None, Some(&(a, b))) => (a, b),
                 (None, None) => {
-                    unranged.push(format!("{} dev {d}", p.display()));
-                    continue;
+                    match ancestor_stock_range(&parent, d, engine_dirs, &mut ancestors) {
+                        Some(r) => r,
+                        None => {
+                            unranged.push(format!("{} dev {d}", p.display()));
+                            continue;
+                        }
+                    }
                 }
             };
             // Prefer the subtree's range where it is wider than the direct children's: an
@@ -994,8 +1062,8 @@ fn synth_dir_verdict(
     };
     let unranged_meaning = |k: usize| {
         format!(
-            "{k} folder(s) the Suite created report a device none of the ROM's folders beside \
-             them use, so there was no stock range to compare them with and they were not checked."
+            "{k} folder(s) the Suite created have no stock folder anywhere on their filesystem, \
+             so there was no stock range to compare them with and they were not checked."
         )
     };
     if examined == 0 {
@@ -1010,7 +1078,7 @@ fn synth_dir_verdict(
             return unmeasured(
                 N_SYNTH_DIR_INO,
                 format!(
-                    "{} synthesized dir(s) on a device no stock dir beside them uses, so none \
+                    "{} synthesized dir(s) with no stock dir on their filesystem, so none \
                      could be compared: {}",
                     unranged.len(),
                     unranged_list()
@@ -1036,7 +1104,7 @@ fn synth_dir_verdict(
         }
         if !unranged.is_empty() {
             skipped.push(format!(
-                "{} synthesized dir(s) had no stock dir on their device to compare with ({})",
+                "{} synthesized dir(s) had no stock dir on their filesystem to compare with ({})",
                 unranged.len(),
                 unranged_list()
             ));
@@ -2584,6 +2652,38 @@ mod tests {
         let many: Vec<String> = (0..7).map(|i| format!("/product/overlay/V{i} dev 35")).collect();
         let c = synth_dir_verdict(0, 0, &[], &many);
         assert!(c.evidence.ends_with("/product/overlay/V4 dev 35, +2 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn a_synthesized_dir_with_no_stock_sibling_is_ranged_from_an_ancestor() {
+        use std::os::unix::fs::MetadataExt;
+        // The CPH2449 shape: Mms is stock, the engine's lib/ and lib/arm64 are the only
+        // directories under it, and the stock range lives one level further up.
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let stock = ["BlackListApp", "Contacts", "Mms"];
+        for s in stock {
+            fs::create_dir(root.join(s)).unwrap();
+        }
+        let mms = root.join("Mms");
+        let lib = mms.join("lib");
+        let arm64 = lib.join("arm64");
+        fs::create_dir_all(&arm64).unwrap();
+        let ours = vec![lib.clone(), arm64.clone()];
+        let dev = fs::metadata(root).unwrap().dev();
+        let inos: Vec<u64> =
+            stock.iter().map(|s| fs::metadata(root.join(s)).unwrap().ino()).collect();
+        let want = (*inos.iter().min().unwrap(), *inos.iter().max().unwrap());
+
+        assert_eq!(stock_range_on_dev(&mms, dev, &ours), None, "only ours under Mms");
+        let mut cache = HashMap::new();
+        // arm64's parent is lib: Mms has nothing stock, the level above does.
+        assert_eq!(ancestor_stock_range(&lib, dev, &ours, &mut cache), Some(want));
+        // lib's parent is Mms: the first ancestor tried already has the range.
+        assert_eq!(ancestor_stock_range(&mms, dev, &ours, &mut cache), Some(want));
+        // An ancestor on another device ends the climb: that is where the mount stops.
+        assert_eq!(ancestor_stock_range(&lib, dev + 1, &ours, &mut cache), None);
+        assert_eq!(stock_range_on_dev(root, dev + 1, &ours), None);
     }
 
     #[test]
