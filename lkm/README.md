@@ -71,9 +71,13 @@ and maps un-spoofed, rather than failing to load.
 It compiles on all ten kernel versions. On a phone, the maps spoof, the xattr
 guard and the self-hide were measured on an OP15 (6.12) in October. In CI the
 `lkm-smoke` job of `build.yaml` loads every shipped module with ko-loader on
-Google's own GKI build of its KMI under qemu and runs the engine checks there;
-that covers the load and the engine, not the kprobe guards, which qemu has no
-detector to exercise.
+Google's own GKI build of its KMI under qemu and runs the engine checks there.
+Those cover the load, the engine, and, from a hide-listed uid, the size guards,
+the ghost open guard and the uevent the load would send. Each guard is also asked
+again with more calls parked inside its probed function than its pool has
+instances: a full kretprobe pool runs neither handler, so every entry handler
+declines a call it will not rewrite, and none of the calls left holding one can
+be parked.
 
 **3. The maps cloak is here, minus its accounting arm and two vma walkers.** `pathhide` keeps the
 root stack's own libraries out of an app's `/proc/<pid>/maps`. Dropping the line
@@ -170,8 +174,13 @@ hidden app saw `/system/etc/hosts` as 56 bytes by `fstat` and `read`, and
 2,033,224 by FIONREAD. The in-tree build answers through `nm_fionread_isize()`
 from a hook in `fs/ioctl.c`. Here `do_vfs_ioctl()` is inlined into
 `__arm64_sys_ioctl` (OP15 6.12.69 and the GKI builds), so the size guard probes
-the syscall itself: its entry declines every other command, and its return
-handler rewrites the int FIONREAD just wrote with the size the caller is served.
+the syscall itself: its entry declines every other command and every file whose
+size is the caller's already. For the rest it works out the size the caller is
+served and, when the caller's int is mapped, nulls the syscall's argument, so the
+kernel's own write fails and writes nothing; the return handler puts the argument
+back and writes that size. An int that is not mapped yet (a handler cannot fault it
+in) falls back to rewriting what the kernel wrote, which leaves the module copy's
+size there for the length of the return path.
 
 Two more readers of the raw inode are covered by the same guard
 (`nm_size_probes.c`) instead of a hook. A byte-range lock with `l_whence =
@@ -179,8 +188,12 @@ SEEK_END` (`fcntl(F_GETLK)` and friends) measures from `i_size`, and FIOQSIZE
 (root and shell only) reports `i_blocks`. Kretprobes on `fcntl_getlk()` and
 `fcntl_setlk()` rewrite the range to the size the caller is served before it is
 computed and put the caller's fields back, and one on `inode_get_bytes()`
-answers a caller served the stock file with that file's bytes. A directory the engine creates, or
-takes over on an overlay partition, keeps its `i_size` at the size `stat` last gave.
+answers a caller served the stock file with that file's bytes. A range that
+overflows from the caller's size is refused with `EOVERFLOW`, as stock refuses it,
+even where the module copy is smaller. A directory the engine creates keeps its own
+`i_size`. One it takes over on erofs or overlayfs is measured from the size `stat`
+last gave a served caller, and from the stock `i_size` for a hidden one; two served
+callers whose rules are scoped differently share that one value.
 
 ## When it is still the right choice
 
