@@ -237,7 +237,13 @@ nm_lkm_load_best() {
 	if [ ! -f "$_exact" ] && ! ls "$_dir"/nomount-*-"${_kver}".ko >/dev/null 2>&1; then
 		# shellcheck disable=SC2034  # read by lib.sh and customize.sh, which source this file
 		NM_LKM_NOMATCH=1
-		$NM_LKM_SAY "  this zip has no engine module for ${_akver:-this kernel}-${_kver}"
+		if [ -f "$_dir/.pruned" ]; then
+			# shellcheck disable=SC2034
+			NM_LKM_NOMATCH=pruned
+			$NM_LKM_SAY "  no engine module for ${_akver:-this kernel}-${_kver} left: the zip's other modules were removed once one loaded on an earlier kernel"
+		else
+			$NM_LKM_SAY "  this zip has no engine module for ${_akver:-this kernel}-${_kver}"
+		fi
 	fi
 	if [ -n "$_akver" ] && [ -f "$_exact" ]; then
 		$NM_LKM_SAY "  trying ${_akver}-${_kver} (exact KMI match)"
@@ -306,5 +312,7 @@ nm_lkm_prune() {
 	# fallback left if that file is gone after the next kernel. And after a load of
 	# the copy from before an update: the newer set is what the next kernel tries first.
 	case "$NM_LKM_SOURCE" in device|previous) return 0 ;; esac
+	# Marked, so a later kernel's boot says why its module is missing.
+	ls "$1"/nomount-*.ko >/dev/null 2>&1 && : > "$1/.pruned" 2>/dev/null
 	rm -f "$1"/nomount-*.ko 2>/dev/null
 }

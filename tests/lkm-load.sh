@@ -139,6 +139,7 @@ UNCONFIRMED=" "
 PICKED=; NM_LKM_SOURCE=
 nm_lkm_load_best "$WORK/lkm" >/dev/null
 check "KNOWN: a KMI change after the prune finds nothing to load" "${PICKED:-none}" "none"
+check "...and says the zip's set was pruned, not that the zip had none" "${NM_LKM_NOMATCH:-unset}" "pruned"
 
 # The whole point of persisting outside $MODDIR: the lite zip ships no lkm/ at
 # all, so a user on a kernel with no built-in engine must not lose it on update.
