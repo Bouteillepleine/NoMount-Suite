@@ -282,7 +282,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     rm -f "$NMDIR/.guard_fg"
     (
         sleep 45
-        nm_guard_late_hold "$_guard_count"
+        nm_guard_late_hold "$_guard_count" "$$"
         # This subshell owns the counter reset, because it outlives the foreground script
         # by ~40s and installs rules the whole way: resetting downstream of boot_completed
         # but upstream of THIS pass left every crash in it happening at count 1, and the

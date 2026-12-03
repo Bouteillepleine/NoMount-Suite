@@ -1009,6 +1009,23 @@ fn fd_or_err(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
+/// FUSE and sdcardfs name MediaProvider as the owner of every folder on /sdcard, ours too.
+/// There an empty folder is the one we made, or one nothing was planted in.
+fn empty_on_shared_storage(fd: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    const FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
+    const SDCARDFS_SUPER_MAGIC: i64 = 0x5DCA_2DF5;
+    let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut sf) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let magic = sf.f_type as i64;
+    (magic == FUSE_SUPER_MAGIC || magic == SDCARDFS_SUPER_MAGIC)
+        && fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .is_ok_and(|mut d| d.next().is_none())
+}
+
 /// mkdirat, then open what is there without following a link, and insist it is ours: the
 /// name sits in a folder someone else may write to.
 fn mkdir_open_at(
@@ -1032,7 +1049,7 @@ fn mkdir_open_at(
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    if st.st_uid != unsafe { libc::geteuid() } {
+    if st.st_uid != unsafe { libc::geteuid() } && !empty_on_shared_storage(&fd) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "the folder just created was replaced by someone else's",
@@ -1355,8 +1372,8 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
         format!(
             "note: {left_out}{out} {why}, so the hide list was kept out of it: rules.txt UID, \
              scope and excluded-app suffixes, the check report's hide-list names, any package name left in blocklist, \
-             any /data/app path in the fingerprint, the rule list, the check report and \
-             mountinfo, and the crashed app named in incident.log were redacted in place. Pass a private path for the unredacted \
+             any app's install, data or Android/data path in the fingerprint, the rule list, the check report, \
+             mountinfo and incident.log, and the crashed app named there were redacted in place. Pass a private path for the unredacted \
              bundle: nomount export /data/adb/nomount/report"
         )
     });
@@ -1459,8 +1476,18 @@ fn redact_tombstone_names(body: &str) -> String {
     out
 }
 
+/// Roots whose next component names an app: an installed APK, its data, its external dirs.
+const APP_PATH_ROOTS: [&str; 6] = [
+    "/data/app/",
+    "/data/data/",
+    "/data/user/",
+    "/data/user_de/",
+    "/Android/data/",
+    "/Android/obb/",
+];
+
 fn redact_app_paths_doc(body: &str) -> String {
-    if !body.contains("/data/app/") {
+    if !APP_PATH_ROOTS.iter().any(|r| body.contains(r)) {
         return body.to_string();
     }
     let mut s = body.lines().map(redact_app_paths).collect::<Vec<_>>().join("\n");
@@ -1471,16 +1498,16 @@ fn redact_app_paths_doc(body: &str) -> String {
 }
 
 fn redact_app_paths(line: &str) -> String {
-    if !line.contains("/data/app/") {
-        return line.to_string();
-    }
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some(i) = rest.find("/data/app/") {
+    while let Some((i, root)) =
+        APP_PATH_ROOTS.iter().filter_map(|r| rest.find(r).map(|i| (i, *r))).min()
+    {
         out.push_str(&rest[..i]);
-        out.push_str("/data/app/<redacted>");
-        let tail = &rest[i..];
-        let end = tail.find([' ', '(', ')', ',']).unwrap_or(tail.len());
+        out.push_str(root);
+        out.push_str("<redacted>");
+        let tail = &rest[i + root.len()..];
+        let end = tail.find([' ', '(', ')', ',', '\'']).unwrap_or(tail.len());
         rest = &tail[end..];
     }
     out.push_str(rest);
@@ -2126,6 +2153,12 @@ rules=3
         let inc = "tombstone=/data/tombstones/tombstone_00\n  Abort message: \
                    could not open /data/app/~~aB1/com.mybank.app-x9/base.apk\n";
         assert!(!redact_for_shared("incident.log", inc).contains("com.mybank.app"));
+        let inc = "  Abort message: 'open /data/user/0/com.mybank.app/files/x failed', \
+                   then /storage/emulated/0/Android/data/com.mybank.app/cache (EACCES)\n";
+        let got = redact_for_shared("incident.log", inc);
+        assert!(!got.contains("com.mybank.app"), "app data paths name it too: {got}");
+        assert!(got.contains("/data/user/<redacted> failed'"), "{got}");
+        assert!(got.contains("/Android/data/<redacted> (EACCES)"), "{got}");
 
         let inc = "tombstone=/data/tombstones/tombstone_01\n  \
                    pid: 4121, tid: 4121, name: com.detector.app  >>> com.detector.app:remote <<<\n";

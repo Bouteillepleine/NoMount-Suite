@@ -192,7 +192,9 @@ insert_setup() {
 	nm_lkm_probe() { return 1; }
 	NM_LKM_LOADER="$WORK/ins/loader"
 	NM_LKM_KALLSYMS="$WORK/ins/kallsyms"
+	NM_LKM_KPTR="$WORK/ins/kptr"
 	printf 'ffffffc080000000 T _text\n' > "$NM_LKM_KALLSYMS"
+	printf '0\n' > "$NM_LKM_KPTR"
 	printf '#!/bin/sh\necho called >> "%s"\nexit 1\n' "$WORK/ins/ran" > "$NM_LKM_LOADER"
 	chmod 755 "$NM_LKM_LOADER"
 	mk "$WORK/ins/nomount.ko"
@@ -226,6 +228,17 @@ insert_setup
 : > "$NM_LKM_KALLSYMS"
 nm_lkm_insert "$WORK/ins/nomount.ko" >/dev/null 2>&1
 check "unreadable kallsyms: ko-loader is NOT used" "$(loader_runs)" "skipped"
+
+# Android boots with kptr_restrict=2, where even root reads zeros until it is lowered.
+insert_setup
+printf '2\n' > "$NM_LKM_KPTR"
+head() {
+	if [ "$(cat "$NM_LKM_KPTR")" = 0 ]; then command head "$@"; else echo '0000000000000000 T _text'; fi
+}
+nm_lkm_insert "$WORK/ins/nomount.ko" >/dev/null 2>&1
+unset -f head
+check "kptr_restrict=2: the check reads with it lowered, ko-loader is used" "$(loader_runs)" "ran"
+check "kptr_restrict is put back after the check" "$(cat "$NM_LKM_KPTR")" "2"
 
 # The real mapping from "went in" to the return code: in and confirmed is 0, in but
 # the probe is silent is 2. The stub above refuses, so these make each method succeed.

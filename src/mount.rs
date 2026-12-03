@@ -37,6 +37,7 @@ use anyhow::{Context, Result};
 use crate::nm::Nm;
 
 pub(crate) const MODULES_DIR: &str = "/data/adb/modules";
+const SELF_ID: &str = "meta-nomount";
 const PASS_LOCK: &str = "/data/adb/nomount/pass.lock";
 
 pub(crate) struct PassLock(std::fs::File);
@@ -990,6 +991,9 @@ fn collect_plan_with(edits: &EngineEdits) -> Result<(Vec<PlanEntry>, u32, Vec<Re
         };
         if id.starts_with('.') {
             eprintln!("nomount: skipping {id} - a dot-prefixed module id is not a valid module");
+            continue;
+        }
+        if id == SELF_ID {
             continue;
         }
         if blocklist.contains(id) {

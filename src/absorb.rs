@@ -156,6 +156,7 @@ pub(crate) struct MountRow {
     pub root: String,
     pub target: PathBuf,
     pub fstype: String,
+    pub source: String,
     /// The super options, the last field: an overlay's lowerdir/upperdir live here.
     pub superopts: String,
 }
@@ -180,6 +181,7 @@ pub(crate) fn parse_mountinfo_bytes(body: &[u8]) -> Vec<MountRow> {
                 .unwrap_or_default()
         };
         let fstype = field(1);
+        let source = field(2);
         let superopts = field(3);
         out.push(MountRow {
             id: String::from_utf8_lossy(f[0]).into_owned(),
@@ -188,6 +190,7 @@ pub(crate) fn parse_mountinfo_bytes(body: &[u8]) -> Vec<MountRow> {
             root: String::from_utf8_lossy(&unescape_bytes(f[3])).into_owned(),
             target: PathBuf::from(std::ffi::OsString::from_vec(unescape_bytes(f[4]))),
             fstype,
+            source,
             superopts,
         });
     }
@@ -262,12 +265,32 @@ fn apk_scope_cached() -> &'static std::result::Result<Vec<u32>, String> {
 }
 
 /// Why a bind over an installed APK must stay mounted: add_rule refuses every APK while
-/// apkscope is unresolvable, so unmounting it would put the stock APK back.
-fn apk_scope_blocks(target: &Path) -> Option<String> {
-    if !target.starts_with("/data/app/") {
+/// apkscope is unresolvable, and nm refuses its scoped add on an engine without uid
+/// scopes, so unmounting it would put the stock APK back.
+fn apk_scope_blocks(target: &Path, engine: u32) -> Option<String> {
+    let scope = apk_scope_cached().as_deref().map_err(String::as_str);
+    apk_blocks(target.starts_with("/data/app/"), scope, engine)
+}
+
+fn apk_blocks(
+    is_data_app: bool,
+    scope: std::result::Result<&[u32], &str>,
+    engine: u32,
+) -> Option<String> {
+    if !is_data_app {
         return None;
     }
-    apk_scope_cached().as_ref().err().cloned()
+    match scope {
+        Err(e) => Some(format!(
+            "{} could not be resolved ({e})",
+            crate::blocklist::APKSCOPE_PATH
+        )),
+        Ok(deny) if !deny.is_empty() && engine < crate::nm::caps::UID_SCOPE => Some(format!(
+            "engine v{engine} has no per-rule uid scopes (v{}), which apkscope needs",
+            crate::nm::caps::UID_SCOPE
+        )),
+        Ok(_) => None,
+    }
 }
 
 /// Install an injection, scoped when the target is an APK and the operator opted in by
@@ -1600,6 +1623,20 @@ pub(crate) fn is_loop_dev(dev: &str) -> bool {
 }
 
 pub(crate) fn foreign_rom_rows(rows: &[MountRow]) -> Vec<(String, bool)> {
+    foreign_rom_rows_with(rows, &loop_backing_file)
+}
+
+/// What a loop device reads from, e.g. OxygenOS's /system_ext/opex/*.opex behind /mnt/opex.
+fn loop_backing_file(source: &str) -> Option<String> {
+    let name = Path::new(source).file_name()?.to_str()?;
+    if !name.starts_with("loop") {
+        return None;
+    }
+    let s = fs::read_to_string(format!("/sys/block/{name}/loop/backing_file")).ok()?;
+    Some(s.trim_end().to_string())
+}
+
+fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<String>) -> Vec<(String, bool)> {
     let roots = ROM_ROOTS;
     let data_dev = rows.iter().find(|r| r.target == Path::new("/data")).map(|r| r.dev.clone());
     let mut hits: Vec<(String, bool)> = Vec::new();
@@ -1617,7 +1654,7 @@ pub(crate) fn foreign_rom_rows(rows: &[MountRow]) -> Vec<(String, bool)> {
         if subtree_bind
             || off_userdata
             || loop_image
-            || overlay_foreign_layer(r, rows, data_dev.as_deref()).is_some()
+            || overlay_foreign_layer(r, rows, data_dev.as_deref(), backing).is_some()
         {
             hits.push((format!("{} (root={}, dev={})", t, r.root, r.dev), loop_image));
         }
@@ -1628,17 +1665,31 @@ pub(crate) fn foreign_rom_rows(rows: &[MountRow]) -> Vec<(String, bool)> {
 /// Overlays laid over a ROM path with a layer that is not ROM content, each with that layer.
 /// Their root is "/", so the source-based mount counts never see them.
 pub(crate) fn foreign_overlays(rows: &[MountRow]) -> Vec<(&MountRow, PathBuf)> {
+    foreign_overlays_with(rows, &loop_backing_file)
+}
+
+fn foreign_overlays_with<'a>(
+    rows: &'a [MountRow],
+    backing: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(&'a MountRow, PathBuf)> {
     let data_dev = rows.iter().find(|r| r.target == Path::new("/data")).map(|r| r.dev.as_str());
     rows.iter()
         .filter(|r| ROM_ROOTS.iter().any(|root| r.target.to_string_lossy().starts_with(root)))
-        .filter_map(|r| overlay_foreign_layer(r, rows, data_dev).map(|l| (r, PathBuf::from(l))))
+        .filter_map(|r| {
+            overlay_foreign_layer(r, rows, data_dev, backing).map(|l| (r, PathBuf::from(l)))
+        })
         .collect()
 }
 
 /// The first layer of an overlay that is not ROM content. OxygenOS's own /product overlays
 /// stack my_* and /product only; a module that stages its tree on /data, a tmpfs, a ramdisk
 /// or a loop image and lays an overlay over the ROM has a layer that is neither.
-fn overlay_foreign_layer(r: &MountRow, rows: &[MountRow], data_dev: Option<&str>) -> Option<String> {
+fn overlay_foreign_layer(
+    r: &MountRow,
+    rows: &[MountRow],
+    data_dev: Option<&str>,
+    backing: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     if r.fstype != "overlay" {
         return None;
     }
@@ -1650,7 +1701,7 @@ fn overlay_foreign_layer(r: &MountRow, rows: &[MountRow], data_dev: Option<&str>
                 .find_map(|k| o.strip_prefix(k))
         })
         .flat_map(overlay_layer_paths)
-        .find(|d| !layer_is_rom(d, rows, data_dev))
+        .find(|d| !layer_is_rom(d, rows, data_dev, backing))
 }
 
 /// One option's layers. A colon inside a layer is escaped: as `\072`, or as the `\:` it was
@@ -1675,9 +1726,14 @@ fn overlay_layer_paths(v: &str) -> Vec<String> {
 }
 
 /// A layer on a ROM path, or on a read-only block partition mounted elsewhere (an OEM
-/// partition such as /mi_ext). Not /data, and not a tmpfs, ramdisk or loop image: those are
-/// what a module stages a tree on.
-fn layer_is_rom(d: &str, rows: &[MountRow], data_dev: Option<&str>) -> bool {
+/// partition such as /mi_ext), or on a read-only loop image of a ROM file. Not /data, a
+/// tmpfs, a ramdisk or any other loop image: those are what a module stages a tree on.
+fn layer_is_rom(
+    d: &str,
+    rows: &[MountRow],
+    data_dev: Option<&str>,
+    backing: &dyn Fn(&str) -> Option<String>,
+) -> bool {
     if d == "/data" || d.starts_with("/data/") {
         return false;
     }
@@ -1693,10 +1749,13 @@ fn layer_is_rom(d: &str, rows: &[MountRow], data_dev: Option<&str>) -> bool {
     else {
         return false;
     };
+    let ro = m.superopts.split(',').next() == Some("ro");
+    if is_loop_dev(&m.dev) {
+        return ro && backing(&m.source).is_some_and(|f| on_rom_path(&f));
+    }
     m.dev.split(':').next().is_some_and(|major| major != "0")
-        && !is_loop_dev(&m.dev)
         && data_dev != Some(m.dev.as_str())
-        && m.superopts.split(',').next() == Some("ro")
+        && ro
 }
 
 pub(crate) fn foreign_rom_mounts(rows: &[MountRow]) -> Vec<String> {
@@ -2136,7 +2195,8 @@ fn merge_absorbed(all: &mut Vec<(PathBuf, PathBuf)>, fresh: Vec<(PathBuf, PathBu
 pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> {
     let _pass = if dry_run { None } else { crate::mount::pass_lock() };
     let nm = Nm::new();
-    nm.version()
+    let engine_v = nm
+        .version()
         .context("hookless NoMount engine not responding")?;
 
     // NEITHER half of this pass may run against an opt-out list we could not read. absorb
@@ -2393,13 +2453,12 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> 
         if pops > 1 {
             stacks.insert(c.target.clone());
         }
-        if let Some(why) = apk_scope_blocks(&c.target) {
+        if let Some(why) = apk_scope_blocks(&c.target, engine_v) {
             eprintln!(
-                "nomount: LEAK {} <- {} stays mounted: {} could not be resolved ({why}), so \
-                 the APK could not be re-served after the unmount",
+                "nomount: LEAK {} <- {} stays mounted: {why}, so the APK could not be \
+                 re-served after the unmount",
                 c.target.display(),
-                c.source.display(),
-                crate::blocklist::APKSCOPE_PATH
+                c.source.display()
             );
             leaking += 1;
             held += 1;
@@ -2727,6 +2786,36 @@ mod tests {
         );
     }
 
+    /// OxygenOS 16 OPEX, from an OP13R with no modules: ROM images loop-mounted under
+    /// /mnt/opex and laid over /system_ext. A loop image of a /data file stays foreign.
+    #[test]
+    fn an_overlay_on_a_loop_image_of_a_rom_file_is_stock() {
+        let mi = "58 1 254:24 / / ro,relatime - erofs /dev/block/dm-24 ro,seclabel\n\
+                  20 58 254:86 / /data rw,nosuid - f2fs /dev/block/dm-86 rw,seclabel\n\
+                  62 58 0:23 / /mnt rw,nosuid - tmpfs tmpfs rw,seclabel\n\
+                  67 58 254:3 / /system_ext ro,relatime - erofs /dev/block/dm-3 ro,seclabel\n\
+                  209 62 7:40 / /mnt/opex/com.oplus.odmf@16007001 ro,nodev,noatime - ext4 /dev/block/loop5 ro,dirsync,seclabel\n\
+                  210 62 7:48 / /mnt/img ro,nodev,noatime - ext4 /dev/block/loop6 ro,dirsync,seclabel\n\
+                  245 67 0:114 / /system_ext/lib64/oplusex/com.oplus.odmf ro,noatime - overlay overlay \
+                  ro,seclabel,lowerdir=/mnt/opex/com.oplus.odmf@16007001/lib64:/system_ext/lib64/oplusex/com.oplus.odmf,override_creds=off\n\
+                  246 67 0:115 / /system_ext/etc ro,noatime - overlay overlay \
+                  ro,seclabel,lowerdir=/mnt/img/etc:/system_ext/etc\n";
+        let rows = super::parse_mountinfo(mi);
+        let backing = |src: &str| match src {
+            "/dev/block/loop5" => Some("/system_ext/opex/odmf.opex".to_string()),
+            "/dev/block/loop6" => Some("/data/local/tmp/img.ext4".to_string()),
+            _ => None,
+        };
+        let hits = super::foreign_rom_rows_with(&rows, &backing);
+        let targets: Vec<&str> = hits.iter().filter_map(|(h, _)| h.split(' ').next()).collect();
+        assert_eq!(targets, ["/system_ext/etc"], "{hits:?}");
+        let layers: Vec<String> = super::foreign_overlays_with(&rows, &backing)
+            .into_iter()
+            .map(|(_, l)| l.display().to_string())
+            .collect();
+        assert_eq!(layers, ["/mnt/img/etc"]);
+    }
+
     #[test]
     fn a_survey_without_the_engine_s_rule_list_is_an_error_not_an_empty_list() {
         let d = tempfile::tempdir().unwrap();
@@ -2745,6 +2834,17 @@ mod tests {
         assert_eq!(super::overlay_layer_paths("/a\\072x:/b"), ["/a:x", "/b"]);
         assert_eq!(super::overlay_layer_paths("/a\\134:x:/b"), ["/a:x", "/b"]);
         assert_eq!(super::overlay_layer_paths("/a\\040b"), ["/a b"]);
+    }
+
+    #[test]
+    fn an_apk_bind_stays_mounted_where_its_rule_cannot_be_added() {
+        use super::apk_blocks;
+        let v = crate::nm::caps::UID_SCOPE;
+        assert!(apk_blocks(true, Ok(&[10123]), v - 2).is_some(), "scoped add on an old engine");
+        assert!(apk_blocks(true, Err("pm failed"), v).is_some(), "unresolvable apkscope");
+        assert!(apk_blocks(true, Ok(&[]), v - 2).is_none(), "no apkscope: an unscoped add");
+        assert!(apk_blocks(true, Ok(&[10123]), v).is_none());
+        assert!(apk_blocks(false, Ok(&[10123]), v - 2).is_none(), "not under /data/app");
     }
 
     #[test]

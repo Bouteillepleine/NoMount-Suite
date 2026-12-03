@@ -167,7 +167,7 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             }
         }
         VfsAction::List => {
-            let list = nm.list()?;
+            let list = nm.list_retry()?;
             if !list.trim().is_empty() {
                 print!("{list}");
             }

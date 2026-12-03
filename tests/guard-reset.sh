@@ -48,6 +48,14 @@ rm -f "$NMDIR/.guard_fg"; nm_guard_late_hold "$c"
 check "the late hold re-arms the count even when the foreground never signalled" "$(cat "$NMDIR/bootcount")" "1"
 fresh; nm_guard_late_hold ""
 check "an unread count holds nothing" "$([ -e "$NMDIR/bootcount" ] && echo held || echo none)" "none"
+fresh; echo "boot-1-$$" > "$NM_BOOT_ID"; nm_guard_bump test; c=$(cat "$NMDIR/bootcount")
+rm -f "$NMDIR/.guard_fg"; (sleep 3; nm_guard_fg_done) & fg=$!
+nm_guard_late_hold "$c" "$fg"; wait "$fg"
+check "a slow foreground: the hold waits for it, so its fg_done cannot delete the hold" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
+fresh; echo "boot-1-$$" > "$NM_BOOT_ID"; nm_guard_bump test; c=$(cat "$NMDIR/bootcount")
+rm -f "$NMDIR/.guard_fg"; sh -c 'exit 0' & fg=$!; wait "$fg"
+nm_guard_late_hold "$c" "$fg"
+check "a foreground that died without signalling: the hold still takes the count" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
 
 echo
 echo "system_server crash loop inside one boot"

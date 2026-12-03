@@ -280,6 +280,20 @@ fn parse_ghost_tables(txt: &str) -> (Vec<PathBuf>, Vec<u32>) {
     (paths, uids)
 }
 
+fn first_child(dir: &Path) -> Option<PathBuf> {
+    let mut names: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+/// `c <uid>` rows: the uid-conceal table the kernel lists after the ghost tables.
+fn ghost_conceal_rows(txt: &str) -> usize {
+    txt.lines()
+        .filter_map(|l| l.trim().strip_prefix("c "))
+        .filter(|u| u.trim().parse::<u32>().is_ok())
+        .count()
+}
+
 fn partition_of(p: &Path) -> Option<String> {
     p.components()
         .nth(1)
@@ -1730,7 +1744,8 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     check: "engine too old for apkscope",
                     detail: format!(
                         "engine v{engine_v}: apkscope needs per-rule uid scopes (v{}), so \
-                         absorbed APKs are not served. Update the kernel, or empty apkscope.",
+                         absorbed APK binds are left mounted. Update the kernel, or empty \
+                         apkscope.",
                         crate::nm::caps::UID_SCOPE
                     ),
                 })
@@ -1777,13 +1792,17 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         }
         if let Ok(txt) = &listed {
             let (gpaths, guids) = parse_ghost_tables(txt);
-            if !txt.trim().is_empty() && gpaths.is_empty() && guids.is_empty() {
+            if !txt.trim().is_empty()
+                && gpaths.is_empty()
+                && guids.is_empty()
+                && ghost_conceal_rows(txt) == 0
+            {
                 f.push(Finding {
                     level: Level::Unmeasured,
                     check: "ghost cloak list could not be parsed",
                     detail: format!(
                         "the engine answered `nm l g` with {} byte(s), but no line matched the \
-                         expected `p /abs/path` or `u <uid>` grammar, so the existence cloak was \
+                         expected `p /abs/path`, `u <uid>` or `c <uid>` grammar, so the existence cloak was \
                          not tested. The kernel's ghost_get_rule() has probably changed format. \
                          This is not a pass.",
                         txt.trim().len()
@@ -1816,9 +1835,27 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     attempted: order.len().min(SAMPLE),
                     ..GhostSample::default()
                 };
-                for p in order.into_iter().take(SAMPLE) {
-                    let own = !engine_targets.contains(p);
+                for listed in order.into_iter().take(SAMPLE) {
+                    let own = !engine_targets.contains(listed);
                     sample.own_listed += usize::from(own);
+                    // A `/dir/` rule hides what is inside, never the directory itself.
+                    let dir_rule =
+                        std::os::unix::ffi::OsStrExt::as_bytes(listed.as_os_str()).ends_with(b"/");
+                    let child;
+                    let p = if dir_rule {
+                        match first_child(listed) {
+                            Some(c) => {
+                                child = c;
+                                &child
+                            }
+                            None => {
+                                sample.no_control += 1;
+                                continue;
+                            }
+                        }
+                    } else {
+                        listed
+                    };
                     // The control: an entry root cannot see either (a match pattern such as
                     // `/adb/modules/`) is absent for everyone and proves nothing about the cloak.
                     if own {
@@ -1853,6 +1890,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 // "nothing to inject" reported N/A on a device that had plenty to cloak.
                 let nothing_injected =
                     !plan.iter().any(|e| e.kind == PlanKind::Inject) && gpaths.is_empty();
+                // Replacements and public paths are served stock to a hidden app, not absent:
+                // with nothing else injected the cloak has nothing to hide.
+                let nothing_to_cloak = !nothing_hidden
+                    && !hide_list_unreadable
+                    && !nothing_injected
+                    && gpaths.is_empty()
+                    && crate::ghost::ghostable_count(&nm) == Some(0);
                 f.push(Finding {
                     // The level has to follow the same reasoning as the text below it. An
                     // unreadable hide list used to print "not a pass, and not a nothing-to-test
@@ -1860,7 +1904,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     // unmeasured, so the report still claimed to be complete.
                     level: if hide_list_unreadable {
                         Level::Unmeasured
-                    } else if nothing_hidden || nothing_injected {
+                    } else if nothing_hidden || nothing_injected || nothing_to_cloak {
                         Level::NotApplicable
                     } else {
                         Level::Unmeasured
@@ -1873,6 +1917,11 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     } else if hide_list_unreadable {
                         "the hide list could not be read, so whether anything should be cloaked \
                          is unknown: not a pass, and not a \"nothing to test\" either."
+                            .to_string()
+                    } else if nothing_to_cloak {
+                        "every path the Suite serves is a replacement or public, which hidden \
+                         apps already get as the stock file, so the existence cloak has nothing \
+                         to hide. Nothing to test."
                             .to_string()
                     } else {
                         format!(
@@ -2442,6 +2491,15 @@ hosts_file=/system/etc/hosts.d/x
     }
 
     #[test]
+    fn a_dir_rule_is_sampled_through_its_first_child() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(first_child(d.path()), None);
+        std::fs::write(d.path().join("b"), "").unwrap();
+        std::fs::write(d.path().join("a"), "").unwrap();
+        assert_eq!(first_child(d.path()), Some(d.path().join("a")));
+    }
+
+    #[test]
     fn the_ghost_table_parser_separates_empty_from_unparseable() {
         let (p, u) = parse_ghost_tables("u 10123
 p /system/app/Foo/Foo.apk
@@ -2467,6 +2525,13 @@ uid=10123
         let (p, _) = parse_ghost_tables("p not/absolute
 ");
         assert!(p.is_empty(), "only absolute paths are accepted");
+
+        // OP13R, root-granted apps and no hide list: only the conceal table is listed.
+        let conceal = "c 2000\nc 10429\nc 10622\nc 12000\n";
+        let (p, u) = parse_ghost_tables(conceal);
+        assert!(p.is_empty() && u.is_empty());
+        assert_eq!(ghost_conceal_rows(conceal), 4, "a conceal-only list is not unparseable");
+        assert_eq!(ghost_conceal_rows(drift), 0);
     }
 
     #[test]

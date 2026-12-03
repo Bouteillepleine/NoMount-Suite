@@ -9,10 +9,13 @@
       .replace(/uid \d+ \(hidden\)/g, "uid <redacted> (hidden)")
       .replace(/hidden uid \d+/g, "hidden uid <redacted>");
   }
-  // A tombstone line names the crashed process, which can be an app on the hide list.
+  // A tombstone line names the crashed process, which can be an app on the hide list, and
+  // its abort message can name one by path. Keep in step with APP_PATH_ROOTS in src/health.rs.
   function redactIncident(s) {
     return redactUids(s).replace(/(>>> |name: )([\w]+(?:\.[\w]+)+)(?=[: ])/g, (m, a, n) =>
-      /^(com\.android|android)\./.test(n) ? m : a + "<app>");
+      /^(com\.android|android)\./.test(n) ? m : a + "<app>")
+      .replace(/(\/data\/(?:app|data|user|user_de)\/|\/Android\/(?:data|obb)\/)[^\s(),']*/g,
+        "$1<redacted>");
   }
 
   function parseJson(r) {
