@@ -1256,11 +1256,20 @@ static int nm_open(struct inode *inode, struct file *file)
     if (unlikely(info->v_cap & NM_CAP_ODIRECT))
         file->f_mode |= FMODE_CAN_ODIRECT;
 #else
-    if (unlikely((file->f_flags & O_DIRECT) && (info->v_cap & NM_CAP_KNOWN) &&
-                 !(info->v_cap & NM_CAP_ODIRECT))) {
-        fput(real_file);
-        file->private_data = NULL;
-        return -EINVAL;
+    if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))) {
+        const struct file_operations *nd;
+
+        if (file->f_flags & O_DIRECT) {
+            fput(real_file);
+            file->private_data = NULL;
+            return -EINVAL;
+        }
+        /* setfl() asks the module file's mapping, then ->check_flags (engine-oracles-3). */
+        nd = S_ISREG(inode->i_mode) ?
+             fops_get(file->f_op == &nm_file_fops_thp ? &nm_file_fops_thp_nodio
+                                                      : &nm_file_fops_nodio) : NULL;
+        if (nd)
+            replace_fops(file, nd);
     }
 #endif
     return 0;
@@ -4110,6 +4119,54 @@ static const struct file_operations nm_file_fops = {
     .fallocate = nm_fallocate,
     .fsync = nm_fsync,
 };
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+static int nm_check_flags_nodio(int flags)
+{
+    return (flags & O_DIRECT) ? -EINVAL : 0;
+}
+
+static const struct file_operations nm_file_fops_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap = nm_mmap,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+
+static const struct file_operations nm_file_fops_thp_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap = nm_mmap,
+    .get_unmapped_area = thp_get_unmapped_area,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+#endif
 
 static int nm_inode_permission(IDMAP_ARG struct inode *inode, int mask)
 {

@@ -300,6 +300,10 @@ static const struct file_operations nm_file_fops_mmap_prepare_thp;
 #endif
 static const struct file_operations nm_file_fops;
 static const struct file_operations nm_file_fops_thp;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
+static const struct file_operations nm_file_fops_nodio;
+static const struct file_operations nm_file_fops_thp_nodio;
+#endif
 static const struct inode_operations nm_file_iops;
 static const struct file_operations nm_dir_fops;
 static const struct inode_operations nm_dir_iops;
