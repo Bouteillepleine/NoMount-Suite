@@ -1305,7 +1305,8 @@ static struct file *nm_alt_for_caller(struct file *file, bool may_open)
     if (!info || !real)
         return NULL;
     stock = nm_stock_for_caller(info);
-    if (likely(!stock) || file_inode(real) == d_backing_inode(stock->dentry))
+    if (likely(!stock) || file_inode(real) == d_backing_inode(stock->dentry) ||
+        !d_is_reg(stock->dentry))
         return NULL;
     alt = atomic_read(&nm_alt_n) ? nm_alt_find(file) : NULL;
     if (alt)
@@ -1496,12 +1497,13 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
     struct file *real_file = iocb->ki_filp->private_data;
     struct file *alt;
 
-    if (!real_file || !real_file->f_op->read_iter) return -EINVAL;
+    if (!real_file) return -EINVAL;
     alt = nm_alt_for_caller(iocb->ki_filp, !(iocb->ki_flags & IOCB_NOWAIT));
     if (IS_ERR(alt))
         return PTR_ERR(alt);
     if (alt)
         real_file = alt;
+    if (!real_file->f_op->read_iter) return -EINVAL;
 #ifdef FOP_DONTCACHE
     /* The tables take RWF_DONTCACHE so f2fs victims answer like stock; others refuse here. */
     if (unlikely(iocb->ki_flags & IOCB_DONTCACHE) && !nm_takes_dontcache(iocb->ki_filp, real_file))
@@ -4582,9 +4584,12 @@ static struct inode *nm_shadowed_inode(struct inode *inode)
     d = info ? info->s_path.dentry : NULL;
     if (!d)
         return NULL;
+    /* ihold, not igrab: i_lock nests outside d_lock, and the positive dentry pins the inode. */
     spin_lock(&d->d_lock);
-    if (d->d_inode && d->d_inode->i_sb == inode->i_sb && !nm_is_own_inode(d->d_inode))
-        s = igrab(d->d_inode);
+    if (d->d_inode && d->d_inode->i_sb == inode->i_sb && !nm_is_own_inode(d->d_inode)) {
+        s = d->d_inode;
+        ihold(s);
+    }
     spin_unlock(&d->d_lock);
     return s;
 }
