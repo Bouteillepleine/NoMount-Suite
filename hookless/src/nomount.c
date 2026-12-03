@@ -2967,6 +2967,7 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
     struct nm_iop *nm_iop;
     int res, nld;
     s32 delta;
+    bool served = false;
 
     rcu_read_lock();
     nm_iop = __get_nm(smp_load_acquire(&inode->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
@@ -2995,6 +2996,7 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
         goto out;
     if (nomount_is_uid_blocked(current_uid().val) && !READ_ONCE(d->has_public))
         goto out;
+    served = true;
 
     nm_dir_deltas(d, &nld, &delta);
     if (stat->nlink != 1)
@@ -3014,16 +3016,10 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
         }
     }
 out:
-    /* A SEEK_END lock reads i_size raw, and the LKM has no fs/locks.c hook. overlayfs reads
-     * a directory's i_size nowhere (ovl_copyattr only writes it), so it can follow the size
-     * stat gave; erofs bounds its readdir by its own, which stays. */
-    if (!res && S_ISDIR(inode->i_mode) && nm_victim_is_overlay(inode->i_sb) &&
-        unlikely(i_size_read(inode) != stat->size)) {
-        spin_lock(&inode->i_lock);
-        i_size_write(inode, stat->size);
-        spin_unlock(&inode->i_lock);
-    }
-    if (!res && d && S_ISDIR(inode->i_mode) && inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1)
+    /* A SEEK_END lock reads i_size raw, and the LKM has no fs/locks.c hook: nm_raw_eof hands
+     * it the last size a served caller got. A hidden caller's is the raw i_size already. */
+    if (served && !res && S_ISDIR(inode->i_mode) &&
+        (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 || nm_victim_is_overlay(inode->i_sb)))
         WRITE_ONCE(d->eof_seen, stat->size);
     if (d) nm_dir_node_put(d);
     return res;
@@ -5214,6 +5210,7 @@ static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode)
     dir_node->real_eof = 0;
     dir_node->max_real_pos = 0;
     dir_node->stock_eof = 0;
+    dir_node->eof_seen = 0;
     dir_node->max_stock_pos = 0;
     dir_node->real_end = 0;
     dir_node->stock_end = 0;
@@ -8632,8 +8629,8 @@ loff_t nm_fioqsize_bytes(struct file *filp, struct inode *inode)
 #ifdef NM_OOT_COMPANION_STUBS
 /* The out-of-tree answers for those two readers, called from kprobe handlers in
  * lkm/nm_size_probes.c: nothing here sleeps. A replaced file's size is the file this caller
- * is served, as for FIONREAD; a directory it took over on erofs, the size stat last gave
- * (nm_dir_iops and overlay directories keep i_size there themselves). */
+ * is served, as for FIONREAD; a directory it took over on erofs or overlayfs, the size stat
+ * last gave a served caller, and none for a hidden one (nm_dir_iops keep i_size themselves). */
 bool nm_raw_eof(struct file *filp, loff_t *eof);
 bool nm_raw_eof(struct file *filp, loff_t *eof)
 {
@@ -8647,12 +8644,16 @@ bool nm_raw_eof(struct file *filp, loff_t *eof)
         *eof = nm_fionread_isize(filp, inode);
         return *eof != i_size_read(inode);
     }
-    if (!S_ISDIR(inode->i_mode) || inode->i_sb->s_magic != EROFS_SUPER_MAGIC_V1)
+    if (!S_ISDIR(inode->i_mode) ||
+        (inode->i_sb->s_magic != EROFS_SUPER_MAGIC_V1 && !nm_victim_is_overlay(inode->i_sb)))
         return false;
     rcu_read_lock();
     iop = __get_nm(smp_load_acquire(&inode->i_op), struct nm_iop, fake_iop,
                    getattr, nomount_hijacked_getattr);
     d = iop ? smp_load_acquire(&iop->dir_node) : NULL;
+    /* Per caller, as stat answers: a hidden one is measured from the stock i_size. */
+    if (d && nomount_is_uid_blocked(current_uid().val) && !READ_ONCE(d->has_public))
+        d = NULL;
     *eof = d ? READ_ONCE(d->eof_seen) : 0;
     rcu_read_unlock();
     return *eof > 0 && *eof != i_size_read(inode);
