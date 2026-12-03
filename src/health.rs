@@ -1009,6 +1009,23 @@ fn fd_or_err(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
+/// FUSE and sdcardfs name MediaProvider as the owner of every folder on /sdcard, ours too.
+/// There an empty folder is the one we made, or one nothing was planted in.
+fn empty_on_shared_storage(fd: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    const FUSE_SUPER_MAGIC: i64 = 0x6573_5546;
+    const SDCARDFS_SUPER_MAGIC: i64 = 0x5DCA_2DF5;
+    let mut sf: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(fd.as_raw_fd(), &mut sf) } != 0 {
+        return false;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let magic = sf.f_type as i64;
+    (magic == FUSE_SUPER_MAGIC || magic == SDCARDFS_SUPER_MAGIC)
+        && fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+            .is_ok_and(|mut d| d.next().is_none())
+}
+
 /// mkdirat, then open what is there without following a link, and insist it is ours: the
 /// name sits in a folder someone else may write to.
 fn mkdir_open_at(
@@ -1032,7 +1049,7 @@ fn mkdir_open_at(
     if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    if st.st_uid != unsafe { libc::geteuid() } {
+    if st.st_uid != unsafe { libc::geteuid() } && !empty_on_shared_storage(&fd) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "the folder just created was replaced by someone else's",
