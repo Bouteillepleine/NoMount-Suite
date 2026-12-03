@@ -602,7 +602,8 @@ static int cached_open_errno(const char *path, int flags)
 
 /* openat2(RESOLVE_CACHED) answers from the dcache alone, and a name hidden from this caller
  * must read what a missing one does after the same stat(). That is ENOENT for O_RDONLY, which
- * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. */
+ * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. Before
+ * 5.12 the flag is EINVAL (and openat2 ENOSYS before 5.6) for any name: nothing to tell. */
 static void cached_open_check(const char *check_name, const char *hidden, const char *missing)
 {
 	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
@@ -616,7 +617,7 @@ static void cached_open_check(const char *check_name, const char *hidden, const 
 	for (i = 0; i < 3; i++) {
 		int a = cached_open_errno(hidden, fl[i]), b = cached_open_errno(missing, fl[i]);
 
-		ok &= a == b && (i || b == ENOENT);
+		ok &= a == b && (i || b == ENOENT || b == EINVAL || b == ENOSYS);
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", a, b);
 	}
 	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
