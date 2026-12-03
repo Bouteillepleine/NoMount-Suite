@@ -442,7 +442,8 @@ fn conceal_uids() -> Option<Vec<u32>> {
         if let Ok(hits) = crate::blocklist::expand(e, &installed) {
             for (_, uid) in hits {
                 let a = crate::blocklist::appid(uid);
-                if a != 0 && !appids.contains(&a) {
+                // Apps only: shell (2000) or system (1000) would expand to an app's uid.
+                if (10_000..20_000).contains(&a) && !appids.contains(&a) {
                     appids.push(a);
                 }
             }
