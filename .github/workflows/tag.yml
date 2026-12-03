@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tag-and-release-${{ github.ref }}
@@ -67,14 +68,30 @@ jobs:
             # Published is not finished: the update.json push is the run's last step, so a run
             # that failed after going public left every manager on the previous version, and
             # this said "nothing to do" in green on each push after it.
-            for f in update.json update-lkm.json; do
-              live=$(jq -r .version "$f" 2>/dev/null || echo none)
-              if [ "$live" != "$tag" ] && [ "$(printf '%s\n%s\n' "$live" "$tag" | sort -V | tail -n 1)" = "$tag" ]; then
-                echo "::error::$tag is published, but $f on this commit still offers $live."
-                echo "::error::The run that published it stopped after going public: use 'Re-run failed jobs' on that run."
-                exit 1
-              fi
-            done
+            # Asked of main, which devices read: the bot moves update.json in a commit of its
+            # own after the release, so a commit pushed before that still carries the old one.
+            # A tag off main never moves it (release.yml), and a release run still going has
+            # not reached that step yet: neither is a failed run.
+            tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq '.sha' 2>/dev/null || true)
+            on_main=$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${tag_sha:-$tag}" --jq '.status' 2>/dev/null || echo unknown)
+            running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$tag" \
+                        --json status -q '[.[] | select(.status != "completed")] | length' 2>/dev/null || echo 0)
+            if [ "$on_main" = ahead ] || [ "$on_main" = diverged ]; then
+              echo "::notice::$tag (${tag_sha:-?}) is not on main, so update.json stays where it is."
+            elif [ "${running:-0}" -gt 0 ]; then
+              echo "::notice::A release run for $tag is still going; it moves update.json when it ends."
+            else
+              for f in update.json update-lkm.json; do
+                raw=$(gh api "repos/${GITHUB_REPOSITORY}/contents/${f}?ref=main" -H 'Accept: application/vnd.github.raw') || {
+                  echo "::error::could not read $f on main"; exit 1; }
+                live=$(printf '%s' "$raw" | jq -r .version 2>/dev/null || echo none)
+                if [ "$live" != "$tag" ] && [ "$(printf '%s\n%s\n' "$live" "$tag" | sort -V | tail -n 1)" = "$tag" ]; then
+                  echo "::error::$tag is published, but $f on main still offers $live."
+                  echo "::error::The run that published it stopped after going public: use 'Re-run failed jobs' on that run."
+                  exit 1
+                fi
+              done
+            fi
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             echo "Release $tag already exists - nothing to do."
             exit 0
