@@ -25,7 +25,7 @@
 *.yml       text eol=lf
 # `text eol=lf`, not `-text`. hookless/patches/nomount_kernel_integration.patch is
 # fed to `patch -p1` by the compile matrix (.github/workflows/hookless-matrix.yml,
-# at --fuzz=3) and by hand per hookless/README.md, and the out-of-tree kernel
+# at --fuzz=0) and by hand per hookless/README.md, and the out-of-tree kernel
 # builders fetch it the same way -- so a stray CRLF in it is a failed build on a
 # machine nobody can reproduce. `-text` stores bytes verbatim; `text eol=lf` also
 # NORMALISES on the way in, so a Windows editor cannot introduce one.

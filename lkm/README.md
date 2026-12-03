@@ -72,6 +72,8 @@ It compiles on all ten kernel versions. On a phone, the maps spoof, the xattr
 guard and the self-hide were measured on an OP15 (6.12) in October. In CI the
 `lkm-smoke` job of `build.yaml` loads every shipped module with ko-loader on
 Google's own GKI build of its KMI under qemu and runs the engine checks there.
+android17-6.18 has no GKI build yet, so its module boots on a kernel built from
+the same commit, untrimmed: verified against a source build only.
 Those cover the load, the engine, and, from a hide-listed uid, the size guards,
 the ghost open guard and the uevent the load would send. Each guard is also asked
 again with more calls parked inside its probed function than its pool has
@@ -165,7 +167,9 @@ accounting helper that has no caller). Those resolve only through ko-loader or
 names them per KMI, and CI checks each list against a pinned GKI build's
 `System.map`: a new one fails the build until it is listed, and a listed one with
 no symbol of its own there (inlined or renamed, so kallsyms has nothing to bind)
-fails too.
+fails too. android17-6.18 has no GKI build, and a kernel built from source exports
+everything, so its imports are checked against the KMI's symbol lists
+(`gki/aarch64/symbols/*` at the pinned commit) instead.
 
 **4. Raw size readers.** `ioctl(fd, FIONREAD)` answers `i_size` off the file's
 inode before any file operation runs, and an engine inode is shared by every
@@ -235,8 +239,8 @@ load". A third proves the second.
 | where | what it does | cost |
 | :--- | :--- | :--- |
 | **`.github/workflows/lkm-build.yml`** - *NoMount LKM - out-of-tree build* | compile gate across all ten kernels, on every push to `main` touching `lkm/**`, `hookless/src/**` or the workflow itself. Stops at `modules_prepare`, so there is no `Module.symvers` and modpost cannot tell an exported symbol from a missing one. Its `.ko` is not evidence of anything. Dispatchable with `only: 4.9,6.12` to run a subset. | ~10 min |
-| **the `kmi-modules` job in `.github/workflows/build.yaml`** | the eight modules that ship. The android17-6.18 row builds against the android17-6.18 KMI branch at a pinned commit (its image's own tree is the -lts branch) and ships an empty `__versions` like 6.12; with no GKI 6.18 prebuilt published, `lkm-smoke` boots a stock kernel built from that same commit. One job per KMI in `ghcr.io/ylarod/ddk:<kmi>`, a digest-pinned image whose tree already has a real `Module.symvers`, so modpost checks every import against an export table - the untrimmed one; `lkm-smoke` checks them against what a stock GKI exports. Output is `nomount-<kmi>.ko`, staged into `module/lkm/` and packaged into the `01_` zip. | ~5 min |
-| **the `lkm-smoke` job in `.github/workflows/build.yaml`** | takes each module, ko-loader and `nm` out of the packaged `01_` zip, checks the module's imports against `lkm/kmi-imports/<kmi>.txt` and the GKI's `System.map`, boots Google's GKI build of that KMI (`kernel/prebuilts/<ver>/arm64`, pinned by commit and sha256) under qemu, loads the module and runs `tests/qemu/smoke.py`'s checks. | ~3 min |
+| **the `kmi-modules` job in `.github/workflows/build.yaml`** | the eight modules that ship. The android17-6.18 row builds against the android17-6.18 KMI branch at a pinned commit (its image's own tree is the -lts branch) and ships an empty `__versions` like 6.12; with no GKI 6.18 prebuilt published, `lkm-smoke` boots a stock kernel built from that same commit. One job per KMI in `ghcr.io/ylarod/ddk:<kmi>`, a digest-pinned image whose tree already has a real `Module.symvers`, so modpost checks every import against an export table - the untrimmed one; `lkm-smoke` checks them against what a stock GKI exports. The 6.18 row has no `Module.symvers` (`modules_prepare` writes none), so modpost checks nothing there; its image is the one carrying the KMI's own clang, and the row fails unless the tree keeps the per-task stack guard the GKI uses. Output is `nomount-<kmi>.ko`, staged into `module/lkm/` and packaged into the `01_` zip. | ~5 min |
+| **the `lkm-smoke` job in `.github/workflows/build.yaml`** | takes each module, ko-loader and `nm` out of the packaged `01_` zip, checks the module's imports against `lkm/kmi-imports/<kmi>.txt` and the GKI's `System.map` (6.18: the KMI's symbol lists), boots Google's GKI build of that KMI (`kernel/prebuilts/<ver>/arm64`, pinned by commit and sha256; 6.18: the `gki-src-kernel` build) under qemu, loads the module and runs `tests/qemu/smoke.py`'s checks. | ~3 min |
 
 There is no dispatch-only "build me a loadable module" workflow. An earlier
 version of this file described one, with `kernel_repo`/`kernel_ref`/`defconfig`

@@ -27,7 +27,7 @@ CLEAN=false
 DEPLOY=false
 REBOOT=false
 DEPLOY_PROFILE="debug"
-# --lite: package only the 00_ zip, the one a contributor without the seven engine
+# --lite: package only the 00_ zip, the one a contributor without the eight engine
 # modules can build. A release never uses it: CI ships both.
 LITE_ONLY=false
 

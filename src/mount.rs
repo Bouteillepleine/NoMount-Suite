@@ -2535,6 +2535,40 @@ mod tests {
     }
 
     #[test]
+    fn the_lkm_gates_are_wired_into_ci() {
+        const BUILD_YAML: &str = include_str!("../.github/workflows/build.yaml");
+        const RELEASE_YAML: &str = include_str!("../.github/workflows/release.yml");
+        let runs = |yaml: &str, start: &str| yaml.lines().any(|l| l.trim_start().starts_with(start));
+        for (start, what) in [
+            (
+                r#"python3 -I scripts/kmi-imports.py "$@" "#,
+                "the import gate is off, and an import no stock GKI exports ships unlisted",
+            ),
+            (
+                "set -- --exports-from ",
+                "a KMI with no GKI is checked against a kernel built from source, which exports \
+                 everything, so its import gate passes by construction",
+            ),
+            (
+                "grep -qx 'CONFIG_STACKPROTECTOR_PER_TASK=y' \"$KSRC/.config\" ||",
+                "a 6.18 module built against the global __stack_chk_guard ships, and no GKI \
+                 kernel has that symbol",
+            ),
+            (
+                "python3 -I tests/qemu/smoke.py --mode lkm ",
+                "no shipped module is loaded on its KMI's kernel before it ships",
+            ),
+        ] {
+            assert!(runs(BUILD_YAML, start), "build.yaml no longer runs `{start}`: {what}");
+        }
+        assert!(
+            runs(RELEASE_YAML, r#"[ "$SMOKE" = passed ] ||"#),
+            "release.yml no longer requires the engine smoke run to have passed, so a release \
+             can go public with that job skipped"
+        );
+    }
+
+    #[test]
     fn the_webui_harness_still_has_its_stub_and_replays_every_command() {
         const HARNESS: &str = include_str!("../scripts/webui-harness.py");
 

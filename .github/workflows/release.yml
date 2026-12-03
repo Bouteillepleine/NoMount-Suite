@@ -59,6 +59,7 @@ jobs:
   publish:
     needs: [build, engine]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment: release
     permissions:
       contents: write
@@ -134,18 +135,20 @@ jobs:
             exit 1
           fi
 
-          # Only gh's "release not found" means there is none. Any other failure (a rate limit,
-          # a 5xx) read as none too, and with a draft present `create` then made a second release.
+          # Read off the REST listing, which shows drafts to this job's token. A draft has no
+          # tag, so `gh release view` finds it only through a GraphQL lookup, and when that
+          # lookup failed gh answered "release not found": a staged draft read as none and
+          # `create` made a second release beside it. Failing to list is fatal, never none.
           release_state() {
-            if _rs=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft \
-                       -q 'if .isDraft then "draft" else "published" end' 2>/tmp/rv.err); then
-              echo "$_rs"
-            elif grep -qi 'release not found' /tmp/rv.err; then
-              echo none
-            else
-              echo "FATAL: could not read the state of release $TAG: $(cat /tmp/rv.err)" >&2
-              return 1
-            fi
+            _rs=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+                    --jq '.[] | select(.tag_name == env.TAG) | if .draft then "draft" else "published" end') || {
+              echo "FATAL: could not list the releases of $GITHUB_REPOSITORY to find $TAG" >&2
+              return 1; }
+            case "$_rs" in
+              '') echo none ;;
+              *published*) echo published ;;
+              *) echo draft ;;
+            esac
           }
 
           if [ "${DRY_RUN:-}" = 'true' ]; then
@@ -218,10 +221,12 @@ jobs:
 
           # A draft has no tag yet, so its asset URLs 404 for every device; a published
           # version is immutable, so its assets are only re-sent when that is asked for.
-          # A new release is created public: the Actions token is refused a draft (HTTP 403
-          # "Resource not accessible by integration" on v1.3.219), where the same create
-          # without --draft published v1.3.218. Verify reads it back right after. A draft
-          # someone staged by hand is still filled (tag.yml treats a draft as unreleased).
+          # A new release goes public in this one call: with assets and no --draft, gh creates
+          # it as a draft, uploads every asset, then publishes it and marks it latest, and
+          # deletes the draft if an upload fails. Nothing is public half-uploaded; Verify reads
+          # the same bytes back right after. (v1.3.219's HTTP 403 came from another call - the
+          # create sends the same draft POST - and its run was deleted.) A draft someone staged
+          # by hand is still filled (tag.yml treats a draft as unreleased).
           state=$(release_state)
           case "$state" in
             none)
@@ -319,13 +324,18 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$(cat /tmp/publish-state)" != draft ]; then
-            echo "release $TAG was already public ($(cat /tmp/publish-state))"
-            exit 0
-          fi
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
-          [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = false ] || {
-            echo "::error::$TAG is still a draft after publishing it"; exit 1; }
+          # `created` went public in the create call; it gets the same tag check, since the
+          # one before it ran ahead of the create.
+          case "$(cat /tmp/publish-state)" in
+            draft)
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+              [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = false ] || {
+                echo "::error::$TAG is still a draft after publishing it"; exit 1; } ;;
+            created) ;;
+            *)
+              echo "release $TAG was already public ($(cat /tmp/publish-state))"
+              exit 0 ;;
+          esac
           tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq '.sha')
           [ "$tag_sha" = "$GITHUB_SHA" ] || {
             echo "::error::$TAG was published at $tag_sha, not at this build's $GITHUB_SHA"; exit 1; }

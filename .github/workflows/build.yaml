@@ -36,6 +36,7 @@ jobs:
 
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +126,7 @@ jobs:
 
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       matrix:
         profile: [debug, release]
@@ -249,7 +251,7 @@ jobs:
           - { kmi: android14-6.1,  tag: '20251104', digest: 'sha256:b71b1fbde7234a2784bb8f8cf367ecc2ed50c5e4544a924135fa3e9ef96cf3bd', versions: stock, layout: '0xea759d7f', ship: true }
           - { kmi: android15-6.6,  tag: '20251104', digest: 'sha256:e2a1c36aef4837865d0d269401f1403fdefda1b39affdb7a9eab66735f6defff', versions: stock, layout: '0x4e276f37', ship: true }
           - { kmi: android16-6.12, tag: '20251104', digest: 'sha256:86216ff10dbe3e6d73477ac7fc3512414f394429b18b2f7be32182f34700ebd1', versions: empty, layout: '0x797f2b3e', ship: true }
-          - { kmi: android17-6.18, tag: '20260828', digest: 'sha256:c3ae36f7d5ead49cd6e099b2d787564fffc0e38f7e357b39c73bf391c62c4268', versions: empty, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
+          - { kmi: android17-6.18, tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: empty, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
     container:
       image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ matrix.tag }}@${{ matrix.digest }}
     steps:
@@ -273,8 +275,20 @@ jobs:
             # lkm-smoke refuses a module whose struct module differs).
             KSRC="$RUNNER_TEMP/kmi-src"
             mkdir -p "$KSRC"
-            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
-              "https://android.googlesource.com/kernel/common/+archive/${{ matrix.ksrc }}.tar.gz" | tar -xz -C "$KSRC"
+            # A shallow git fetch of the commit, not gitiles' +archive: that tarball is built on demand
+            # and answered 503 or broke off mid-stream, which a curl retry cannot recover once piped
+            # into tar. The git dir sits outside the tree, so the kernel's version string is unchanged.
+            KSHA="${{ matrix.ksrc }}"; G="$RUNNER_TEMP/kcommon.git"
+            git init -q --bare "$G"
+            for i in 1 2 3; do
+              git --git-dir="$G" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$KSHA" && break
+              [ "$i" = 3 ] && { echo "::error::could not fetch kernel/common $KSHA"; exit 1; }
+              sleep 30
+            done
+            [ "$(git --git-dir="$G" rev-parse FETCH_HEAD)" = "$KSHA" ] || {
+              echo "::error::kernel/common fetch returned $(git --git-dir="$G" rev-parse FETCH_HEAD), not $KSHA"; exit 1; }
+            git --git-dir="$G" archive FETCH_HEAD | tar -x -C "$KSRC"
+            test -s "$KSRC/arch/arm64/configs/gki_defconfig" || { echo "::error::kernel/common $KSHA did not unpack"; exit 1; }
             make -C "$KSRC" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig > /dev/null
             "$KSRC/scripts/config" --file "$KSRC/.config" -d RUST -d EXTENDED_MODVERSIONS \
               -e CFI_ICALL_NORMALIZE_INTEGERS
@@ -286,6 +300,11 @@ jobs:
             # struct module carries BTF fields under this option, and its size is checked on load.
             grep -qx 'CONFIG_DEBUG_INFO_BTF_MODULES=y' "$KSRC/.config" || {
               echo "::error::DEBUG_INFO_BTF_MODULES is off: struct module would be smaller than the GKI's"; exit 1; }
+            # The KMI keeps its stack guard per task (tpidrro_el0). A clang that fails that probe
+            # (r584948c did) builds against the global __stack_chk_guard, which a GKI built with
+            # the KMI's own clang (bazel/constants.scl) has no symbol for: the module cannot load.
+            grep -qx 'CONFIG_STACKPROTECTOR_PER_TASK=y' "$KSRC/.config" || {
+              echo "::error::STACKPROTECTOR_PER_TASK is off with $(clang --version | head -1): the module would import __stack_chk_guard"; exit 1; }
             make -C "$KSRC" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
             KDIR="$KSRC"
             modpost_warn="KBUILD_MODPOST_WARN=1"
@@ -414,7 +433,8 @@ jobs:
               xrow=$("$_re" -SW "$KO" \
                      | awk '{for (i = 1; i <= NF; i++) if ($i == "__version_ext_crcs") { print $(i + 4); exit }}')
               xlen=$(printf '%d' "0x${xrow:-0}" 2>/dev/null || echo 0)
-              ncrc=$((vlen / 64 > xlen / 4 ? vlen / 64 : xlen / 4))
+              # module_layout fills a __versions row and is no import, so it is not counted.
+              ncrc=$((vlen / 64 - 1 > xlen / 4 ? vlen / 64 - 1 : xlen / 4))
               if [ "$u" -eq 0 ] || [ "$ncrc" -lt "$u" ]; then
                 echo "::error::$KO carries $ncrc CRCs for $u imports: modpost left some out"; exit 1
               fi
@@ -546,6 +566,7 @@ jobs:
   package:
     needs: [build, test, kmi-modules]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -719,7 +740,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kmi: android17-6.18, tag: '20260828', digest: 'sha256:c3ae36f7d5ead49cd6e099b2d787564fffc0e38f7e357b39c73bf391c62c4268', ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
+          - { kmi: android17-6.18, tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
     container:
       image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ matrix.tag }}@${{ matrix.digest }}
     steps:
@@ -728,7 +749,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gki-src
-          key: gki-src-${{ matrix.kmi }}-${{ matrix.ksrc }}-v2
+          key: gki-src-${{ matrix.kmi }}-${{ matrix.ksrc }}-v3
 
       - name: Build the stock kernel
         if: steps.kcache.outputs.cache-hit != 'true'
@@ -736,15 +757,27 @@ jobs:
           set -eu
           KSRC="$RUNNER_TEMP/k"; OUT="$RUNNER_TEMP/kout"
           mkdir -p "$KSRC" "$OUT" gki-src
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
-            "https://android.googlesource.com/kernel/common/+archive/${{ matrix.ksrc }}.tar.gz" | tar -xz -C "$KSRC"
+          # A shallow git fetch of the commit, not gitiles' +archive: that tarball is built on demand
+          # and answered 503 or broke off mid-stream, which a curl retry cannot recover once piped
+          # into tar. The git dir sits outside the tree, so the kernel's version string is unchanged.
+          KSHA="${{ matrix.ksrc }}"; G="$RUNNER_TEMP/kcommon.git"
+          git init -q --bare "$G"
+          for i in 1 2 3; do
+            git --git-dir="$G" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$KSHA" && break
+            [ "$i" = 3 ] && { echo "::error::could not fetch kernel/common $KSHA"; exit 1; }
+            sleep 30
+          done
+          [ "$(git --git-dir="$G" rev-parse FETCH_HEAD)" = "$KSHA" ] || {
+            echo "::error::kernel/common fetch returned $(git --git-dir="$G" rev-parse FETCH_HEAD), not $KSHA"; exit 1; }
+          git --git-dir="$G" archive FETCH_HEAD | tar -x -C "$KSRC"
+          test -s "$KSRC/arch/arm64/configs/gki_defconfig" || { echo "::error::kernel/common $KSHA did not unpack"; exit 1; }
           M="ARCH=arm64 LLVM=1 LLVM_IAS=1 O=$OUT"
           make -C "$KSRC" $M gki_defconfig > /dev/null
           "$KSRC/scripts/config" --file "$OUT/.config" -e CFI_ICALL_NORMALIZE_INTEGERS \
             -d LTO_CLANG_THIN -d LTO_CLANG_FULL -e LTO_NONE -d WERROR
           make -C "$KSRC" $M olddefconfig > /dev/null
           for want in CONFIG_CFI=y CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y CONFIG_LTO_NONE=y \
-                      CONFIG_DEBUG_INFO_BTF_MODULES=y; do
+                      CONFIG_DEBUG_INFO_BTF_MODULES=y CONFIG_STACKPROTECTOR_PER_TASK=y; do
             grep -qx "$want" "$OUT/.config" || { echo "::error::$want did not survive olddefconfig"; exit 1; }
           done
           make -C "$KSRC" $M -j"$(nproc)" Image > "$RUNNER_TEMP/kbuild.log" 2>&1 || {
@@ -757,7 +790,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gki-src
-          key: gki-src-${{ matrix.kmi }}-${{ matrix.ksrc }}-v2
+          key: gki-src-${{ matrix.kmi }}-${{ matrix.ksrc }}-v3
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -791,7 +824,7 @@ jobs:
           - { kmi: android16-6.12, ver: '6.12', commit: 318576752b27af3d328e6deb5e6aa29b08f762c9, build: 15076761, cpu: 'max,pauth-impdef=on',
               kernel: 04a379153f2939f33ebbd5ef63dd4f24f9027130b7fb7bfeb6e2b85fde5355ea, map: c8e8e71c197222c117bb798156e69315dcba1a69f00d62d808e334c3128177c8 }
           # No prebuilt yet: the kernel comes from gki-src-kernel, built from the module's commit.
-          - { kmi: android17-6.18, ver: '6.18', src: true, cpu: 'max,pauth-impdef=on' }
+          - { kmi: android17-6.18, ver: '6.18', src: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7', cpu: 'max,pauth-impdef=on' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -861,7 +894,21 @@ jobs:
       - name: Imports a stock GKI does not export are the reviewed list
         env:
           KMI: ${{ matrix.kmi }}
-        run: python3 -I scripts/kmi-imports.py "$RUNNER_TEMP/z/lkm/nomount-$KMI.ko" "$RUNNER_TEMP/gki/System.map" "lkm/kmi-imports/$KMI.txt"
+          SRC: ${{ matrix.src }}
+          KSRC: ${{ matrix.ksrc }}
+        run: |
+          set -euo pipefail
+          # A kernel built from source does not trim, so its System.map exports everything:
+          # with no GKI yet, the export set is the KMI's symbol lists at the module's commit.
+          set --
+          if [ "$SRC" = true ]; then
+            [ -n "$KSRC" ] || { echo "::error::$KMI boots a kernel built from source but names no ksrc"; exit 1; }
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+              "https://android.googlesource.com/kernel/common/+archive/$KSRC/gki/aarch64/symbols.tar.gz" \
+              | tar -xzO > "$RUNNER_TEMP/kmi-lists.txt"
+            set -- --exports-from "$RUNNER_TEMP/kmi-lists.txt"
+          fi
+          python3 -I scripts/kmi-imports.py "$@" "$RUNNER_TEMP/z/lkm/nomount-$KMI.ko" "$RUNNER_TEMP/gki/System.map" "lkm/kmi-imports/$KMI.txt"
 
       - name: Boot the GKI, load the module, run the checks
         env:
