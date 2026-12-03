@@ -414,7 +414,8 @@ jobs:
               xrow=$("$_re" -SW "$KO" \
                      | awk '{for (i = 1; i <= NF; i++) if ($i == "__version_ext_crcs") { print $(i + 4); exit }}')
               xlen=$(printf '%d' "0x${xrow:-0}" 2>/dev/null || echo 0)
-              ncrc=$((vlen / 64 > xlen / 4 ? vlen / 64 : xlen / 4))
+              # module_layout fills a __versions row and is no import, so it is not counted.
+              ncrc=$((vlen / 64 - 1 > xlen / 4 ? vlen / 64 - 1 : xlen / 4))
               if [ "$u" -eq 0 ] || [ "$ncrc" -lt "$u" ]; then
                 echo "::error::$KO carries $ncrc CRCs for $u imports: modpost left some out"; exit 1
               fi
