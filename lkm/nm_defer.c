@@ -26,8 +26,10 @@
  *
  * fput() has the same problem and solves it by deferring: a task_work when the
  * caller is in process context, and an llist drained by a delayed_work when it is
- * not. in_interrupt() is true in a kprobe handler, so the second arm is the one
- * that applies, and it is the one reproduced here. sock_put() and fput() in the
+ * not. in_interrupt() is false in a handler reached through el1_dbg(), which
+ * enters RCU-NMI without touching preempt_count, so for a user task fput() takes
+ * the task_work arm; either way the last put does not run here. The llist arm is
+ * the one reproduced, since it needs no task. sock_put() and fput() in the
  * neighbouring handlers are already safe for this reason; path_put() is the one
  * with no deferral of its own.
  *
