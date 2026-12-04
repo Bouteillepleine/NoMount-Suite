@@ -46,6 +46,26 @@ Needs arm64 and KernelSU (or a fork) or Magisk. SUSFS is not needed. Updates
 are the same flash and keep your settings. Magisk has no WebUI, so on Magisk use
 the commands below from a root shell.
 
+### Supported kernels
+
+The `01_` zip carries one engine module per GKI KMI. Your KMI is the
+`androidNN` and the first two numbers of `uname -r`: `5.15.180-android13-8-…`
+is android13-5.15.
+
+| KMI | `uname -r` looks like | Load-tested in CI on |
+| :--- | :--- | :--- |
+| android12-5.10 | `5.10.x-android12-…` | Google's GKI build |
+| android13-5.10 | `5.10.x-android13-…` | Google's GKI build |
+| android13-5.15 | `5.15.x-android13-…` | Google's GKI build |
+| android14-5.15 | `5.15.x-android14-…` | Google's GKI build |
+| android14-6.1 | `6.1.x-android14-…` | Google's GKI build |
+| android15-6.6 | `6.6.x-android15-…` | Google's GKI build |
+| android16-6.12 | `6.12.x-android16-…` | Google's GKI build |
+| android17-6.18 | `6.18.x-android17-…` | a source build (no GKI release yet) |
+
+The `00_` zip ships no modules. The [`hookless/`](hookless/) patches that
+build the engine into a kernel cover 4.9 to 6.18.
+
 ## Safe Guard boot
 
 Let it boot twice more: after two failed boots the third comes up parked, with

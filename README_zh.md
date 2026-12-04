@@ -28,6 +28,23 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 需要 arm64，以及 KernelSU（或其分支）或 Magisk。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI，请在 root shell 中使用命令。
 
+### 支持的内核
+
+`01_` ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `androidNN` 和前两位版本号组成：`5.15.180-android13-8-…` 即 android13-5.15。
+
+| KMI | `uname -r` 形如 | CI 加载测试 |
+| :--- | :--- | :--- |
+| android12-5.10 | `5.10.x-android12-…` | Google 官方 GKI 构建 |
+| android13-5.10 | `5.10.x-android13-…` | Google 官方 GKI 构建 |
+| android13-5.15 | `5.15.x-android13-…` | Google 官方 GKI 构建 |
+| android14-5.15 | `5.15.x-android14-…` | Google 官方 GKI 构建 |
+| android14-6.1 | `6.1.x-android14-…` | Google 官方 GKI 构建 |
+| android15-6.6 | `6.6.x-android15-…` | Google 官方 GKI 构建 |
+| android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建 |
+| android17-6.18 | `6.18.x-android17-…` | 源码构建（尚无 GKI 发布） |
+
+`00_` ZIP 不含模块。将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
+
 ## 防卡开机
 
 连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次，即重启三次）也会立即停用。在 Recovery 中手动停用：
