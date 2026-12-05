@@ -15,14 +15,6 @@
 > [!NOTE]
 > **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。`nomount export` 可生成诊断包，隐藏列表会被脱敏。
 
-## 与挂载类元模块对比
-
-| | OverlayFS | Magic Mount | NoMount |
-| :--- | :--- | :--- | :--- |
-| `/proc/mounts` 与 `mountinfo` 中 | overlay 挂载 | tmpfs 与 bind 挂载 | 无 |
-| 对应用隐藏的方式 | 按应用卸载 | 按应用卸载 | 无需卸载 |
-| 内核要求 | OverlayFS | 无额外要求 | 引擎：编译进内核，或在原厂 GKI 上使用 `01_` 包中的模块 |
-
 ## 安装
 
 每个 [Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 提供两个 ZIP，按内核选择**其一**：

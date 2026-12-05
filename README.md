@@ -33,14 +33,6 @@ nothing shows up in `/proc/mounts`. It is a metamodule.
   </tr>
 </table>
 
-## Compared with mounting metamodules
-
-| | OverlayFS | Magic Mount | NoMount |
-| :--- | :--- | :--- | :--- |
-| In `/proc/mounts` and `mountinfo` | overlay mounts | tmpfs and bind mounts | nothing |
-| Kept from apps by | unmounting per app | unmounting per app | nothing to unmount |
-| Kernel needs | OverlayFS | nothing extra | the engine: built in, or the `01_` zip's module on stock GKI |
-
 ## Install
 
 Each [release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) has two zips:
