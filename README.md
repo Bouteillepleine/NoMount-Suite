@@ -1,5 +1,12 @@
 # 🫥 NoMount Suite
 
+**Hide root modules from apps: nothing in `/proc/mounts`.** Works on stock GKI
+kernels (5.10 to 6.18) or built into a kernel.
+
+[![Release](https://img.shields.io/github/v/release/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Bouteillepleine/NoMount-Suite/total?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases)
+[![Stars](https://img.shields.io/github/stars/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/stargazers)
+
 **English** | [简体中文](README_zh.md)
 
 Loads root modules without mounting anything, RRO overlays included. No

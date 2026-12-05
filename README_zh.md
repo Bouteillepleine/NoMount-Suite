@@ -1,5 +1,11 @@
 # 🫥 NoMount Suite
 
+**对应用隐藏 root 模块：`/proc/mounts` 中不留任何痕迹。** 支持原厂 GKI 内核（5.10 至 6.18），也可编译进内核。
+
+[![Release](https://img.shields.io/github/v/release/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Bouteillepleine/NoMount-Suite/total?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases)
+[![Stars](https://img.shields.io/github/stars/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/stargazers)
+
 **[English](README.md)** | 简体中文
 
 > 本页仅为简要说明。命令、规则作用范围与自行构建等完整内容，以 [英文 README](README.md) 为准。
