@@ -63,6 +63,11 @@
 #include <linux/uaccess.h>
 #include <linux/spinlock.h>
 #include <linux/atomic.h>
+#include <linux/slab.h>
+#include <linux/random.h>
+#include <linux/seq_file.h>
+#include <linux/ptrace.h>
+#include <linux/ctype.h>
 #include <asm/unistd.h>
 
 #include "ghost.h"
@@ -70,6 +75,8 @@
 #include "nm_defer.h"
 #include "nm_hide.h"
 #include "nm_ghost_probes.h"
+#include "nm_oot.h"
+#include "nm_redirect.h"
 
 /* nomount.c tests these as pointers (`if (!ghost_ctl)`) because in-tree they
  * are weak symbols. Handing it the function directly would make that test a
@@ -133,11 +140,6 @@ struct nm_gp_open_ctx {
 	unsigned int lookup;	/* path_openat's attempt: LOOKUP_RCU, LOOKUP_REVAL */
 	const void *nd;		/* path_openat's nameidata */
 	const char *name;
-};
-
-/* security_file_open's: the answer, decided at entry. */
-struct nm_gp_fopen_ctx {
-	int err;
 };
 
 /* The security_file_open guard is armed, so do_filp_open can leave plain opens to it. */
@@ -485,9 +487,9 @@ static bool nm_gp_errno_is_about_the_call(long err)
 	}
 }
 
-static bool nm_gp_file_ro(const struct file *f)
+static bool nm_gp_path_ro(const struct path *p)
 {
-	const struct super_block *sb = f->f_path.dentry->d_sb;
+	const struct super_block *sb = p->dentry->d_sb;
 
 #ifdef SB_RDONLY
 	if (sb->s_flags & SB_RDONLY)
@@ -496,26 +498,40 @@ static bool nm_gp_file_ro(const struct file *f)
 	if (sb->s_flags & MS_RDONLY)
 		return true;
 #endif
-	return f->f_path.mnt->mnt_flags & MNT_READONLY;
+	return p->mnt->mnt_flags & MNT_READONLY;
 }
 
-/* What O_CREAT of an absent name answers, for a hidden file that does exist: EROFS on a
- * read-only mount, ENOENT where the directory it would be made in is hidden too, else
- * EACCES. Where the caller could write that directory stock would create the file, and no
- * refusal matches that; EACCES is what an unwritable one answers. */
-static int nm_gp_creat_err(const struct file *f)
+static bool nm_gp_path_hidden(const struct path *p)
 {
-	struct path parent = { .mnt = f->f_path.mnt };
+	return ghost_hidden_path(p) || nm_gp_owner_concealed(p);
+}
+
+static bool nm_gp_parent_hidden(const struct path *p)
+{
+	struct path parent = { .mnt = p->mnt };
 	bool hidden;
 
-	if (nm_gp_file_ro(f))
-		return -EROFS;
 	rcu_read_lock();
-	parent.dentry = READ_ONCE(f->f_path.dentry->d_parent);
-	hidden = parent.dentry != f->f_path.dentry &&
-		 (ghost_hidden_path(&parent) || nm_gp_owner_concealed(&parent));
+	parent.dentry = READ_ONCE(p->dentry->d_parent);
+	hidden = parent.dentry != p->dentry && nm_gp_path_hidden(&parent);
 	rcu_read_unlock();
-	return hidden ? -ENOENT : -EACCES;
+	return hidden;
+}
+
+/* What creating an absent name answers, for a hidden one that exists: ENOENT where its
+ * directory is hidden too, EROFS on a read-only mount, else EACCES. Where the caller could
+ * write that directory stock would create it, and no refusal matches that; EACCES is what
+ * an unwritable one answers. */
+static int nm_gp_creat_err_path(const struct path *p)
+{
+	if (nm_gp_parent_hidden(p))
+		return -ENOENT;
+	return nm_gp_path_ro(p) ? -EROFS : -EACCES;
+}
+
+static int nm_gp_creat_err(const struct file *f)
+{
+	return nm_gp_creat_err_path(&f->f_path);
 }
 
 /* struct nameidata starts with path, last and root, then the inode the walk stands on, on
@@ -636,43 +652,41 @@ static long nm_gp_fail_answer(const struct nm_gp_open_ctx *ctx, long err,
 /* What stock answers for an absent name: ENOENT, or EROFS when O_CREAT met a read-only
  * mount. A flat ENOENT for O_CREAT was the tell, since mkdir of the same name and
  * O_CREAT of any sibling answer EROFS there. */
-static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+static struct file *nm_gp_open_answer(struct nm_gp_open_ctx *ctx, struct file *file)
 {
-	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
-	struct file *file;
 	long err = -ENOENT;
 
-	if (!ctx->blocked)
-		return 0;
-
-	file = (struct file *)regs->regs[0];
 	if (IS_ERR(file)) {
 		const struct inode *inode = nm_gp_nd_inode(ctx);
 
 		if (ctx->hide ? nm_gp_walk_stopped_short(ctx) : !nm_gp_inode_concealed(inode))
-			return 0;
-		err = nm_gp_fail_answer(ctx, PTR_ERR(file), inode);
-		if (err != PTR_ERR(file))
-			regs->regs[0] = (unsigned long)ERR_PTR(err);
-		return 0;
+			return file;
+		return ERR_PTR(nm_gp_fail_answer(ctx, PTR_ERR(file), inode));
 	}
 	if (!file)
-		return 0;
+		return file;
 	nm_gp_ndi_vote(ctx, file);
-	/* The string matched no rule, but `//`, `/./` or a symlinked prefix still names
-	 * one: ask about the file that actually opened. */
-	if (!ctx->hide && !ghost_hidden_path(&file->f_path) &&
-	    !nm_gp_owner_concealed(&file->f_path))
-		return 0;
+	/* The string matched no rule, but a symlinked prefix still names one: ask about the
+	 * file that actually opened. */
+	if (!ctx->hide && !nm_gp_path_hidden(&file->f_path))
+		return file;
 #ifdef FMODE_CREATED
 	/* The caller made it just now, in a place it could write: not ours to deny. */
 	if (file->f_mode & FMODE_CREATED)
-		return 0;
+		return file;
 #endif
 	if (ctx->oflags & O_CREAT)
 		err = nm_gp_creat_err(file);
 	fput(file);
-	regs->regs[0] = (unsigned long)ERR_PTR(err);
+	return ERR_PTR(err);
+}
+
+static int nm_gp_open_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
+
+	if (ctx->blocked)
+		regs->regs[0] = (unsigned long)nm_gp_open_answer(ctx, (struct file *)regs->regs[0]);
 	return 0;
 }
 
@@ -782,6 +796,23 @@ static const char *nm_gp_nd_name(const void *nd)
 #endif
 }
 
+/* The struct filename itself, once its offset is learned; live for the whole call. */
+static const struct filename *nm_gp_nd_fn(const void *nd)
+{
+#ifdef get_kernel_nofault
+	int off = READ_ONCE(nm_gp_nd_off);
+	const struct filename *fn;
+
+	if (off < 0 ||
+	    get_kernel_nofault(fn, (const struct filename * const *)((const char *)nd + off)) ||
+	    (long)fn >= 0)
+		return NULL;
+	return fn;
+#else
+	return NULL;
+#endif
+}
+
 static int nm_gp_pathat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
@@ -846,24 +877,29 @@ static int nm_gp_own_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+static struct file *nm_gp_own_answer(struct nm_gp_open_ctx *ctx, struct file *file)
+{
+	const struct inode *inode;
+
+	if (!IS_ERR(file)) {
+		if (file)
+			nm_gp_ndi_vote(ctx, file);
+		return file;
+	}
+	inode = nm_gp_nd_inode(ctx);
+	if (!nm_gp_inode_concealed(inode))
+		return file;
+	ctx->name = nm_gp_nd_name(ctx->nd);
+	return ERR_PTR(nm_gp_fail_answer(ctx, PTR_ERR(file), inode));
+}
+
 static int nm_gp_own_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_gp_open_ctx *ctx = (struct nm_gp_open_ctx *)ri->data;
 	struct file *file = (struct file *)regs_return_value(regs);
-	const struct inode *inode;
 
-	if (nm_gp_pathat_retry(ctx, (long)file))
-		return 0;
-	if (!IS_ERR(file)) {
-		if (file)
-			nm_gp_ndi_vote(ctx, file);
-		return 0;
-	}
-	inode = nm_gp_nd_inode(ctx);
-	if (!nm_gp_inode_concealed(inode))
-		return 0;
-	ctx->name = nm_gp_nd_name(ctx->nd);
-	regs->regs[0] = (unsigned long)ERR_PTR(nm_gp_fail_answer(ctx, PTR_ERR(file), inode));
+	if (!nm_gp_pathat_retry(ctx, (long)file))
+		regs->regs[0] = (unsigned long)nm_gp_own_answer(ctx, file);
 	return 0;
 }
 
@@ -875,8 +911,7 @@ static int nm_gp_own_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * there unwinds a file that was never FMODE_OPENED, so __fput reports nothing. O_PATH
  * returns before it, which is why do_filp_open still answers those.
  *
- * Decided at entry, so an instance is held only by an open about to be refused, and that
- * open never reaches ->open to sleep in.
+ * Decided at entry from a kprobe, which holds nothing per call.
  */
 static int nm_gp_fopen_verdict(struct file *file)
 {
@@ -892,29 +927,14 @@ static int nm_gp_fopen_verdict(struct file *file)
 	return (file->f_flags & O_CREAT) ? nm_gp_creat_err(file) : -ENOENT;
 }
 
-static int nm_gp_fopen_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
-
-	ctx->err = nm_gp_fopen_verdict((struct file *)regs->regs[0]);
-	return ctx->err ? 0 : 1;
-}
-
-static int nm_gp_fopen_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct nm_gp_fopen_ctx *ctx = (struct nm_gp_fopen_ctx *)ri->data;
-
-	regs->regs[0] = (unsigned long)(long)ctx->err;
-	return 0;
-}
-
 /* Where LTO inlined security_file_open (android12/13-5.10, android13/14-5.15 GKI), its
  * out-of-line copy has no caller and a probe on it never fires. Its fsnotify_perm call
  * cannot be probed either: fsnotify_perm also serves every read() and write(), and arm64
  * refuses a probe on the call instruction when a casal sits before it in the function.
  * do_dentry_open is still a real function there and every open runs through it, so the
  * probe goes on its entry. A refusal returns straight to the caller with the errno, before
- * do_dentry_open has taken anything to put back. */
+ * do_dentry_open has taken anything to put back. The same handler serves security_file_open
+ * where it is out of line. */
 static int nm_gp_dopen_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	struct file *file = (struct file *)regs->regs[0];
@@ -973,8 +993,8 @@ static unsigned long nm_gp_sym_addr(const char *name)
 /* Which of names[] the function `host` calls with a bl: bit i for names[i]. *start gets
  * host's address, or 0 where kallsyms does not have it or it is too large to read. LTO
  * makes syscalls large: OPlus 5.15's __arm64_sys_fcntl is 27 KiB, its path_openat 44. */
-unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
-			  unsigned long *start)
+static unsigned long nm_gp_scan(const char *host, const char * const *names, size_t n,
+				unsigned long *start, bool tail)
 {
 	unsigned long at = nm_gp_sym_addr(host), off, size, pc, mask = 0;
 	size_t i;
@@ -990,7 +1010,8 @@ unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
 		u32 insn = le32_to_cpu(*(const __le32 *)pc);
 		unsigned long to;
 
-		if ((insn & 0xfc000000) != 0x94000000)
+		if ((insn & 0xfc000000) != 0x94000000 &&
+		    (!tail || (insn & 0xfc000000) != 0x14000000))
 			continue;
 		to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
 		for (i = 0; i < n; i++)
@@ -998,6 +1019,23 @@ unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
 				mask |= 1UL << i;
 	}
 	return mask;
+}
+
+unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
+			  unsigned long *start)
+{
+	return nm_gp_scan(host, names, n, start, false);
+}
+
+/* Does any of hosts[] call or tail-call callee's out-of-line copy? */
+static bool nm_gp_reached(const char * const *hosts, size_t n, const char *callee)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (nm_gp_scan(hosts[i], &callee, 1, NULL, true) & 1)
+			return true;
+	return false;
 }
 
 enum nm_gp_open_site { NM_GP_SITE_FILP, NM_GP_SITE_PATHAT, NM_GP_SITE_FOLDED };
@@ -1067,6 +1105,698 @@ static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
 		return NM_GP_FOPEN_DOPEN;
 	return NM_GP_FOPEN_NONE;
 }
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+/* filename_lookup and filename_create put the name they are given up to 5.14. */
+#define NM_GP_NAME_EATEN (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
+
+static unsigned long nm_gp_lookup_fn, nm_gp_getname_fn, nm_gp_putname_fn;
+
+static struct nm_rd nm_gp_rd_open, nm_gp_rd_create, nm_gp_rd_unlink, nm_gp_rd_rmdir,
+	nm_gp_rd_rename;
+
+static struct filename *nm_gp_getname(const char *s)
+{
+	return (struct filename *)nm_rd_call(nm_gp_getname_fn, (unsigned long)s, 0, 0, 0, 0);
+}
+
+static void nm_gp_putname(struct filename *fn)
+{
+	if (!IS_ERR_OR_NULL(fn))
+		nm_rd_call(nm_gp_putname_fn, (unsigned long)fn, 0, 0, 0, 0);
+}
+
+static void nm_gp_hold(struct filename *fn)
+{
+#if NM_GP_NAME_EATEN
+	if (!IS_ERR_OR_NULL(fn))
+		fn->refcnt++;
+#endif
+}
+
+static void nm_gp_release(struct filename *fn)
+{
+#if NM_GP_NAME_EATEN
+	nm_gp_putname(fn);
+#endif
+}
+
+/* filename_lookup() on a copy of s, past the guard. */
+static int nm_gp_raw_lookup(int dfd, const char *s, unsigned int flags, struct path *root,
+			    struct path *out)
+{
+	struct filename *fn = nm_gp_getname(s);
+	int err;
+
+	if (IS_ERR_OR_NULL(fn))
+		return fn ? PTR_ERR(fn) : -ENOMEM;
+	err = (int)nm_rd_call(nm_gp_lookup_fn, (unsigned long)(long)dfd, (unsigned long)fn, flags,
+			      (unsigned long)out, (unsigned long)root);
+#if !NM_GP_NAME_EATEN
+	nm_gp_putname(fn);
+#endif
+	return err;
+}
+
+/* Failures that mean the walk reached something: stock answers ENOENT with it absent. */
+static bool nm_gp_found_err(long err)
+{
+	return err == -EACCES || err == -ENOTDIR || err == -ELOOP;
+}
+
+static size_t nm_gp_comp_end(const char *name, size_t len, unsigned int k)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++)
+		if (name[i] != '/' && (i + 1 == len || name[i + 1] == '/') && !--k)
+			return i + 1;
+	return 0;
+}
+
+/* Is the deepest prefix of name that resolves hidden? A prefix resolves only if every
+ * shorter one does, so it is found by bisection. last is the call's own LOOKUP_FOLLOW for
+ * the final component: a symlink there it did not follow is the object it found. */
+static bool nm_gp_stop_hidden(int dfd, const char *name, struct path *root, unsigned int last)
+{
+	size_t len = strnlen(name, PATH_MAX), end, i;
+	unsigned int lo = 0, hi = 0, mid, all;
+	struct path best = {}, p;
+	bool hidden = false;
+	char *buf;
+
+	if (!len || len >= PATH_MAX)
+		return false;
+	for (i = 0; i < len; i++)
+		if (name[i] != '/' && (i + 1 == len || name[i + 1] == '/'))
+			hi++;
+	all = hi;
+	if (name[len - 1] == '/')
+		last = LOOKUP_FOLLOW;
+	buf = kmalloc(len + 1, GFP_KERNEL);
+	if (!buf)
+		return false;
+	while (lo < hi) {
+		mid = lo + (hi - lo + 1) / 2;
+		end = nm_gp_comp_end(name, len, mid);
+		memcpy(buf, name, end);
+		buf[end] = '\0';
+		if (nm_gp_raw_lookup(dfd, buf, mid == all ? last : LOOKUP_FOLLOW, root, &p)) {
+			hi = mid - 1;
+			continue;
+		}
+		if (best.dentry)
+			path_put(&best);
+		best = p;
+		lo = mid;
+	}
+	kfree(buf);
+	if (best.dentry) {
+		hidden = nm_gp_path_hidden(&best);
+		path_put(&best);
+	}
+	return hidden;
+}
+
+static bool nm_gp_last_dot(const char *name)
+{
+	size_t n = strnlen(name, PATH_MAX), s;
+
+	while (n && name[n - 1] == '/')
+		n--;
+	for (s = n; s && name[s - 1] != '/'; s--)
+		;
+	return (n - s == 1 || n - s == 2) && name[s] == '.' && name[n - 1] == '.';
+}
+
+/* A name to unlink, rmdir or rename away. 0: nothing on it is hidden. -ENOENT: stock would
+ * not reach its directory. 1: the directory is visible; *ro says if it is read-only. */
+static int nm_gp_gone(int dfd, const char *name, bool *ro)
+{
+	struct path p;
+	int r = 0, err = nm_gp_raw_lookup(dfd, name, 0, NULL, &p);
+
+	if (err)
+		return nm_gp_found_err(err) && nm_gp_stop_hidden(dfd, name, NULL, 0) ? -ENOENT : 0;
+	if (nm_gp_path_hidden(&p)) {
+		r = nm_gp_last_dot(name) || nm_gp_parent_hidden(&p) ? -ENOENT : 1;
+		*ro = nm_gp_path_ro(&p);
+	}
+	path_put(&p);
+	return r;
+}
+
+/* name with its last component swapped for one that does not exist. */
+static char *nm_gp_absent_str(const char *name)
+{
+	size_t len = strnlen(name, PATH_MAX), end = len, start, o;
+	u64 r[2];
+	char *buf;
+
+	while (end > 1 && name[end - 1] == '/')
+		end--;
+	for (start = end; start && name[start - 1] != '/'; start--)
+		;
+	buf = kmalloc(len + 40, GFP_KERNEL);
+	if (!buf)
+		return NULL;
+	get_random_bytes(r, sizeof(r));
+	memcpy(buf, name, start);
+	o = start + sprintf(buf + start, ".%016llx%016llx", r[0], r[1]);
+	memcpy(buf + o, name + end, len - end);
+	buf[o + len - end] = '\0';
+	return buf;
+}
+
+static struct filename *nm_gp_absent_name(const char *name)
+{
+	char *buf = nm_gp_absent_str(name);
+	struct filename *fn;
+
+	if (!buf)
+		return NULL;
+	fn = nm_gp_getname(buf);
+	kfree(buf);
+	return fn;
+}
+
+/* A kernel copy of a user path, or NULL where getname() would fail. */
+static char *nm_gp_ucopy(const char __user *u)
+{
+	char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+	long n;
+
+	if (!buf)
+		return NULL;
+	n = strncpy_from_user(buf, u, PATH_MAX);
+	if (n > 0 && n < PATH_MAX)
+		return buf;
+	kfree(buf);
+	return NULL;
+}
+
+/* do_unlinkat, do_rmdir and do_renameat2 take the user's strings on 5.10 before the io_uring
+ * backport (5.10.107) and struct filename after it (5.10.272), so one build meets both. Each
+ * says which by calling getname itself or not, read once at arm time: an argument's value
+ * cannot say, since a bad user pointer can hold a kernel address. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+static struct nm_rd * const nm_gp_abi_rd[] = { &nm_gp_rd_unlink, &nm_gp_rd_rmdir,
+					       &nm_gp_rd_rename };
+static bool nm_gp_abi_user[ARRAY_SIZE(nm_gp_abi_rd)];
+
+static bool nm_gp_rd_user(const struct nm_rd *rd)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(nm_gp_abi_rd); i++)
+		if (rd == nm_gp_abi_rd[i])
+			return nm_gp_abi_user[i];
+	return false;
+}
+
+static bool nm_gp_rd_abi_known(const struct nm_rd *rd)
+{
+	static const char * const gn[] = { "getname", "getname_flags" };
+	unsigned long at, m;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(nm_gp_abi_rd); i++)
+		if (rd == nm_gp_abi_rd[i])
+			break;
+	if (i == ARRAY_SIZE(nm_gp_abi_rd))
+		return true;
+	m = nm_gp_scan(rd->sym, gn, ARRAY_SIZE(gn), &at, true);
+	nm_gp_abi_user[i] = m != 0;
+	return at != 0;
+}
+
+/* A struct filename is kernel memory; anything else passes through untouched. */
+#define NM_GP_KNAME(p) ((unsigned long)(p) >= PAGE_OFFSET)
+#else
+static bool nm_gp_rd_user(const struct nm_rd *rd) { return false; }
+static bool nm_gp_rd_abi_known(const struct nm_rd *rd) { return true; }
+#define NM_GP_KNAME(p) true
+#endif
+
+static bool nm_gp_gate(struct pt_regs *regs)
+{
+	return nm_uid_blocked(from_kuid(&init_user_ns, current_uid()));
+}
+
+static int nm_gp_lookup_rd(int dfd, struct filename *name, unsigned int flags,
+			   struct path *path, struct path *root)
+{
+	int err;
+
+	nm_gp_hold(name);
+	err = (int)nm_rd_call(nm_gp_lookup_fn, (unsigned long)(long)dfd, (unsigned long)name,
+			      flags, (unsigned long)path, (unsigned long)root);
+	if (!err && nm_gp_path_hidden(path)) {
+		path_put(path);
+		err = -ENOENT;
+	} else if (nm_gp_found_err(err) && !IS_ERR_OR_NULL(name) &&
+		   nm_gp_stop_hidden(dfd, name->name, root, flags & LOOKUP_FOLLOW)) {
+		err = -ENOENT;
+	}
+	nm_gp_release(name);
+	nm_rd_leave();
+	return err;
+}
+
+static struct nm_rd nm_gp_rd_lookup = {
+	.sym = "filename_lookup", .wrapper = nm_gp_lookup_rd, .gate = nm_gp_gate,
+};
+
+static struct nm_rd nm_gp_rd_upa;
+
+/* user_path_at_empty, or user_path_at from 6.8, where LTO inlined filename_lookup into it. */
+static int nm_gp_upa_rd(int dfd, const char __user *uname, unsigned int flags,
+			struct path *path, int *empty)
+{
+	int err;
+	char *buf;
+
+	err = (int)nm_rd_call(nm_gp_rd_upa.orig, (unsigned long)(long)dfd, (unsigned long)uname,
+			      flags, (unsigned long)path, (unsigned long)empty);
+	if (!err && nm_gp_path_hidden(path)) {
+		path_put(path);
+		err = -ENOENT;
+	} else if (nm_gp_found_err(err) && (buf = nm_gp_ucopy(uname))) {
+		if (nm_gp_stop_hidden(dfd, buf, NULL, flags & LOOKUP_FOLLOW))
+			err = -ENOENT;
+		kfree(buf);
+	}
+	nm_rd_leave();
+	return err;
+}
+
+static struct nm_rd nm_gp_rd_upa = {
+	.wrapper = nm_gp_upa_rd, .gate = nm_gp_gate,
+};
+
+static struct nm_rd nm_gp_rd_kp;
+
+/* kern_path, where LTO inlined filename_lookup into it (OPlus 6.1): unix_find_other's lookup. */
+static int nm_gp_kp_rd(const char *name, unsigned int flags, struct path *path)
+{
+	int err = (int)nm_rd_call(nm_gp_rd_kp.orig, (unsigned long)name, flags,
+				  (unsigned long)path, 0, 0);
+
+	if (!err && nm_gp_path_hidden(path)) {
+		path_put(path);
+		err = -ENOENT;
+	} else if (nm_gp_found_err(err) && name &&
+		   nm_gp_stop_hidden(AT_FDCWD, name, NULL, flags & LOOKUP_FOLLOW)) {
+		err = -ENOENT;
+	}
+	nm_rd_leave();
+	return err;
+}
+
+static struct nm_rd nm_gp_rd_kp = {
+	.sym = "kern_path", .wrapper = nm_gp_kp_rd, .gate = nm_gp_gate,
+};
+
+/* EEXIST for a hidden name: what creating it answers with it absent. */
+static int nm_gp_exists_err(int dfd, const char *name, unsigned int lookup_flags)
+{
+	size_t len = strnlen(name, PATH_MAX), n = len;
+	struct path p;
+	char *buf;
+	int err = 0;
+
+	while (n > 1 && name[n - 1] == '/')
+		n--;
+	buf = kmalloc(n + 1, GFP_KERNEL);
+	if (!buf)
+		return 0;
+	memcpy(buf, name, n);
+	buf[n] = '\0';
+	if (!nm_gp_raw_lookup(dfd, buf, 0, NULL, &p)) {
+		if (nm_gp_path_hidden(&p))
+			err = n < len && !(lookup_flags & LOOKUP_DIRECTORY) ? -ENOENT :
+			      nm_gp_creat_err_path(&p);
+		path_put(&p);
+	}
+	kfree(buf);
+	return err;
+}
+
+static struct dentry *nm_gp_create_rd(int dfd, struct filename *name, struct path *path,
+				      unsigned int lookup_flags)
+{
+	struct dentry *d;
+	int err;
+
+	nm_gp_hold(name);
+	d = (struct dentry *)nm_rd_call(nm_gp_rd_create.orig, (unsigned long)(long)dfd,
+					(unsigned long)name, (unsigned long)path, lookup_flags, 0);
+	if (d == ERR_PTR(-EEXIST) && !IS_ERR_OR_NULL(name)) {
+		err = nm_gp_exists_err(dfd, name->name, lookup_flags);
+		if (err)
+			d = ERR_PTR(err);
+	}
+	nm_gp_release(name);
+	nm_rd_leave();
+	return d;
+}
+
+static long nm_gp_remove(struct nm_rd *rd, int dfd, struct filename *name)
+{
+	bool user = nm_gp_rd_user(rd), ro = false;
+	char *buf = user ? nm_gp_ucopy((const char __user *)name) : NULL;
+	const char *s = user ? buf :
+			IS_ERR_OR_NULL(name) || !NM_GP_KNAME(name) ? NULL : name->name;
+	int r = s ? nm_gp_gone(dfd, s, &ro) : 0;
+
+	kfree(buf);
+	if (!r)
+		return (int)nm_rd_call(rd->orig, (unsigned long)(long)dfd, (unsigned long)name, 0, 0, 0);
+	if (!user)
+		nm_gp_putname(name);
+	return r < 0 ? r : ro ? -EROFS : -ENOENT;
+}
+
+static long nm_gp_unlink_rd(int dfd, struct filename *name)
+{
+	long r = nm_gp_remove(&nm_gp_rd_unlink, dfd, name);
+
+	nm_rd_leave();
+	return r;
+}
+
+static long nm_gp_rmdir_rd(int dfd, struct filename *name)
+{
+	long r = nm_gp_remove(&nm_gp_rd_rmdir, dfd, name);
+
+	nm_rd_leave();
+	return r;
+}
+
+static bool nm_gp_rename_flags_ok(unsigned int flags)
+{
+	return !(flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT)) &&
+	       !((flags & (RENAME_NOREPLACE | RENAME_WHITEOUT)) && (flags & RENAME_EXCHANGE));
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+/* Kernel copies stand in for the user's two names when the old one is hidden. */
+static int nm_gp_rename_user(int olddfd, const char __user *from, int newdfd,
+			     const char __user *to, unsigned int flags)
+{
+	char *old = nm_gp_rename_flags_ok(flags) ? nm_gp_ucopy(from) : NULL;
+	char *new = NULL, *fake = NULL;
+	bool ro = false;
+	mm_segment_t fs;
+	int r = old ? nm_gp_gone(olddfd, old, &ro) : 0;
+
+	if (r == 1) {
+		new = nm_gp_ucopy(to);
+		fake = new ? nm_gp_absent_str(old) : NULL;
+		r = new && !fake ? -ENOENT : 0;
+	}
+	if (fake) {
+		fs = get_fs();
+		set_fs(KERNEL_DS);
+		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
+				    (unsigned long)fake, (unsigned long)(long)newdfd,
+				    (unsigned long)new, flags);
+		set_fs(fs);
+	} else if (!r) {
+		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
+				    (unsigned long)from, (unsigned long)(long)newdfd,
+				    (unsigned long)to, flags);
+	}
+	kfree(old);
+	kfree(new);
+	kfree(fake);
+	return r;
+}
+#endif
+
+/* A hidden old name is renamed as a name absent from its directory, so every check stock
+ * makes before finding it missing still answers. */
+static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct filename *to,
+			   unsigned int flags)
+{
+	struct filename *fake;
+	bool ro = false;
+	int r = 0;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+	if (nm_gp_rd_user(&nm_gp_rd_rename)) {
+		r = nm_gp_rename_user(olddfd, (const char __user *)from, newdfd,
+				      (const char __user *)to, flags);
+		nm_rd_leave();
+		return r;
+	}
+#endif
+	if (!IS_ERR_OR_NULL(from) && NM_GP_KNAME(from) && nm_gp_rename_flags_ok(flags))
+		r = nm_gp_gone(olddfd, from->name, &ro);
+	if (r == 1) {
+		fake = nm_gp_absent_name(from->name);
+		r = IS_ERR_OR_NULL(fake) ? -ENOENT : 0;
+		if (!r) {
+			nm_gp_putname(from);
+			from = fake;
+		}
+	}
+	if (r) {
+		nm_gp_putname(from);
+		nm_gp_putname(to);
+	} else {
+		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
+				    (unsigned long)from, (unsigned long)(long)newdfd,
+				    (unsigned long)to, flags);
+	}
+	nm_rd_leave();
+	return r;
+}
+
+/* open() follows a final symlink unless O_NOFOLLOW, or O_CREAT|O_EXCL, says not to. */
+static unsigned int nm_gp_open_follow(const struct nm_gp_open_ctx *ctx)
+{
+	return ctx->oflags & O_NOFOLLOW ||
+	       (ctx->oflags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) ? 0 : LOOKUP_FOLLOW;
+}
+
+/* A failed open the name rules missed (a relative name, a symlinked prefix): what it
+ * answers when the walk stopped on something hidden. */
+static struct file *nm_gp_open_stop(struct nm_gp_open_ctx *ctx, int dfd, const char *name,
+				    struct file *f)
+{
+	long err = PTR_ERR(f);
+
+	if (!IS_ERR(f) || ctx->hide || !name || dfd == INT_MIN || err == -ENOENT ||
+	    nm_gp_errno_is_about_the_call(err) ||
+	    !nm_gp_stop_hidden(dfd, name, NULL, nm_gp_open_follow(ctx)))
+		return f;
+	return ERR_PTR(nm_gp_fail_answer(ctx, err, NULL));
+}
+
+/* path_openat's dfd: an absolute name needs none, a relative one is the open syscall's own. */
+static int nm_gp_open_dfd(const struct filename *fn)
+{
+	const struct pt_regs *u = task_pt_regs(current);
+
+	if (fn->name[0] == '/')
+		return AT_FDCWD;
+	if (is_compat_task() || fn->uptr != (const char __user *)u->regs[1] ||
+	    (u->syscallno != __NR_openat
+#ifdef __NR_openat2
+	     && u->syscallno != __NR_openat2
+#endif
+	     ))
+		return INT_MIN;
+	return (int)u->orig_x0;
+}
+
+/* fail_answer's EACCES where no inode told it the mount: the name does. */
+static struct file *nm_gp_ro_answer(struct file *f, struct file *g, int dfd, const char *name)
+{
+	if (g != f && g == ERR_PTR(-EACCES) && IS_ERR(f) && name && dfd != INT_MIN &&
+	    nm_gp_exists_err(dfd, name, LOOKUP_DIRECTORY) == -EROFS)
+		return ERR_PTR(-EROFS);
+	return g;
+}
+
+static struct file *nm_gp_filp_rd(int dfd, struct filename *pathname, const void *op)
+{
+	struct nm_gp_open_ctx ctx = {};
+	struct file *f, *g;
+	bool answer;
+
+	answer = !nm_gp_open_decide(&ctx, IS_ERR_OR_NULL(pathname) ? NULL : pathname->name,
+				    (const int *)op, NULL);
+	f = (struct file *)nm_rd_call(nm_gp_rd_open.orig, (unsigned long)(long)dfd,
+				      (unsigned long)pathname, (unsigned long)op, 0, 0);
+	g = answer ? nm_gp_open_answer(&ctx, f) : f;
+	if (g == f)
+		g = nm_gp_open_stop(&ctx, dfd, ctx.name, f);
+	g = nm_gp_ro_answer(f, g, dfd, ctx.name);
+	nm_rd_leave();
+	return g;
+}
+
+static struct file *nm_gp_pathat_rd(void *nd, const void *op, unsigned int flags)
+{
+	struct nm_gp_open_ctx ctx = { .lookup = flags };
+	const struct filename *fn = nm_gp_nd_fn(nd);
+	struct file *f, *g;
+	bool answer;
+
+	answer = !nm_gp_open_decide(&ctx, fn ? fn->name : NULL,
+				    nm_gp_on_stack(op, sizeof(int)) ? op : NULL, nd);
+	f = (struct file *)nm_rd_call(nm_gp_rd_open.orig, (unsigned long)nd, (unsigned long)op,
+				      flags, 0, 0);
+	if (nm_gp_pathat_retry(&ctx, (long)f)) {
+		g = f;
+	} else {
+		g = answer ? nm_gp_open_answer(&ctx, f) : nm_gp_own_answer(&ctx, f);
+		if (g == f && fn)
+			g = nm_gp_open_stop(&ctx, nm_gp_open_dfd(fn), fn->name, f);
+		if (fn)
+			g = nm_gp_ro_answer(f, g, nm_gp_open_dfd(fn), fn->name);
+	}
+	nm_rd_leave();
+	return g;
+}
+
+static bool nm_gp_filp_gate(struct pt_regs *regs)
+{
+	return regs->regs[1] && nm_gp_gate(regs);
+}
+
+static bool nm_gp_pathat_gate(struct pt_regs *regs)
+{
+	const void *nd = (const void *)regs->regs[0];
+
+	if (!nm_gp_on_stack(nd, NM_GP_ND_INODE + sizeof(void *)))
+		return false;
+	if (READ_ONCE(nm_gp_nd_off) == -1)
+		nm_gp_nd_learn(nd, (unsigned int)regs->regs[2]);
+	return nm_gp_gate(regs);
+}
+
+/* In tree (ghost_tracer_hidden) a root tracer reads as TracerPid 0 to a hidden caller. */
+static bool nm_gp_root_traced(struct task_struct *task)
+{
+	struct task_struct *tracer;
+	bool root;
+
+	rcu_read_lock();
+	tracer = ptrace_parent(task);
+	root = tracer && uid_eq(__task_cred(tracer)->uid, GLOBAL_ROOT_UID);
+	rcu_read_unlock();
+	return root;
+}
+
+static void nm_gp_zero_tracerpid(struct seq_file *m, size_t from)
+{
+	static const char key[] = "\nTracerPid:\t";
+	size_t k = sizeof(key) - 1, i, d;
+
+	for (i = from; i + k < m->count; i++) {
+		if (memcmp(m->buf + i, key, k))
+			continue;
+		i += k;
+		for (d = i; d < m->count && isdigit(m->buf[d]); d++)
+			;
+		if (d > i + 1 || (d > i && m->buf[i] != '0')) {
+			m->buf[i] = '0';
+			memmove(m->buf + i + 1, m->buf + d, m->count - d);
+			m->count -= d - i - 1;
+		}
+		return;
+	}
+}
+
+static struct nm_rd nm_gp_rd_status;
+
+static int nm_gp_status_rd(struct seq_file *m, void *ns, void *pid, struct task_struct *task)
+{
+	size_t from = m->count;
+	int r = (int)nm_rd_call(nm_gp_rd_status.orig, (unsigned long)m, (unsigned long)ns,
+				(unsigned long)pid, (unsigned long)task, 0);
+
+	if (!r && !seq_has_overflowed(m) && nm_gp_root_traced(task))
+		nm_gp_zero_tracerpid(m, from);
+	nm_rd_leave();
+	return r;
+}
+
+static struct nm_rd nm_gp_rd_status = {
+	.sym = "proc_pid_status", .wrapper = nm_gp_status_rd, .gate = nm_gp_gate,
+};
+
+static struct nm_rd nm_gp_rd_create = {
+	.sym = "filename_create", .wrapper = nm_gp_create_rd, .gate = nm_gp_gate,
+};
+static struct nm_rd nm_gp_rd_unlink = {
+	.sym = "do_unlinkat", .wrapper = nm_gp_unlink_rd, .gate = nm_gp_gate,
+};
+static struct nm_rd nm_gp_rd_rmdir = {
+	.sym = "do_rmdir", .wrapper = nm_gp_rmdir_rd, .gate = nm_gp_gate,
+};
+static struct nm_rd nm_gp_rd_rename = {
+	.sym = "do_renameat2", .wrapper = nm_gp_rename_rd, .gate = nm_gp_gate,
+};
+
+static const char * const nm_gp_upa_hosts[] = { "user_path_at_empty", "user_path_at" };
+static const char * const nm_gp_mk_hosts[] = { "do_mkdirat", "user_path_create", "do_mknodat",
+					       "do_symlinkat" };
+static const char * const nm_gp_unl_hosts[] = { "__arm64_sys_unlinkat", "__do_sys_unlinkat" };
+static const char * const nm_gp_ren_hosts[] = { "__arm64_sys_renameat2", "__arm64_sys_renameat",
+						"__do_sys_renameat2" };
+
+/* Armed only where the callers reach the out-of-line copy. */
+static bool nm_gp_rd_try(struct nm_rd *rd, const char * const *hosts, size_t n)
+{
+	return (!n || nm_gp_reached(hosts, n, rd->sym)) && !nm_rd_arm(rd);
+}
+
+static bool nm_gp_rd_ready(void)
+{
+	if (nm_rd_init())
+		return false;
+	nm_gp_lookup_fn = nm_oot_lookup_opt("filename_lookup");
+	nm_gp_getname_fn = nm_oot_lookup_opt("getname_kernel");
+	nm_gp_putname_fn = nm_oot_lookup_opt("putname");
+	if (nm_gp_lookup_fn && nm_gp_getname_fn && nm_gp_putname_fn)
+		return true;
+	pr_warn("nomount: ghost guard: filename_lookup %d, getname_kernel %d, putname %d in kallsyms; guards stay kretprobes.\n",
+		!!nm_gp_lookup_fn, !!nm_gp_getname_fn, !!nm_gp_putname_fn);
+	return false;
+}
+
+/* filename_lookup stays live for kern_path and linkat even where the lookup syscalls inline it. */
+static bool nm_gp_rd_lookup_init(void)
+{
+	static const char * const kp[] = { "kern_path" };
+	bool fl = !nm_rd_arm(&nm_gp_rd_lookup);
+
+	if (!fl || !nm_gp_reached(kp, 1, "filename_lookup")) {
+		if (nm_rd_arm(&nm_gp_rd_kp))
+			pr_warn("nomount: ghost guard: cannot redirect kern_path. connect() to a hidden unix path still answers as if it exists.\n");
+		else
+			nm_say("nomount: ghost guard: kern_path does not reach filename_lookup on this kernel; redirected it\n");
+	}
+	if (fl && nm_gp_reached(nm_gp_upa_hosts, ARRAY_SIZE(nm_gp_upa_hosts), "filename_lookup"))
+		return true;
+	nm_gp_rd_upa.sym = nm_oot_lookup_opt("user_path_at_empty") ? "user_path_at_empty" :
+								     "user_path_at";
+	if (nm_rd_arm(&nm_gp_rd_upa))
+		return false;
+	nm_say("nomount: ghost guard: %s does not reach filename_lookup on this kernel; redirected it\n",
+	       nm_gp_rd_upa.sym);
+	return true;
+}
+
+static struct nm_rd * const nm_gp_rds[] = { &nm_gp_rd_open, &nm_gp_rd_lookup, &nm_gp_rd_upa,
+					    &nm_gp_rd_kp, &nm_gp_rd_create, &nm_gp_rd_unlink,
+					    &nm_gp_rd_rmdir, &nm_gp_rd_rename, &nm_gp_rd_status };
+#define NM_GP_RD_NEW 5	/* create, unlink, rmdir, rename, status: no kretprobe behind them */
+#endif
 
 /* maxactive is the number of concurrent in-flight calls a kretprobe can shadow.
  * Past it the kernel increments rp->nmissed and runs NEITHER handler, so the
@@ -1157,16 +1887,9 @@ static struct kretprobe nm_gp_krp[] = {
 		.data_size      = sizeof(struct nm_gp_sock_ctx),
 		.maxactive      = NM_GP_MAXACTIVE_COLD,
 	},
-	{
-		.kp.symbol_name = "security_file_open",
-		.entry_handler  = nm_gp_fopen_entry,
-		.handler        = nm_gp_fopen_ret,
-		.data_size      = sizeof(struct nm_gp_fopen_ctx),
-		.maxactive      = NM_GP_MAXACTIVE_HOT,
-	},
 };
 
-#define NM_GP_FOPEN (ARRAY_SIZE(nm_gp_krp) - 1)
+#define NM_GP_UPA 4
 
 static struct kretprobe nm_gp_own = {
 	.kp.symbol_name = "path_openat",
@@ -1187,8 +1910,10 @@ static const char * const nm_gp_surface[] = {
 	"a hidden path still answers stat() on the no-security path",
 	"a hidden path answers EACCES instead of ENOENT when SELinux denies it",
 	"a hidden abstract socket still answers connect() instead of refusing it",
-	"open() of a hidden file is refused only after it ran: O_TRUNC truncates and inotify names it",
 };
+
+static const char nm_gp_fopen_surface[] =
+	"open() of a hidden file is refused only after it ran: O_TRUNC truncates and inotify names it";
 
 /* Where a probed name is a static inline on some kernels, the out-of-line function the
  * inline forwards to, which is what kallsyms actually has there. Indexed with nm_gp_krp.
@@ -1217,18 +1942,61 @@ static const char * const nm_gp_alt[] = {
 	NULL,			/* vfs_getattr_nosec */
 	NULL,			/* security_inode_getattr */
 	NULL,			/* unix_find_other */
-	NULL,			/* security_file_open */
 };
 
 static bool nm_gp_armed[ARRAY_SIZE(nm_gp_krp)];
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+/* The open and lookup guards become redirects; a kretprobe stays behind where they cannot. */
+static void nm_gp_rd_init(enum nm_gp_open_site site, bool *open, bool *lookup, int *armed)
+{
+	static const char * const surface[NM_GP_RD_NEW] = {
+		"mkdir, mknod, symlink and link onto a hidden name still answer EEXIST",
+		"unlink() of a hidden name still answers as if it exists",
+		"rmdir() of a hidden name still answers as if it exists",
+		"rename() of a hidden name still answers as if it exists",
+		"a root tracer still shows as TracerPid to a hidden app",
+	};
+	static const struct { const char * const *hosts; size_t n; } reach[NM_GP_RD_NEW] = {
+		{ nm_gp_mk_hosts, ARRAY_SIZE(nm_gp_mk_hosts) },
+		{ nm_gp_unl_hosts, ARRAY_SIZE(nm_gp_unl_hosts) },
+		{ nm_gp_unl_hosts, ARRAY_SIZE(nm_gp_unl_hosts) },
+		{ nm_gp_ren_hosts, ARRAY_SIZE(nm_gp_ren_hosts) },
+		{ NULL, 0 },
+	};
+	bool ready = nm_gp_rd_ready();
+	size_t i;
+
+	if (ready) {
+		bool filp = site == NM_GP_SITE_FILP;
+
+		nm_gp_rd_open.sym = filp ? "do_filp_open" : "path_openat";
+		nm_gp_rd_open.wrapper = filp ? (void *)nm_gp_filp_rd : (void *)nm_gp_pathat_rd;
+		nm_gp_rd_open.gate = filp ? nm_gp_filp_gate : nm_gp_pathat_gate;
+		*open = nm_gp_rd_try(&nm_gp_rd_open, NULL, 0);
+		*lookup = nm_gp_rd_lookup_init();
+		if (!*open || !*lookup)
+			pr_warn("nomount: ghost guard: cannot redirect %s; a kretprobe guards it, and a thread flood can empty its pool.\n",
+				!*open ? nm_gp_rd_open.sym : "user_path_at");
+	}
+	for (i = 0; i < NM_GP_RD_NEW; i++) {
+		struct nm_rd *rd = nm_gp_rds[ARRAY_SIZE(nm_gp_rds) - NM_GP_RD_NEW + i];
+
+		if (ready && nm_gp_rd_abi_known(rd) && nm_gp_rd_try(rd, reach[i].hosts, reach[i].n))
+			(*armed)++;
+		else
+			pr_warn("nomount: ghost guard: cannot redirect %s. %s.\n", rd->sym, surface[i]);
+	}
+}
+#endif
+
 int nm_ghost_probes_init(void)
 {
-	size_t i;
-	int armed = 0, dopen_rc = 0;
+	size_t i, total = ARRAY_SIZE(nm_gp_krp) + 1;
+	int armed = 0, dopen_rc = -ENOENT;
 	enum nm_gp_fopen_mode mode;
 	enum nm_gp_open_site site;
-	bool live;
+	bool live, rd_open = false, rd_lookup = false;
 
 	/* A misindexed alias would probe an unrelated function with these handlers, which
 	 * is worse than not probing at all. BUILD_BUG_ON rather than static_assert: the
@@ -1239,6 +2007,10 @@ int nm_ghost_probes_init(void)
 
 	mode = nm_gp_fopen_scan();
 	site = nm_gp_open_site();
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	total += NM_GP_RD_NEW;
+	nm_gp_rd_init(site, &rd_open, &rd_lookup, &armed);
+#endif
 	if (site != NM_GP_SITE_FILP) {
 		nm_gp_krp[NM_GP_FILP].kp.symbol_name = "path_openat";
 		nm_gp_krp[NM_GP_FILP].entry_handler = nm_gp_pathat_entry;
@@ -1248,8 +2020,9 @@ int nm_ghost_probes_init(void)
 		const char *want = nm_gp_krp[i].kp.symbol_name;
 		int rc;
 
-		if (i == NM_GP_FOPEN && mode != NM_GP_FOPEN_CALLEE) {
+		if ((i == NM_GP_FILP && rd_open) || (i == NM_GP_UPA && rd_lookup)) {
 			nm_gp_armed[i] = false;
+			armed++;
 			continue;
 		}
 		rc = register_kretprobe(&nm_gp_krp[i]);
@@ -1287,26 +2060,30 @@ int nm_ghost_probes_init(void)
 		armed++;
 	}
 
-	if (site == NM_GP_SITE_FOLDED && nm_gp_armed[NM_GP_FILP])
+	if (site == NM_GP_SITE_FOLDED && (rd_open || nm_gp_armed[NM_GP_FILP]))
 		nm_say("nomount: ghost guard: do_filp_open is folded into the open syscalls on this "
 			"kernel; probed path_openat instead\n");
-	if (mode == NM_GP_FOPEN_DOPEN) {
+	if (mode == NM_GP_FOPEN_CALLEE) {
+		nm_gp_dopen.addr = NULL;
+		nm_gp_dopen.symbol_name = "security_file_open";
+	}
+	if (mode != NM_GP_FOPEN_NONE) {
 		dopen_rc = register_kprobe(&nm_gp_dopen);
 		nm_gp_dopen_armed = !dopen_rc;
-		if (nm_gp_dopen_armed)
+		if (nm_gp_dopen_armed && mode == NM_GP_FOPEN_DOPEN)
 			nm_say("nomount: ghost guard: security_file_open is inlined on this kernel; "
 				"probed do_dentry_open instead\n");
 	}
 	/* Plain opens are left to this guard only when it sees every one; otherwise
 	 * do_filp_open refuses them after the fact, which leaks but never lets one through. */
-	live = nm_gp_armed[NM_GP_FOPEN] || nm_gp_dopen_armed;
-	if (!live && mode != NM_GP_FOPEN_CALLEE)
-		pr_warn("nomount: ghost guard: no probe-able open check on this kernel (mode %d, %d). %s.\n",
-			mode, dopen_rc, nm_gp_surface[NM_GP_FOPEN]);
-	if (nm_gp_dopen_armed)
+	live = nm_gp_dopen_armed;
+	if (live)
 		armed++;
+	else
+		pr_warn("nomount: ghost guard: no probe-able open check on this kernel (mode %d, %d). %s.\n",
+			mode, dopen_rc, nm_gp_fopen_surface);
 	/* Where the open check is not live, the guard above holds every hidden open itself. */
-	if (live && site != NM_GP_SITE_FILP && nm_gp_armed[NM_GP_FILP]) {
+	if (!rd_open && live && site != NM_GP_SITE_FILP && nm_gp_armed[NM_GP_FILP]) {
 		int rc = register_kretprobe(&nm_gp_own);
 
 		nm_gp_own_armed = !rc;
@@ -1322,8 +2099,7 @@ int nm_ghost_probes_init(void)
 		return -ENOENT;
 	}
 
-	nm_say("nomount: ghost guards active (%d/%zu surfaces)\n",
-		armed, ARRAY_SIZE(nm_gp_krp));
+	nm_say("nomount: ghost guards active (%d/%zu surfaces)\n", armed, total);
 	return 0;
 }
 
@@ -1331,6 +2107,10 @@ void nm_ghost_probes_exit(void)
 {
 	size_t i;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	for (i = ARRAY_SIZE(nm_gp_rds); i--; )
+		nm_rd_disarm(nm_gp_rds[i]);
+#endif
 	if (nm_gp_own_armed) {
 		nm_gp_own_armed = false;
 		unregister_kretprobe(&nm_gp_own);

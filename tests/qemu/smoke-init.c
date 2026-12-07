@@ -29,7 +29,9 @@
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HIDDEN_UID 10123
@@ -500,6 +502,224 @@ static void hidden_pool_checks(int builtin)
 	    n == FIFO_PARKED && e == ENOENT ? "ok" : "bad", n, e);
 }
 
+/* Each call on the hidden /tmp/g/x answers what it does on the never-made /tmp/g/n. */
+static int g_access(const char *x) { return access(x, F_OK); }
+static int g_mkdir(const char *x) { return mkdir(x, 0700); }
+static int g_mknod(const char *x) { return mknod(x, S_IFIFO | 0600, 0); }
+static int g_symlink(const char *x) { return symlink("t", x); }
+static int g_unlink(const char *x) { return unlink(x); }
+static int g_rmdir(const char *x) { return rmdir(x); }
+static int g_rename(const char *x) { return rename(x, "/tmp/g/z"); }
+static int g_link(const char *x) { return link(x, "/tmp/g/z"); }
+
+static int g_readlink(const char *x)
+{
+	char b[8];
+
+	return readlink(x, b, sizeof(b)) < 0 ? -1 : 0;
+}
+
+static int g_getxattr(const char *x)
+{
+	char b[8];
+
+	return getxattr(x, "user.x", b, sizeof(b)) < 0 ? -1 : 0;
+}
+
+static int g_slash(const char *x)
+{
+	char b[64];
+	struct stat s;
+
+	snprintf(b, sizeof(b), "%s/", x);
+	return stat(b, &s);
+}
+
+static int g_dot(const char *x)
+{
+	char b[64];
+	int fd;
+
+	snprintf(b, sizeof(b), "/tmp/g/./%s", strrchr(x, '/') + 1);
+	fd = open(b, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 ? -1 : 0;
+}
+
+static int g_excl(const char *x)
+{
+	int fd = open(x, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 ? -1 : 0;
+}
+
+static int g_open(const char *x, int fl)
+{
+	int fd = open(x, fl | O_CLOEXEC, 0600);
+
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 ? -1 : 0;
+}
+
+static void ghost_rows_check(void)
+{
+	static const struct { const char *what; int (*fn)(const char *); } row[] = {
+		{ "access", g_access }, { "stat/", g_slash }, { "mkdir", g_mkdir },
+		{ "mknod", g_mknod }, { "symlink", g_symlink }, { "unlink", g_unlink },
+		{ "rmdir", g_rmdir }, { "rename", g_rename }, { "link", g_link },
+		{ "/./", g_dot }, { "readlink", g_readlink }, { "getxattr", g_getxattr },
+	};
+	char got[512] = "";
+	size_t i, o = 0;
+	int bad = 0;
+
+	for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+		int p = row[i].fn("/tmp/g/x") ? errno : 0;
+		int n = row[i].fn("/tmp/g/n") ? errno : 0;
+
+		if (p != n) {
+			bad++;
+			o += snprintf(got + o, sizeof(got) - o, " %s %d/%d", row[i].what, p, n);
+			if (o >= sizeof(got))
+				o = sizeof(got) - 1;
+		}
+	}
+	/* On the read-only /x, where the absent name answers EROFS. */
+	{
+		int p = g_excl("/x/etc/fstab.stub") ? errno : 0;
+		int n = g_excl("/x/etc/zz_never") ? errno : 0;
+
+		if (p != n) {
+			bad++;
+			o += snprintf(got + o, sizeof(got) - o, " excl-ro %d/%d", p, n);
+			if (o >= sizeof(got))
+				o = sizeof(got) - 1;
+		}
+	}
+	/* A symlink to the hidden name is what an open that does not follow it finds. */
+	{
+		static const int fl[] = { O_RDONLY | O_NOFOLLOW, O_WRONLY | O_CREAT | O_EXCL,
+					  O_RDONLY | O_DIRECTORY | O_NOFOLLOW };
+
+		for (i = 0; i < sizeof(fl) / sizeof(fl[0]); i++) {
+			int p = g_open("/tmp/gl/lh", fl[i]) ? errno : 0;
+			int n = g_open("/tmp/gl/ln", fl[i]) ? errno : 0;
+
+			if (p != n) {
+				bad++;
+				o += snprintf(got + o, sizeof(got) - o, " link%zu %d/%d", i, p, n);
+				if (o >= sizeof(got))
+					o = sizeof(got) - 1;
+			}
+		}
+	}
+	say("%s ghost_rows_hidden %zu rows, %d differ (hidden/never errno):%s", bad ? "bad" : "ok",
+	    sizeof(row) / sizeof(row[0]) + 4, bad, got);
+}
+
+/* access() of a hidden path while more threads than a kretprobe pool holds walk paths. */
+#define FLOOD_THREADS 600
+static volatile int flood_stop;
+static char flood_path[4000];
+
+static void *flood_spin(void *a)
+{
+	(void)a;
+	__sync_fetch_and_add(&parked, 1);
+	while (!flood_stop)
+		access(flood_path, F_OK);
+	return NULL;
+}
+
+static void flood_check(void)
+{
+	static pthread_t t[FLOOD_THREADS];
+	long tries = 0, leaks = 0;
+	size_t o = 0;
+	time_t end;
+	int n, i;
+
+	flood_path[o++] = '/';
+	while (o + 10 < sizeof(flood_path)) {
+		flood_path[o++] = '.';
+		flood_path[o++] = '/';
+	}
+	strcpy(flood_path + o, "tmp");
+	flood_stop = 0;
+	n = park(t, FLOOD_THREADS, flood_spin);
+	for (end = time(NULL) + 5; time(NULL) < end; tries++)
+		if (access("/tmp/g/x", F_OK) == 0)
+			leaks++;
+	flood_stop = 1;
+	for (i = 0; i < FLOOD_THREADS; i++)
+		if (t[i])
+			pthread_join(t[i], NULL);
+	say("%s flood_hidden %d threads, access of a hidden path 0 in %ld of %ld tries",
+	    n == FLOOD_THREADS && tries && !leaks ? "ok" : "bad", n, leaks, tries);
+}
+
+/* /tmp/bm/<n> are binds of the hidden /tmp/g/x, so their mountinfo lines are hidden too, also
+ * while 600 threads read mountinfo. On two qemu vCPUs this did not drain the old kretprobe
+ * pool, so it checks the hiding under load, not the pool. */
+#define MI_BINDS 128
+static int mi_shows_bind(void)
+{
+	static char b[65536];
+	size_t o = 0;
+	ssize_t n;
+	int fd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1;
+	while (o < sizeof(b) - 1 && (n = read(fd, b + o, sizeof(b) - 1 - o)) > 0)
+		o += n;
+	close(fd);
+	b[o] = 0;
+	return strstr(b, " /tmp/bm/") != NULL;
+}
+
+static void *mi_spin(void *a)
+{
+	char b[4096];
+
+	(void)a;
+	__sync_fetch_and_add(&parked, 1);
+	while (!flood_stop) {
+		int fd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+
+		if (fd < 0)
+			continue;
+		while (read(fd, b, sizeof(b)) > 0)
+			;
+		close(fd);
+	}
+	return NULL;
+}
+
+static void mountinfo_check(void)
+{
+	static pthread_t t[FLOOD_THREADS];
+	long tries = 0, leaks = 0;
+	time_t end;
+	int n, i, plain = mi_shows_bind();
+
+	flood_stop = 0;
+	n = park(t, FLOOD_THREADS, mi_spin);
+	for (end = time(NULL) + 5; time(NULL) < end; tries++)
+		if (mi_shows_bind())
+			leaks++;
+	flood_stop = 1;
+	for (i = 0; i < FLOOD_THREADS; i++)
+		if (t[i])
+			pthread_join(t[i], NULL);
+	say("%s mountinfo_hidden bind line %d, %d threads, shown in %ld of %ld reads",
+	    !plain && n == FLOOD_THREADS && tries && !leaks ? "ok" : "bad", plain, n, leaks, tries);
+}
+
 /* The ghost open guard: a spelling no rule names (`//`) still resolves to a hidden file, and
  * refusing it must leave no trace: no inotify event, no truncation. And a directory a
  * concealed uid owns is absent to stat and to open(O_PATH) alike. */
@@ -582,6 +802,9 @@ static void hidden_ghost_checks(void)
 		close(fd);
 	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
 	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
+	ghost_rows_check();
+	flood_check();
+	mountinfo_check();
 }
 
 /* What a uid on the hide list sees, from a child that has dropped to it. */
@@ -625,7 +848,7 @@ static void cached_open_check(const char *check_name, const char *hidden, const 
 
 static void hidden_checks(int builtin)
 {
-	int p[2], st, fd, warm;
+	int p[2], st, fd, warm, i;
 	pid_t pid;
 	char res[8192];
 	size_t got = 0;
@@ -661,6 +884,9 @@ static void hidden_checks(int builtin)
 				say("NMSMOKE INFO write /tmp/g/x: %s", strerror(errno));
 			close(fd);
 		}
+		mkdir("/tmp/gl", 0755);
+		if (symlink("/tmp/g/x", "/tmp/gl/lh") || symlink("/tmp/g/n", "/tmp/gl/ln"))
+			say("NMSMOKE INFO symlink in /tmp/gl: %s", strerror(errno));
 		mkdir("/tmp/own", 0755);
 		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
 			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
@@ -668,8 +894,22 @@ static void hidden_checks(int builtin)
 		fd = open("/tmp/q/y", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
 		if (fd >= 0)
 			close(fd);
+		mkdir("/tmp/bm", 0755);
+		for (i = 0; i < MI_BINDS; i++) {
+			char b[32];
+
+			snprintf(b, sizeof(b), "/tmp/bm/%d", i);
+			fd = open(b, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+			if (fd >= 0)
+				close(fd);
+			if (mount("/tmp/g/x", b, NULL, MS_BIND, NULL)) {
+				say("NMSMOKE INFO bind /tmp/g/x on %s: %s", b, strerror(errno));
+				break;
+			}
+		}
 		nm("k", "g", "p+/tmp/g/x");
 		nm("k", "g", "p+/tmp/q/y");
+		nm("k", "g", "p+/x/etc/fstab.stub");
 		nm("k", "g", "c+10777");
 	}
 	if (pipe(p))
@@ -807,7 +1047,10 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "opath_owner_hidden",
 					builtin ? NULL : "ghost_creat_hidden",
 					builtin ? NULL : "owner_errno_hidden",
-					builtin ? NULL : "ghost_unsearchable_hidden" };
+					builtin ? NULL : "ghost_unsearchable_hidden",
+					builtin ? NULL : "ghost_rows_hidden",
+					builtin ? NULL : "flood_hidden",
+					builtin ? NULL : "mountinfo_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {

@@ -43,7 +43,7 @@ static int nm_xg_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	dentry = (struct dentry *)regs->regs[NM_XG_DENTRY_REG];
 	ctx->hidden = dentry && nm_inode_hidden_from_caller(d_inode(dentry));
-	return 0;
+	return ctx->hidden ? 0 : 1;
 }
 
 static int nm_xg_ret(struct kretprobe_instance *ri, struct pt_regs *regs)

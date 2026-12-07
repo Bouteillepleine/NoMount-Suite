@@ -241,6 +241,19 @@ unset -f head
 check "kptr_restrict=2: the check reads with it lowered, ko-loader is used" "$(loader_runs)" "ran"
 check "kptr_restrict is put back after the check" "$(cat "$NM_LKM_KPTR")" "2"
 
+# 1 is enough for root, so 0 (every reader) is never written where 1 reads addresses.
+insert_setup
+printf '2\n' > "$NM_LKM_KPTR"
+: > "$WORK/kptr-seen"
+head() {
+	[ "$3" = "$NM_LKM_KALLSYMS" ] && cat "$NM_LKM_KPTR" >> "$WORK/kptr-seen"
+	if [ "$(cat "$NM_LKM_KPTR")" -le 1 ]; then command head "$@"; else echo '0000000000000000 T _text'; fi
+}
+nm_lkm_insert "$WORK/ins/nomount.ko" >/dev/null 2>&1
+unset -f head
+check "kptr_restrict=2: read at 1 where 1 is enough, ko-loader is used" "$(sort -u "$WORK/kptr-seen" | tr -d '\n')/$(loader_runs)" "1/ran"
+check "kptr_restrict is put back after the 1-first check" "$(cat "$NM_LKM_KPTR")" "2"
+
 # The real mapping from "went in" to the return code: in and confirmed is 0, in but
 # the probe is silent is 2. The stub above refuses, so these make each method succeed.
 insert_setup; sed -i 's/^exit 1$/exit 0/' "$NM_LKM_LOADER"

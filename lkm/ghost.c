@@ -472,26 +472,70 @@ bool ghost_hidden_path(const struct path *path)
  * asking), and ghost_hidden_path() keeps its own because it is reached from hooks that
  * do not.
  */
+/* "//" and "/./" name what "/" does. */
+static bool ghost_name_unfolded(const char *name, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i + 1 < len; i++)
+		if (name[i] == '/' && (name[i + 1] == '/' ||
+		    (name[i + 1] == '.' && (i + 2 == len || name[i + 2] == '/'))))
+			return true;
+	return false;
+}
+
+static size_t ghost_fold(char *dst, const char *name, size_t len)
+{
+	size_t i = 0, o = 0, s;
+
+	while (i < len) {
+		while (i < len && name[i] == '/')
+			i++;
+		for (s = i; i < len && name[i] != '/'; i++)
+			;
+		if (i == s || (i - s == 1 && name[s] == '.'))
+			continue;
+		dst[o++] = '/';
+		memcpy(dst + o, name + s, i - s);
+		o += i - s;
+	}
+	if (!o)
+		dst[o++] = '/';
+	dst[o] = '\0';
+	return o;
+}
+
 static bool ghost_hidden_len(const char *name, size_t len)
 {
 	char (*bufp)[PATH_MAX];
-	bool hit;
+	bool hit = false, fold = ghost_name_unfolded(name, len);
 
-	rcu_read_lock();
-	hit = ghost_path_rcu(name, len);
-	rcu_read_unlock();
-	if (hit || !ghost_name_ignorable(name))
-		return hit;
+	if (!fold) {
+		rcu_read_lock();
+		hit = ghost_path_rcu(name, len);
+		rcu_read_unlock();
+		if (hit || !ghost_name_ignorable(name))
+			return hit;
+	}
 
-	/* @name is kernel memory we do not own, so the strip needs a copy. */
+	/* @name is kernel memory we do not own, so the fold and the strip need a copy. */
 	bufp = get_cpu_ptr(GHOST_PATHBUF);
-	memcpy(*bufp, name, len);
-	(*bufp)[len] = '\0';
-	len = ghost_strip_ignorable(*bufp);
-	if (len) {
+	if (fold) {
+		len = ghost_fold(*bufp, name, len);
 		rcu_read_lock();
 		hit = ghost_path_rcu(*bufp, len);
 		rcu_read_unlock();
+	} else {
+		memcpy(*bufp, name, len);
+		(*bufp)[len] = '\0';
+	}
+	if (!hit && ghost_name_ignorable(*bufp)) {
+		len = ghost_strip_ignorable(*bufp);
+		if (len) {
+			rcu_read_lock();
+			hit = ghost_path_rcu(*bufp, len);
+			rcu_read_unlock();
+		}
 	}
 	put_cpu_ptr(GHOST_PATHBUF);
 

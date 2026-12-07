@@ -23,8 +23,8 @@
  * tidier version of the same hope -- the engine and this header are in different build
  * systems and nothing else compares them.
  *
- * ghost.c deliberately does NOT use this header. It is vendored byte-identical into the
- * kernel tree (hookless/README.md:118), and its nm_uid_blocked is reached through the
+ * ghost.c deliberately does NOT use this header. It is shared with the kernel tree
+ * (hookless/README.md:118, module-only parts under #ifdef MODULE), and its nm_uid_blocked is reached through the
  * #ifdef MODULE weak/pointer shim that exists because arm64 emits R_AARCH64_ADR_GOT_PAGE
  * for a weak undefined symbol and the module loader does not apply it. Leave it alone.
  */

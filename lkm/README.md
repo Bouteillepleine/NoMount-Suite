@@ -75,29 +75,33 @@ Google's own GKI build of its KMI under qemu and runs the engine checks there.
 android17-6.18 has no GKI build yet, so its module boots on a kernel built from
 the same commit, untrimmed: verified against a source build only.
 Those cover the load, the engine, and, from a hide-listed uid, the size guards,
-the ghost open guard and the uevent the load would send. Each guard is also asked
-again with more calls parked inside its probed function than its pool has
-instances: a full kretprobe pool runs neither handler, so every entry handler
-declines a call it will not rewrite, and none of the calls left holding one can
-be parked.
+the ghost open guard and the uevent the load would send. The path guards, the
+mount filter and the pathhide guards hold no per-call instance: they are kprobe
+entry redirects or early returns, and the smoke floods the path and mountinfo
+guards with more threads than a kretprobe pool holds. The guards still on
+kretprobes are asked again with more calls parked inside them than their pool
+has instances, since a full pool runs neither handler.
 
 **3. The maps cloak is here, minus its accounting arm and two vma walkers.** `pathhide` keeps the
 root stack's own libraries out of an app's `/proc/<pid>/maps`. Dropping the line
 is not the whole job: the mapping is still there, so the same gap is readable
-three more ways. `pathhide.c` is compiled in verbatim, the way `ghost.c` is, and
-three of the four readers are closed.
+three more ways. `pathhide.c` is derived from the in-tree file (here its path
+buffer is allocated at load, and it adds `pathhide_active()`), as `ghost.c` is
+(here it adds `ghost_hidden_prefix`/`ghost_hidden_parent` and load-time buffers,
+and TracerPid is a redirect on `proc_pid_status` instead of `ghost_tracer_hidden`).
+Three of the four readers are closed.
 
 | reader | in-tree | here |
 | :--- | :--- | :--- |
 | `/proc/<pid>/maps` | `show_map()` returns 0 | kprobe on `show_map`, same early return |
 | `/proc/<pid>/smaps` | `show_smap()` returns 0 | kprobe on `show_smap` |
 | `/proc/<pid>/numa_maps` | `show_numa_map()` returns 0 | kprobe on `show_numa_map` |
-| `/proc/<pid>/map_files/` link | `map_files_get_link()` skips a hidden vma | kretprobe, deferred `path_put` + `-ENOENT` (see `nm_defer.c`) |
+| `/proc/<pid>/map_files/` link | `map_files_get_link()` skips a hidden vma | redirect: `path_put` + `-ENOENT` in the caller's context |
 | `/proc/<pid>/map_files/` entries | not instantiated, skipped in readdir | **absent** - the address range still lists |
 | `smaps_rollup`, `PROCMAP_QUERY` | `continue` / `goto skip_vma` | **absent** - neither is a plain early return |
 | `/proc/<pid>/pagemap` | `pagemap_pmd_range()` returns `pagemap_pte_hole()` | kprobe on `pagemap_pmd_range`, returning the kernel's own `pagemap_pte_hole()` result |
-| `PAGEMAP_SCAN` | `pagemap_scan_test_walk()` returns 1 | kretprobe rewrites the return to 1 |
-| `mincore(2)` | `do_mincore()` returns `-ENOMEM` | kretprobe on `__arm64_sys_mincore` rewrites the return to `-ENOMEM` |
+| `PAGEMAP_SCAN` | `pagemap_scan_test_walk()` returns 1 | kprobe on `pagemap_scan_test_walk`, same early return |
+| `mincore(2)` | `do_mincore()` returns `-ENOMEM` | redirect of `__arm64_sys_mincore`: runs over the part before the hidden vma, then `-ENOMEM` |
 | `VmSize` / `VmPeak` / `statm` | `task_mem()` and `task_statm()` subtract `pathhide_hidden_vm_pages(mm)` | **absent** |
 
 The pagemap guard is the one with no precedent in this module, because it has
@@ -149,11 +153,11 @@ three `fs/proc/base.c` hunks land in one change. The link guard closes the path
 half of that.
 
 What remains: a `map_files` entry still exists under its address range, because
-readdir emits entries through `proc_fill_cache()` with no per-entry hook a
-kretprobe can fail - so an address present there and absent from `maps` is
-still visible, though the path behind it is not. `smaps_rollup`'s totals also
-still include hidden vmas. Both are weaker than a path string, and both want
-the same process-context mechanism the accounting arm needs.
+readdir emits entries through `proc_fill_cache()` with no per-entry hook to
+fail - so an address present there and absent from `maps` is still visible,
+though the path behind it is not. `smaps_rollup`'s totals also still include
+hidden vmas. Both are weaker than a path string; both, and the accounting arm,
+could use the process-context redirect `mincore` now uses, which is not done.
 `tests/lkm-pathhide.sh` checks the maps/map_files agreement directly and fails
 if they diverge.
 

@@ -1,21 +1,16 @@
 /* path_put() cannot be called from a kretprobe handler.
  *
- * Two guards here answer -ENOENT for a path the kernel has already resolved, and
- * both have to drop the reference the probed function took on the way out -
- * nm_gp_upa_ret() for user_path_at() and nm_ph_link_ret() for
- * map_files_get_link(). Leaking it instead is not an option: it pins the mount
- * for the life of the boot.
+ * nm_gp_upa_ret(), the user_path_at() guard kept where it cannot be redirected,
+ * answers -ENOENT for a path the kernel has already resolved and has to drop the
+ * reference user_path_at() took. Leaking it instead is not an option: it pins the
+ * mount for the life of the boot.
  *
- * But path_put() is dput() + mntput(), and dput() opens with might_sleep(). On
- * arm64 a kretprobe handler is reached through el1_dbg(), which calls
- * ct_nmi_enter() and never restores DAIF_PROCCTX, so the handler runs with
- * interrupts disabled in RCU-NMI context. Both call sites used to argue the put
- * could not be the last reference and so could not reach the sleeping path. That
- * argument does not hold:
+ * But path_put() is dput() + mntput(), and dput() opens with might_sleep(). A return
+ * handler runs from the kretprobe trampoline with preemption off (on 5.10 under an
+ * irqsave lock too); only the entry handler comes through el1_dbg() with interrupts
+ * off. Neither may sleep. The call site used to argue the put could not be the last
+ * reference and so could not reach the sleeping path. That argument does not hold:
  *
- *   - map_files_get_link() drops mmap_read_lock BEFORE it returns, so by the time
- *     the return handler runs, the reference it took is the only one left if the
- *     vma was unmapped in between.
  *   - the engine marks exactly these dentries DCACHE_DONTCACHE
  *     (nm_tag_passthrough_dentry, for a uid-blocked caller with a matching rule),
  *     and retain_dentry() returns false for DCACHE_DONTCACHE. dput() kills such a
@@ -26,9 +21,8 @@
  *
  * fput() has the same problem and solves it by deferring: a task_work when the
  * caller is in process context, and an llist drained by a delayed_work when it is
- * not. in_interrupt() is false in a handler reached through el1_dbg(), which
- * enters RCU-NMI without touching preempt_count, so for a user task fput() takes
- * the task_work arm; either way the last put does not run here. The llist arm is
+ * not. in_interrupt() is false in either handler (el1_dbg() enters RCU-NMI without
+ * touching preempt_count), so for a user task fput() takes the task_work arm; either way the last put does not run here. The llist arm is
  * the one reproduced, since it needs no task. sock_put() and fput() in the
  * neighbouring handlers are already safe for this reason; path_put() is the one
  * with no deferral of its own.

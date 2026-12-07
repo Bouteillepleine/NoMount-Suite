@@ -39,7 +39,8 @@ EXPECTED = {
     "builtin": COMMON,
     "lkm": ["module_loaded", "uevent_quiet", "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
-            "owner_errno_hidden", "ghost_unsearchable_hidden", "open_guard_no_trunc"] + COMMON,
+            "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
+            "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"

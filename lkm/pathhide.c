@@ -105,6 +105,11 @@ bool pathhide_match_path(const struct path *path)
 	return hit;
 }
 
+bool pathhide_active(void)
+{
+	return READ_ONCE(ph_nrules) != 0;
+}
+
 bool pathhide_match_file(struct file *file)
 {
 	if (!file)
