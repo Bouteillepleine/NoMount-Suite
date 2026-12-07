@@ -2657,6 +2657,7 @@ mod tests {
     const PAGE_CSS: &str = include_str!("../module/webroot/css/app.css");
     const JS_PARTS: &[&str] = &[
         "js/00-core.js",
+        "js/05-i18n.js",
         "js/10-status.js",
         "js/20-chrome.js",
         "js/30-checks.js",
@@ -2666,6 +2667,7 @@ mod tests {
     ];
     const PAGE_JS: &[&str] = &[
         include_str!("../module/webroot/js/00-core.js"),
+        include_str!("../module/webroot/js/05-i18n.js"),
         include_str!("../module/webroot/js/10-status.js"),
         include_str!("../module/webroot/js/20-chrome.js"),
         include_str!("../module/webroot/js/30-checks.js"),

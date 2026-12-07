@@ -101,6 +101,7 @@
     uidOp: (el, ev, arg) => uidOp(arg, el),
     toggleTheme: () => toggleTheme(),
     setNav: (el, ev, arg) => setNav(arg),
+    setLang: (el, ev, arg) => setLang(arg),
     openDetail: (el) => openDetail(el),
     toggleCard: (el) => toggleCard(el),
     toggleWhiteouts: (el) => toggleWhiteouts(el),
