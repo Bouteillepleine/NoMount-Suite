@@ -55,7 +55,7 @@
     "Scan for candidates": "扫描候选应用",
     "Show candidates": "显示候选",
     "Collapse": "收起",
-    "Add detector globs": "添加检测器通配符",
+    "Add detector globs": "对检测器隐藏",
     "Scan finds what is installed now; globs keep matching what installs later.":
       "扫描只找出当前已安装的应用；通配符会继续匹配之后安装的应用。",
     "What hiding covers": "隐藏的范围",
