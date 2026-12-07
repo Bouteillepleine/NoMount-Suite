@@ -30,8 +30,17 @@ nmlog_absorb_notes() {
     done
 }
 
-if command -v timeout >/dev/null 2>&1; then
-    nmto() { timeout "$@"; }
+# Every caller reads 124 as "timed out". toybox says 124, but the busybox applet that
+# ASH_STANDALONE finds first says 143 (the child's SIGTERM), so prefer toybox by path.
+if [ -x /system/bin/timeout ]; then
+    nmto() { /system/bin/timeout "$@"; }
+elif command -v timeout >/dev/null 2>&1; then
+    nmto() {
+        timeout "$@"
+        _nmto_r=$?
+        [ "$_nmto_r" -eq 143 ] && return 124
+        return "$_nmto_r"
+    }
 else
     nmto() {
         _nmto_s=$1
@@ -443,6 +452,11 @@ nm_guard_soft_loop() {
     } > "$NMDIR/incident.log" 2>/dev/null
     nmto 15 "$NM_BIN" clear >/dev/null 2>&1 \
         || nmlog "⚠ could not clear the engine's rules - they stay served until the next boot, which comes up parked"
+    # A bind-served file is a real mount, not a rule, so clear leaves it in place.
+    if [ -x "${BIN:-}" ]; then
+        nmto 30 "$BIN" unbind >/dev/null 2>&1 \
+            || nmlog "⚠ could not umount every recorded bind - they stay until the next boot, which comes up parked"
+    fi
     return 0
 }
 

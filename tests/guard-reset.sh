@@ -81,6 +81,15 @@ check "a Suite parked before keeps its incident" "$([ -s "$NMDIR/incident.log" ]
 fresh; boot foreground; NM_SOFT_LOOP_MAX=6
 check "the threshold is a knob" "$(soft 5)$(soft 6)" "runningparked"
 unset NM_SOFT_LOOP_MAX
+printf '#!/bin/sh\necho "$*" >> "%s/bin.calls"\nexit "${STUB_RC:-0}"\n' "$WORK" > "$WORK/stub"
+chmod +x "$WORK/stub"
+fresh; boot foreground; rm -f "$WORK/bin.calls"; BIN="$WORK/stub"
+soft 4 >/dev/null
+check "the park takes the recorded binds down too" "$(cat "$WORK/bin.calls" 2>/dev/null)" "unbind"
+fresh; boot foreground; STUB_RC=1; export STUB_RC
+soft 4 >/dev/null
+check "  and says so when one stays" "$(grep -c 'could not umount every recorded bind' "$BOOTLOG")" "1"
+unset STUB_RC BIN
 
 echo
 echo "a boot with no mount pass does not bury a guard record"
@@ -94,6 +103,15 @@ fresh; nm_incident_no_entry
 check "with no record, it writes its own" "$(grep -c '^reason=no boot entry point' "$NMDIR/incident.log")" "1"
 echo "reason=engine did not run: x" > "$NMDIR/incident.log"; nm_incident_no_entry
 check "  and replaces one that is not a guard record" "$(grep -c '^reason=no boot entry point' "$NMDIR/incident.log")" "1"
+
+echo
+echo "nmto"
+timeout() { return 143; }
+nmto 1 true; check "a busybox timeout's 143 reads as timed out" "$?" "124"
+timeout() { return 3; }
+nmto 1 true; check "  and any other status passes through" "$?" "3"
+unset -f timeout
+nmto 1 sleep 5; check "a real timeout says 124" "$?" "124"
 
 echo
 echo "the guard's card on Magisk"

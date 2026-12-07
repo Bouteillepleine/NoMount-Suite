@@ -1082,14 +1082,20 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
             );
             continue;
         }
-        if still_mounted(target) {
-            eprintln!(
-                "nomount: not re-serving {} - something is mounted on it; injecting over a live \
-                 mount strands it in mountinfo until reboot",
-                target.display()
-            );
-            continue;
-        }
+        // The owning module re-made its bind before this pass. Before zygote, take it over
+        // here when it is exactly the recorded bind, or it sits in mountinfo until absorb
+        // runs at +10 s. Anything else on the path is left alone, as before.
+        let pops = if !still_mounted(target) {
+            0
+        } else {
+            match boot_takeover_pops(target, source, early) {
+                Ok(n) => n,
+                Err(why) => {
+                    eprintln!("nomount: not re-serving {} - {why}", target.display());
+                    continue;
+                }
+            }
+        };
         if is_app_apk(target) && !label_apk_readable(source) {
             continue;
         }
@@ -1104,6 +1110,25 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                 source.display()
             );
             continue;
+        }
+        if pops > 0 {
+            if let Some(why) = apk_scope_blocks(target, nm.version().unwrap_or(0)) {
+                eprintln!(
+                    "nomount: not taking over the bind on {} at boot: {why}",
+                    target.display()
+                );
+                continue;
+            }
+            pop_owned(target, pops);
+            if still_mounted(target) {
+                eprintln!(
+                    "nomount: {} still has a mount on it after the unmount - leaving it for \
+                     absorb (injecting anyway would strand it in mountinfo)",
+                    target.display()
+                );
+                failed += 1;
+                continue;
+            }
         }
         if let Some((_, live_deny)) = live {
             // Live, but with the wrong audience, and every skip check above has passed:
@@ -1138,9 +1163,45 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
             n += 1;
         } else {
             failed += 1;
+            if pops > 0 && !rebind(source, target) {
+                eprintln!(
+                    "nomount: {} could not be served after its bind was taken down, and the \
+                     bind could not be put back - the stock file shows until the next boot",
+                    target.display()
+                );
+            }
         }
     }
     (n, failed)
+}
+
+/// How many mounts to pop at `target` to serve `source` there instead, or why not.
+fn boot_takeover_pops(target: &Path, source: &Path, early: bool) -> Result<usize, String> {
+    if !early {
+        return Err("something is mounted on it; injecting over a live mount strands it in \
+                    mountinfo until reboot"
+            .into());
+    }
+    let rows = read_mountinfo(MOUNTINFO).map_err(|_| Hold::Unread.why())?;
+    recorded_bind_pops(&rows, target, source).map_err(|h| h.why())
+}
+
+fn recorded_bind_pops(rows: &[MountRow], target: &Path, source: &Path) -> Result<usize, Hold> {
+    let only = HashSet::from([(target.to_path_buf(), source.to_path_buf())]);
+    unmounts_needed(rows, target, source, target, &only)
+}
+
+/// Put a module's bind back after the rule meant to replace it could not be added.
+fn rebind(source: &Path, target: &Path) -> bool {
+    let (Ok(s), Ok(t)) = (
+        std::ffi::CString::new(source.as_os_str().as_encoded_bytes()),
+        std::ffi::CString::new(target.as_os_str().as_encoded_bytes()),
+    ) else {
+        return false;
+    };
+    unsafe {
+        libc::mount(s.as_ptr(), t.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) == 0
+    }
 }
 
 fn restore_rule(nm: &Nm, target: &Path, source: &Path, deny: &[u32]) -> anyhow::Result<()> {
@@ -1833,7 +1894,7 @@ impl Takeover {
 fn take_over_empty_dir(
     nm: &Nm,
     target: &Path,
-    record: &mut Vec<(PathBuf, String)>,
+    record: &mut Vec<TmpfsHide>,
     durable: &[String],
     boot: &str,
     kind: Takeover,
@@ -1852,7 +1913,7 @@ fn take_over_empty_dir(
         return false;
     }
     let was_durable = durable.contains(&t_str);
-    let ours = was_durable || record.iter().any(|(t, _)| t == target);
+    let ours = was_durable || record.iter().any(|e| e.target == target);
     if ours {
         let _ = nm.del_any(target);
     }
@@ -1888,9 +1949,16 @@ fn take_over_empty_dir(
     }
     match nm.whiteout(target) {
         Ok(()) => {
-            match record.iter_mut().find(|(t, _)| t == target) {
-                Some(e) => e.1 = boot.to_string(),
-                None => record.push((target.to_path_buf(), boot.to_string())),
+            match record.iter_mut().find(|e| e.target == target) {
+                Some(e) => {
+                    e.seen_boot = boot.to_string();
+                    e.durable |= was_durable;
+                }
+                None => record.push(TmpfsHide {
+                    target: target.to_path_buf(),
+                    seen_boot: boot.to_string(),
+                    durable: was_durable,
+                }),
             }
             set_absorbed_tmpfs(record);
             true
@@ -1918,7 +1986,17 @@ fn take_over_empty_dir(
     }
 }
 
-pub(crate) fn read_absorbed_tmpfs() -> std::io::Result<Vec<(PathBuf, String)>> {
+/// One row of absorb's ROM-directory hide record.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TmpfsHide {
+    pub target: PathBuf,
+    /// Boot id when the module's mount there was last seen, or taken down by the boot pass.
+    pub seen_boot: String,
+    /// The row came out of whiteouts.txt: when it expires it goes back there, not away.
+    pub durable: bool,
+}
+
+pub(crate) fn read_absorbed_tmpfs() -> std::io::Result<Vec<TmpfsHide>> {
     match fs::read_to_string(ABSORBED_TMPFS_LIST) {
         Ok(s) => Ok(parse_tmpfs_record(&s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -1927,16 +2005,20 @@ pub(crate) fn read_absorbed_tmpfs() -> std::io::Result<Vec<(PathBuf, String)>> {
 }
 
 pub(crate) fn read_absorbed_tmpfs_targets() -> std::io::Result<HashSet<PathBuf>> {
-    Ok(read_absorbed_tmpfs()?.into_iter().map(|(t, _)| t).collect())
+    Ok(read_absorbed_tmpfs()?.into_iter().map(|e| e.target).collect())
 }
 
-fn parse_tmpfs_record(body: &str) -> Vec<(PathBuf, String)> {
+fn parse_tmpfs_record(body: &str) -> Vec<TmpfsHide> {
     body.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| match l.split_once('\t') {
-            Some((t, boot)) => (PathBuf::from(t.trim()), boot.trim().to_string()),
-            None => (PathBuf::from(l), String::new()),
+        .map(|l| {
+            let mut f = l.splitn(3, '\t');
+            TmpfsHide {
+                target: PathBuf::from(f.next().unwrap_or_default().trim()),
+                seen_boot: f.next().map(|b| b.trim().to_string()).unwrap_or_default(),
+                durable: f.next().is_some_and(|d| d.trim() == "durable"),
+            }
         })
         .collect()
 }
@@ -1945,15 +2027,16 @@ fn tmpfs_entry_lives(seen_now: bool, seen_boot: &str, boot: &str, mounted: bool)
     seen_now || mounted || seen_boot.is_empty() || seen_boot == boot
 }
 
-fn absorbed_tmpfs_body(entries: &[(PathBuf, String)]) -> String {
+fn absorbed_tmpfs_body(entries: &[TmpfsHide]) -> String {
     let mut body = String::from(
         "# ROM directories absorb empties in place of a module's tmpfs or empty-dir bind.\n\
          # <target>\\t<boot id when that mount was last seen> -- absorb re-derives this\n\
          # from the live mount table every boot and drops an entry whose mount is gone,\n\
          # so uninstalling the owning module restores the directory. Not hand-edited:\n\
-         # a hide you want to keep belongs in whiteouts.txt.\n",
+         # a hide you want to keep belongs in whiteouts.txt. A third column `durable`\n\
+         # marks a row taken from whiteouts.txt, which goes back there when it expires.\n",
     );
-    for (t, boot) in entries {
+    for TmpfsHide { target: t, seen_boot: boot, durable } in entries {
         if let Err(why) = crate::mount::path_is_representable(t) {
             eprintln!(
                 "nomount: not recording the ROM-tmpfs takeover of {}: {why}",
@@ -1964,12 +2047,25 @@ fn absorbed_tmpfs_body(entries: &[(PathBuf, String)]) -> String {
         body.push_str(&t.to_string_lossy());
         body.push('\t');
         body.push_str(boot);
+        if *durable {
+            body.push_str("\tdurable");
+        }
         body.push('\n');
     }
     body
 }
 
-fn set_absorbed_tmpfs(entries: &[(PathBuf, String)]) {
+/// The boot pass took down a mount the module re-made this boot, so the module is still
+/// there: stamp the row with this boot, or absorb reads it as gone and expires the hide.
+fn restamp_tmpfs_hide(e: &mut TmpfsHide, boot: &str) -> bool {
+    if e.seen_boot == boot {
+        return false;
+    }
+    e.seen_boot = boot.to_string();
+    true
+}
+
+fn set_absorbed_tmpfs(entries: &[TmpfsHide]) {
     if let Some(d) = Path::new(ABSORBED_TMPFS_LIST).parent() {
         let _ = fs::create_dir_all(d);
     }
@@ -1990,7 +2086,7 @@ pub fn reapply_tmpfs_whiteouts(
     mounted: &std::collections::HashSet<PathBuf>,
 ) -> (u32, u32) {
     let mut n = 0u32;
-    let record = match read_absorbed_tmpfs() {
+    let mut record = match read_absorbed_tmpfs() {
         Ok(v) => v,
         Err(e) => {
             eprintln!(
@@ -2001,14 +2097,21 @@ pub fn reapply_tmpfs_whiteouts(
         }
     };
     let mut failed = 0u32;
-    for (t, _) in record {
+    let boot = boot_id();
+    let mut restamped = false;
+    for e in record.iter_mut() {
+        let t = e.target.clone();
         if crate::whiteout::validate(&t.to_string_lossy()).is_err() {
             eprintln!("nomount: skipping invalid ROM-tmpfs entry {}", t.display());
             continue;
         }
+        let remade = still_mounted(&t);
         if !clear_rom_tmpfs(mounted, &t) {
             failed += 1;
             continue;
+        }
+        if let (true, Some(b)) = (remade, boot.as_deref()) {
+            restamped |= restamp_tmpfs_hide(e, b);
         }
         if let Err(e) = nm.whiteout(&t) {
             eprintln!(
@@ -2020,6 +2123,9 @@ pub fn reapply_tmpfs_whiteouts(
         } else {
             n += 1;
         }
+    }
+    if restamped {
+        set_absorbed_tmpfs(&record);
     }
     if failed > 0 {
         eprintln!("nomount: {failed} recorded ROM-directory hide(s) could not be re-applied");
@@ -2081,7 +2187,7 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
         // one either. Honouring an id here needs the mount attributed to a module first,
         // which mountinfo does not carry for a tmpfs.
         if is_skipped(Path::new("/"), &target, &skips) {
-            if record.iter().any(|(t, _)| *t == target) {
+            if let Some(durable) = record.iter().find(|e| e.target == target).map(|e| e.durable) {
                 if dry_run {
                     println!(
                         "would release the hide on {} (now on the opt-out list)",
@@ -2089,11 +2195,14 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
                     );
                 } else {
                     let _ = nm.del_any(&target);
-                    record.retain(|(t, _)| *t != target);
+                    record.retain(|e| e.target != target);
                     println!(
                         "released the hide on {} (now on the opt-out list)",
                         target.display()
                     );
+                    if durable {
+                        hand_back_durable(&target);
+                    }
                 }
             }
             println!("skipping the tmpfs over {} (opt-out list)", target.display());
@@ -2111,7 +2220,7 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
         }
         let t_str = target.to_string_lossy().into_owned();
         let was_durable = durable.contains(&t_str);
-        let ours = was_durable || record.iter().any(|(t, _)| *t == target);
+        let ours = was_durable || record.iter().any(|e| e.target == target);
         match dir_is_empty(&target) {
             Some(true) => {}
             None if ours => {}
@@ -2164,23 +2273,50 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
     }
     let mut expired = 0u32;
     let mounted = mounted_targets();
-    record.retain(|(t, seen_boot)| {
+    record.retain(|e| {
+        let t = &e.target;
         let is_mounted = mounted.as_ref().is_none_or(|m| m.contains(t));
-        if tmpfs_entry_lives(seen.contains(t), seen_boot, &boot, is_mounted) {
+        if tmpfs_entry_lives(seen.contains(t), &e.seen_boot, &boot, is_mounted) {
             return true;
+        }
+        expired += 1;
+        if e.durable {
+            // Nothing mounts there now, so the engine's whiteout stays as the user's own hide.
+            return !hand_back_durable(t);
         }
         let _ = nm.del_any(t);
         println!(
             "restored {}: nothing mounts a tmpfs there any more, so it is no longer hidden",
             t.display()
         );
-        expired += 1;
         false
     });
     if expired > 0 || !seen.is_empty() || !record.is_empty() {
         set_absorbed_tmpfs(&record);
     }
     st
+}
+
+/// A row absorb took from whiteouts.txt outlived the mount it replaced: put it back there.
+fn hand_back_durable(t: &Path) -> bool {
+    match crate::whiteout::relist_locked(&t.to_string_lossy()) {
+        Ok(_) => {
+            println!(
+                "{} is back in whiteouts.txt: absorb took it over from there, and the mount \
+                 that made absorb hide it is gone",
+                t.display()
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!(
+                "nomount: could not put {} back in whiteouts.txt ({e:#}) - keeping it in \
+                 absorb's list so it stays hidden",
+                t.display()
+            );
+            false
+        }
+    }
 }
 
 fn merge_absorbed(all: &mut Vec<(PathBuf, PathBuf)>, fresh: Vec<(PathBuf, PathBuf)>) {
@@ -3151,13 +3287,33 @@ mod tests {
              \n\
              /system/app/Old\n",
         );
+        let row = |t: &str, b: &str, durable| TmpfsHide {
+            target: PathBuf::from(t),
+            seen_boot: b.to_string(),
+            durable,
+        };
         assert_eq!(
             v,
-            vec![
-                (PathBuf::from("/product/app/YouTube"), "b9f0-1".to_string()),
-                (PathBuf::from("/system/app/Old"), String::new()),
-            ]
+            vec![row("/product/app/YouTube", "b9f0-1", false), row("/system/app/Old", "", false)]
         );
+        let rows = vec![row("/product/app/A", "boot-1", true), row("/product/app/B", "boot-1", false)];
+        let back = parse_tmpfs_record(&absorbed_tmpfs_body(&rows));
+        assert_eq!(back, rows, "the durable column round-trips, and is absent when false");
+    }
+
+    #[test]
+    fn a_takeover_popped_at_boot_outlives_that_boots_absorb() {
+        let mut e = TmpfsHide {
+            target: PathBuf::from("/product/app/Foo"),
+            seen_boot: "boot-1".into(),
+            durable: false,
+        };
+        // Boot 2: the module re-made its tmpfs and the boot pass took it down.
+        assert!(restamp_tmpfs_hide(&mut e, "boot-2"));
+        assert!(tmpfs_entry_lives(false, &e.seen_boot, "boot-2", false), "kept at +10 s");
+        assert!(!restamp_tmpfs_hide(&mut e, "boot-2"), "nothing to rewrite twice");
+        // Boot 3: the module is gone, so nothing was taken down and nothing restamps it.
+        assert!(!tmpfs_entry_lives(false, &e.seen_boot, "boot-3", false), "expires");
     }
 
     #[test]
@@ -3605,6 +3761,31 @@ mod tests {
     }
 
     #[test]
+    fn the_boot_pass_takes_over_a_bind_only_when_it_is_the_recorded_one() {
+        let hosts = Path::new("/system/etc/hosts");
+        let mine = Path::new("/data/adb/modules/adblock/system/etc/hosts");
+        let row = |id: u32, parent: u32, m: &str| {
+            format!("{id} {parent} 254:78 /adb/modules/{m}/system/etc/hosts /system/etc/hosts rw - f2fs /dev/block/dm-78 rw\n")
+        };
+        let pops = |extra: &str| recorded_bind_pops(&table(extra), hosts, mine);
+        assert!(matches!(pops(&row(900, 58, "adblock")), Ok(1)));
+        assert!(matches!(pops(&(row(900, 58, "adblock") + &row(901, 900, "adblock"))), Ok(2)));
+        assert!(
+            matches!(pops(&row(900, 58, "other")), Err(Hold::Stacked(1))),
+            "another module's bind is not the recorded one"
+        );
+        assert!(matches!(
+            pops(&(row(900, 58, "adblock") + &row(901, 900, "other"))),
+            Err(Hold::Stacked(2))
+        ));
+        let dir_above = "900 58 254:78 /adb/modules/m/system/etc /system/etc rw - f2fs /dev/block/dm-78 rw\n";
+        assert!(matches!(
+            recorded_bind_pops(&table(dir_above), hosts, mine),
+            Err(Hold::Above(_))
+        ));
+    }
+
+    #[test]
     fn a_stack_is_unmounted_only_when_every_mount_in_it_is_absorbed_this_pass() {
         let hosts = Path::new("/system/etc/hosts");
         let mine = PathBuf::from("/data/adb/modules/x/hosts");
@@ -3992,12 +4173,10 @@ mod tests {
         assert_eq!(back, vec![(ok_t, ok_s)], "only the representable row may be written");
 
         let ok = PathBuf::from("/product/app/Ok");
-        let body = absorbed_tmpfs_body(&[
-            (target, "boot-1".to_string()),
-            (ok.clone(), "boot-1".to_string()),
-        ]);
+        let row = |t: PathBuf| TmpfsHide { target: t, seen_boot: "boot-1".into(), durable: false };
+        let body = absorbed_tmpfs_body(&[row(target), row(ok.clone())]);
         assert!(!body.contains(victim));
         let back = parse_tmpfs_record(&body);
-        assert_eq!(back, vec![(ok, "boot-1".to_string())]);
+        assert_eq!(back, vec![row(ok)]);
     }
 }

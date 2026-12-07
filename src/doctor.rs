@@ -64,6 +64,8 @@ fn owner_of(f: &Finding) -> Option<String> {
 #[derive(PartialEq)]
 enum GhostSeen {
     Absent,
+    // Absent to stat, but some other call answers unlike a name that never existed.
+    Unlike(String),
     Visible,
     XattrLeak,
     Unknown,
@@ -88,6 +90,7 @@ struct GhostSample {
     own_listed: usize,
     visible: Vec<String>,
     leaked: Vec<String>,
+    unlike: Vec<String>,
 }
 
 fn ghost_sample_findings(
@@ -133,7 +136,20 @@ fn ghost_sample_findings(
             ),
         });
     }
-    let clean = s.visible.is_empty() && s.leaked.is_empty();
+    if !s.unlike.is_empty() {
+        f.push(Finding {
+            level: Level::Warn,
+            check: "ghost cloak answers unlike a missing name",
+            detail: format!(
+                "{} of {probed} sampled path(s) hide from `stat`, but other calls answer them \
+                 differently from a name that never existed in the same directory, so {who} can \
+                 still tell they are there: {}",
+                s.unlike.len(),
+                name(&s.unlike)
+            ),
+        });
+    }
+    let clean = s.visible.is_empty() && s.leaked.is_empty() && s.unlike.is_empty();
     if s.unknown > 0 && !clean {
         f.push(Finding {
             level: Level::Unmeasured,
@@ -217,11 +233,111 @@ fn ghost_sample_findings(
     f
 }
 
-fn ghost_seen_by(uid: u32, path: &Path) -> GhostSeen {
+const GHOST_ROWS: [&str; 5] = ["stat \"name/\"", "connect", "unlink", "rmdir", "O_CREAT|O_EXCL"];
+
+/// errno of each GHOST_ROWS call on `path` (0 = it succeeded), and which ones ran. unlink,
+/// rmdir and the exclusive create would change the tree if they got through, so they only
+/// run where this uid cannot write the directory.
+unsafe fn ghost_row_errnos(
+    path: &std::ffi::CStr,
+    slash: &std::ffi::CStr,
+    mutate: bool,
+) -> ([u32; 5], u32) {
+    let err = |r: libc::c_int| -> u32 {
+        if r >= 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0).unsigned_abs()
+        }
+    };
+    let (mut out, mut ran) = ([0u32; 5], 1u32);
+    let mut st: libc::stat = std::mem::zeroed();
+    out[0] = err(libc::stat(slash.as_ptr(), &mut st));
+    let b = path.to_bytes();
+    let mut sa: libc::sockaddr_un = std::mem::zeroed();
+    if b.len() < sa.sun_path.len() {
+        sa.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (d, c) in sa.sun_path.iter_mut().zip(b) {
+            *d = *c as libc::c_char;
+        }
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        if fd >= 0 {
+            let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+            out[1] = err(libc::connect(fd, (&sa as *const libc::sockaddr_un).cast(), len));
+            libc::close(fd);
+            ran |= 2;
+        }
+    }
+    if mutate {
+        out[2] = err(libc::unlink(path.as_ptr()));
+        out[3] = err(libc::rmdir(path.as_ptr()));
+        let fd = libc::open(
+            path.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+            0o600,
+        );
+        out[4] = err(fd);
+        if fd >= 0 {
+            libc::close(fd);
+        }
+        ran |= 0b11100;
+    }
+    (out, ran)
+}
+
+fn errno_word(e: u32) -> String {
+    let name = match e as i32 {
+        0 => "success",
+        libc::ENOENT => "ENOENT",
+        libc::EACCES => "EACCES",
+        libc::EPERM => "EPERM",
+        libc::EEXIST => "EEXIST",
+        libc::ENOTDIR => "ENOTDIR",
+        libc::EISDIR => "EISDIR",
+        libc::ENOTEMPTY => "ENOTEMPTY",
+        libc::EROFS => "EROFS",
+        libc::ELOOP => "ELOOP",
+        libc::EBUSY => "EBUSY",
+        libc::ECONNREFUSED => "ECONNREFUSED",
+        libc::EPROTOTYPE => "EPROTOTYPE",
+        _ => return format!("errno {e}"),
+    };
+    name.to_string()
+}
+
+fn unlike_rows(ran: u32, hidden: &[u32], never: &[u32]) -> Vec<String> {
+    GHOST_ROWS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| ran & (1 << i) != 0 && hidden[*i] != never[*i])
+        .map(|(i, row)| {
+            format!("{row} {} vs {}", errno_word(hidden[i]), errno_word(never[i]))
+        })
+        .collect()
+}
+
+/// A name beside `p` that does not exist, root included: the control the ghost rows are
+/// compared against.
+fn never_name_beside(p: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    fs::File::open("/dev/urandom").ok()?.read_exact(&mut b).ok()?;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let n = p.parent()?.join(format!(".{hex}"));
+    matches!(fs::symlink_metadata(&n), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        .then_some(n)
+}
+
+fn ghost_seen_by(uid: u32, path: &Path, never: Option<&Path>) -> GhostSeen {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+    let c = |p: &Path, tail: &[u8]| {
+        std::ffi::CString::new([p.as_os_str().as_bytes(), tail].concat()).ok()
+    };
+    let (Some(cpath), Some(cslash)) = (c(path, b""), c(path, b"/")) else {
         return GhostSeen::Unknown;
     };
+    let never = never.and_then(|n| Some((c(n, b"")?, c(n, b"/")?)));
+    let dir = path.parent().and_then(|d| c(d, b""));
     let Ok(attr) = std::ffi::CString::new("security.selinux") else {
         return GhostSeen::Unknown;
     };
@@ -230,12 +346,15 @@ fn ghost_seen_by(uid: u32, path: &Path) -> GhostSeen {
     const XLEAK: u32 = 2;
     const UNKNOWN: u32 = 3;
     let seen = crate::audit::probe_as_uid(uid, || unsafe {
+        let mut out = [0u32; 12];
         let mut st: libc::stat = std::mem::zeroed();
         if libc::lstat(cpath.as_ptr(), &mut st) == 0 {
-            return [VISIBLE];
+            out[0] = VISIBLE;
+            return out;
         }
         if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
-            return [UNKNOWN];
+            out[0] = UNKNOWN;
+            return out;
         }
         let mut buf = [0u8; 256];
         let n = libc::lgetxattr(
@@ -244,12 +363,31 @@ fn ghost_seen_by(uid: u32, path: &Path) -> GhostSeen {
             buf.as_mut_ptr().cast(),
             buf.len(),
         );
-        [if n >= 0 { XLEAK } else { ABSENT }]
+        if n >= 0 {
+            out[0] = XLEAK;
+            return out;
+        }
+        if let (Some((np, ns)), Some(d)) = (&never, &dir) {
+            let mutate = libc::access(d.as_ptr(), libc::W_OK) != 0;
+            let (h, hr) = ghost_row_errnos(&cpath, &cslash, mutate);
+            let (v, vr) = ghost_row_errnos(np, ns, mutate);
+            out[1] = hr & vr;
+            out[2..7].copy_from_slice(&h);
+            out[7..12].copy_from_slice(&v);
+        }
+        out
     });
     match seen {
-        Ok([ABSENT]) => GhostSeen::Absent,
-        Ok([VISIBLE]) => GhostSeen::Visible,
-        Ok([XLEAK]) => GhostSeen::XattrLeak,
+        Ok(o) if o[0] == ABSENT => {
+            let rows = unlike_rows(o[1], &o[2..7], &o[7..12]);
+            if rows.is_empty() {
+                GhostSeen::Absent
+            } else {
+                GhostSeen::Unlike(rows.join(", "))
+            }
+        }
+        Ok(o) if o[0] == VISIBLE => GhostSeen::Visible,
+        Ok(o) if o[0] == XLEAK => GhostSeen::XattrLeak,
         _ => GhostSeen::Unknown,
     }
 }
@@ -1871,9 +2009,12 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                             }
                         }
                     }
-                    match ghost_seen_by(uid, p) {
+                    match ghost_seen_by(uid, p, never_name_beside(p).as_deref()) {
                         GhostSeen::Visible => sample.visible.push(p.display().to_string()),
                         GhostSeen::XattrLeak => sample.leaked.push(p.display().to_string()),
+                        GhostSeen::Unlike(rows) => {
+                            sample.unlike.push(format!("{} ({rows})", p.display()))
+                        }
                         GhostSeen::Absent => {
                             sample.absent += 1;
                             sample.own_absent += usize::from(own);
@@ -2266,6 +2407,32 @@ mod tests {
         let checks: Vec<&str> = r.iter().map(|x| x.1).collect();
         assert_eq!(checks, ["ghost cloak over-reaches", "ghost cloak only partly sampled"]);
         assert_eq!(r[0].0, Level::Error);
+    }
+
+    #[test]
+    fn a_path_that_answers_unlike_a_missing_name_is_never_verified() {
+        let mut s = sample(2, 0, 0, 1, 1);
+        s.unlike.push("/dev/socket/adbd (connect EACCES vs ENOENT)".to_string());
+        let r = rows(&s);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert_eq!(r[0].0, Level::Warn);
+        assert_eq!(r[0].1, "ghost cloak answers unlike a missing name");
+        assert!(r[0].2.contains("connect EACCES vs ENOENT"), "{}", r[0].2);
+    }
+
+    #[test]
+    fn only_rows_that_ran_for_both_names_are_compared() {
+        let (e, a, x) = (libc::ENOENT as u32, libc::EACCES as u32, libc::EEXIST as u32);
+        let hidden = [e, a, a, a, e];
+        let never = [e, e, e, e, a];
+        assert_eq!(
+            unlike_rows(0b00011, &hidden, &never),
+            ["connect EACCES vs ENOENT"],
+            "unlink, rmdir and the create did not run where the app could write"
+        );
+        assert_eq!(unlike_rows(0b11111, &hidden, &never).len(), 4);
+        assert!(unlike_rows(0b11111, &never, &never).is_empty());
+        assert_eq!(unlike_rows(1 << 4, &[0, 0, 0, 0, x], &[0; 5]), ["O_CREAT|O_EXCL EEXIST vs success"]);
     }
 
     #[test]
