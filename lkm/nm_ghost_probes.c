@@ -1240,10 +1240,9 @@ static int nm_gp_gone(int dfd, const char *name, bool *ro)
 }
 
 /* name with its last component swapped for one that does not exist. */
-static struct filename *nm_gp_absent_name(const char *name)
+static char *nm_gp_absent_str(const char *name)
 {
 	size_t len = strnlen(name, PATH_MAX), end = len, start, o;
-	struct filename *fn;
 	u64 r[2];
 	char *buf;
 
@@ -1259,10 +1258,42 @@ static struct filename *nm_gp_absent_name(const char *name)
 	o = start + sprintf(buf + start, ".%016llx%016llx", r[0], r[1]);
 	memcpy(buf + o, name + end, len - end);
 	buf[o + len - end] = '\0';
+	return buf;
+}
+
+static struct filename *nm_gp_absent_name(const char *name)
+{
+	char *buf = nm_gp_absent_str(name);
+	struct filename *fn;
+
+	if (!buf)
+		return NULL;
 	fn = nm_gp_getname(buf);
 	kfree(buf);
 	return fn;
 }
+
+/* A kernel copy of a user path, or NULL where getname() would fail. */
+static char *nm_gp_ucopy(const char __user *u)
+{
+	char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+	long n;
+
+	if (!buf)
+		return NULL;
+	n = strncpy_from_user(buf, u, PATH_MAX);
+	if (n > 0 && n < PATH_MAX)
+		return buf;
+	kfree(buf);
+	return NULL;
+}
+
+/* do_unlinkat, do_rmdir and do_renameat2 still take the user's strings on older 5.10 builds. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+#define NM_GP_UNAME(p) ((unsigned long)(p) < PAGE_OFFSET)
+#else
+#define NM_GP_UNAME(p) false
+#endif
 
 static bool nm_gp_gate(struct pt_regs *regs)
 {
@@ -1307,10 +1338,8 @@ static int nm_gp_upa_rd(int dfd, const char __user *uname, unsigned int flags,
 	if (!err && nm_gp_path_hidden(path)) {
 		path_put(path);
 		err = -ENOENT;
-	} else if (nm_gp_found_err(err) && (buf = kmalloc(PATH_MAX, GFP_KERNEL))) {
-		long n = strncpy_from_user(buf, uname, PATH_MAX);
-
-		if (n > 0 && n < PATH_MAX && nm_gp_stop_hidden(dfd, buf, NULL))
+	} else if (nm_gp_found_err(err) && (buf = nm_gp_ucopy(uname))) {
+		if (nm_gp_stop_hidden(dfd, buf, NULL))
 			err = -ENOENT;
 		kfree(buf);
 	}
@@ -1368,12 +1397,16 @@ static struct dentry *nm_gp_create_rd(int dfd, struct filename *name, struct pat
 
 static long nm_gp_remove(struct nm_rd *rd, int dfd, struct filename *name)
 {
-	bool ro = false;
-	int r = IS_ERR_OR_NULL(name) ? 0 : nm_gp_gone(dfd, name->name, &ro);
+	bool user = NM_GP_UNAME(name), ro = false;
+	char *buf = user ? nm_gp_ucopy((const char __user *)name) : NULL;
+	const char *s = user ? buf : IS_ERR_OR_NULL(name) ? NULL : name->name;
+	int r = s ? nm_gp_gone(dfd, s, &ro) : 0;
 
+	kfree(buf);
 	if (!r)
 		return (int)nm_rd_call(rd->orig, (unsigned long)(long)dfd, (unsigned long)name, 0, 0, 0);
-	nm_gp_putname(name);
+	if (!user)
+		nm_gp_putname(name);
 	return r < 0 ? r : ro ? -EROFS : -ENOENT;
 }
 
@@ -1393,6 +1426,47 @@ static long nm_gp_rmdir_rd(int dfd, struct filename *name)
 	return r;
 }
 
+static bool nm_gp_rename_flags_ok(unsigned int flags)
+{
+	return !(flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT)) &&
+	       !((flags & (RENAME_NOREPLACE | RENAME_WHITEOUT)) && (flags & RENAME_EXCHANGE));
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+/* Kernel copies stand in for the user's two names when the old one is hidden. */
+static int nm_gp_rename_user(int olddfd, const char __user *from, int newdfd,
+			     const char __user *to, unsigned int flags)
+{
+	char *old = nm_gp_rename_flags_ok(flags) ? nm_gp_ucopy(from) : NULL;
+	char *new = NULL, *fake = NULL;
+	bool ro = false;
+	mm_segment_t fs;
+	int r = old ? nm_gp_gone(olddfd, old, &ro) : 0;
+
+	if (r == 1) {
+		new = nm_gp_ucopy(to);
+		fake = new ? nm_gp_absent_str(old) : NULL;
+		r = new && !fake ? -ENOENT : 0;
+	}
+	if (fake) {
+		fs = get_fs();
+		set_fs(KERNEL_DS);
+		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
+				    (unsigned long)fake, (unsigned long)(long)newdfd,
+				    (unsigned long)new, flags);
+		set_fs(fs);
+	} else if (!r) {
+		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
+				    (unsigned long)from, (unsigned long)(long)newdfd,
+				    (unsigned long)to, flags);
+	}
+	kfree(old);
+	kfree(new);
+	kfree(fake);
+	return r;
+}
+#endif
+
 /* A hidden old name is renamed as a name absent from its directory, so every check stock
  * makes before finding it missing still answers. */
 static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct filename *to,
@@ -1402,9 +1476,15 @@ static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct
 	bool ro = false;
 	int r = 0;
 
-	if (!IS_ERR_OR_NULL(from) &&
-	    !(flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT)) &&
-	    !((flags & (RENAME_NOREPLACE | RENAME_WHITEOUT)) && (flags & RENAME_EXCHANGE)))
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+	if (NM_GP_UNAME(from)) {
+		r = nm_gp_rename_user(olddfd, (const char __user *)from, newdfd,
+				      (const char __user *)to, flags);
+		nm_rd_leave();
+		return r;
+	}
+#endif
+	if (!IS_ERR_OR_NULL(from) && nm_gp_rename_flags_ok(flags))
 		r = nm_gp_gone(olddfd, from->name, &ro);
 	if (r == 1) {
 		fake = nm_gp_absent_name(from->name);
