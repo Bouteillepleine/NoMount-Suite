@@ -22,6 +22,12 @@ on:
       - 'lkm/**'
       - 'hookless/src/**'
       - '.github/workflows/lkm-build.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lkm/**'
+      - 'hookless/src/**'
+      - '.github/workflows/lkm-build.yml'
   workflow_dispatch:
     inputs:
       only:
