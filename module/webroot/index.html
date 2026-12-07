@@ -337,6 +337,14 @@
       <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="compact"
               data-act="setNav" data-arg="compact">Compact</button>
     </div>
+    <div class="seg u-mt9" id="langSeg" role="radiogroup" aria-label="Language">
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="auto"
+              data-act="setLang" data-arg="auto">Auto</button>
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="en"
+              data-act="setLang" data-arg="en">English</button>
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="zh"
+              data-act="setLang" data-arg="zh">中文</button>
+    </div>
   </details>
 
 </section>
@@ -394,6 +402,7 @@
 <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script src="js/00-core.js"></script>
+<script src="js/05-i18n.js"></script>
 <script src="js/10-status.js"></script>
 <script src="js/20-chrome.js"></script>
 <script src="js/30-checks.js"></script>

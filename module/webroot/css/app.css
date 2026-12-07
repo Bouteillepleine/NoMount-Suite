@@ -104,8 +104,8 @@
     white-space: nowrap; color: var(--on); overflow: hidden; text-overflow: ellipsis;
   }
   .brand p {
-    margin: 4px 0 0; font-size: 12.5px; color: var(--onv); font-family: var(--mono);
-    letter-spacing: -0.1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    margin: 4px 0 0; font-size: 12.5px; color: var(--onv); font-variant-numeric: tabular-nums;
+    letter-spacing: -0.1px; line-height: 1.35;
   }
   .brand p .stage { color: var(--pri); }
   .hbtns { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -553,6 +553,7 @@
     font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
     color: var(--onv); margin: 2px 2px 1px;
   }
+  :lang(zh) .sec b, :lang(zh) .subsec-h, :lang(zh) .blk-head { letter-spacing: .04em; }
   .blk {
     display: flex; align-items: center; gap: 10px;
     background: var(--sc-hi); border: 0;

@@ -17,6 +17,7 @@ css/ and js/ parts are inlined verbatim, so the output is one file.
     python3 scripts/webui-harness.py build --no-driver   # engine absent
     python3 scripts/webui-harness.py shoot     # writes target/shots/*.png, every tab x theme
     ... build|shoot --fixtures scripts/webui-fixtures/clean.json   # synthetic, no device
+    ... build|shoot --lang zh                                     # the page in Chinese
     python3 scripts/webui-harness.py readme    # docs/screenshots from the synthetic set
 
 SHOOT renders at a REAL phone width, which is harder than it looks. Chrome's
@@ -283,7 +284,7 @@ def assemble():
     return page
 
 
-def build(no_driver=False, fx_path=None):
+def build(no_driver=False, fx_path=None, lang=None):
     fx_path = fx_path or FIXTURES
     # Say what is missing. An absent fixtures file used to surface as a bare
     # FileNotFoundError traceback, which reads as a broken script rather than as "run
@@ -327,6 +328,9 @@ def build(no_driver=False, fx_path=None):
         sys.exit("harness: no CSP meta found - the shipped page must carry one")
     page = CSP_RE.sub(lambda m: m.group(1) + HARNESS_CSP + m.group(3), page, count=1)
     stub = STUB.replace("__FIXTURES__", json.dumps(fx))
+    if lang:
+        stub = ("<script>try { localStorage.setItem('nm_lang', %s); } catch (e) {}</script>\n"
+                % json.dumps(lang)) + stub
     at = TAG_RE.search(page).start()
     head, tail = page[:at], page[at:]
     dest = os.path.join(OUT, "webui-nodriver.html" if no_driver else "webui-harness.html")
@@ -396,7 +400,7 @@ def shoot(argv):
         themes = [argv[argv.index("--theme") + 1]]
     expand = "--collapsed" not in argv
 
-    build(False, fixtures)
+    build(False, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
     with open(os.path.join(OUT, "webui-harness.html"), encoding="utf-8") as f:
         page = f.read()
 
@@ -492,7 +496,8 @@ if __name__ == "__main__":
     if what == "capture":
         capture()
     elif what == "build":
-        build("--no-driver" in sys.argv, fx_arg)
+        build("--no-driver" in sys.argv, fx_arg,
+              sys.argv[sys.argv.index("--lang") + 1] if "--lang" in sys.argv else None)
     elif what == "shoot":
         shoot(sys.argv[2:])
     elif what == "readme":
