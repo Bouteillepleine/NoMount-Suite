@@ -1290,21 +1290,22 @@ static int nm_open(struct inode *inode, struct file *file)
         file->f_mode |= real_file->f_mode & FMODE_NOWAIT;
 #endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
-    if (unlikely(info->v_cap & NM_CAP_ODIRECT))
+    if (unlikely(info->v_cap & NM_CAP_SETFL_DIO))
         file->f_mode |= FMODE_CAN_ODIRECT;
 #endif
     /* From 6.0 do_dentry_open() grants O_DIRECT after ->open from the module file's
      * mapping, which f2fs (6.1) and ext4 (to 6.6) give noop_direct_IO, so it cannot be
      * withheld here, only refused (engine-oracles-10). */
-    if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))) {
+    if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT) &&
+                 (file->f_flags & O_DIRECT))) {
+        fput(real_file);
+        file->private_data = NULL;
+        return -EINVAL;
+    }
+    /* setfl() asks the module file's mapping, then ->check_flags (engine-oracles-3). */
+    if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_SETFL_DIO))) {
         const struct file_operations *nd;
 
-        if (file->f_flags & O_DIRECT) {
-            fput(real_file);
-            file->private_data = NULL;
-            return -EINVAL;
-        }
-        /* setfl() asks the module file's mapping, then ->check_flags (engine-oracles-3). */
         nd = S_ISREG(inode->i_mode) ? fops_get(nm_nodio_fops(file->f_op)) : NULL;
         if (nd)
             replace_fops(file, nd);
@@ -1557,8 +1558,10 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
 #endif
     if (unlikely(iocb->ki_flags & IOCB_DIRECT)) {
         struct inode *vi = file_inode(iocb->ki_filp);
+        struct super_block *rsb = file_inode(real_file)->i_sb;
 
-        if (vi->i_sb != file_inode(real_file)->i_sb) {
+        /* An overlay file opened without O_DIRECT (setfl went to ours) checks nothing. */
+        if (vi->i_sb != rsb || (!(real_file->f_flags & O_DIRECT) && nm_victim_is_overlay(rsb))) {
             struct nm_inode_info *info = vi->i_private;
             unsigned int bs = (info && info->v_dio_off) ? info->v_dio_off :
                               (vi->i_sb->s_blocksize ? vi->i_sb->s_blocksize : 4096);
@@ -1566,6 +1569,9 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
             if (!iov_iter_count(to))
                 return 0;
+            /* Stock that refuses the O_DIRECT open fails this read after setfl. */
+            if (info && (info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))
+                return -EINVAL;
             if ((iocb->ki_pos | iov_iter_count(to) | iov_iter_alignment(to)) & mask)
                 return -EINVAL;
         }
@@ -1898,7 +1904,19 @@ static u8 nm_stock_caps(struct inode *ino)
     return cap;
 }
 
-/* What the stock file's own ->open grants: O_DIRECT, and FMODE_NOWAIT (f2fs, ext4). */
+/* setfl(O_DIRECT) on a plain open: oplus_overlay takes it on compressed files whose
+ * O_DIRECT open it refuses. */
+static bool nm_setfl_takes_dio(struct file *f)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+    if (!(f->f_mode & FMODE_CAN_ODIRECT)) return false;
+#else
+    if (!f->f_mapping || !f->f_mapping->a_ops || !f->f_mapping->a_ops->direct_IO) return false;
+#endif
+    return !f->f_op->check_flags || !f->f_op->check_flags(O_DIRECT);
+}
+
+/* What the stock file's own ->open grants: O_DIRECT (open and setfl), and FMODE_NOWAIT. */
 static u8 nm_stock_open_caps(struct path *p)
 {
     struct file *f;
@@ -1911,6 +1929,8 @@ static u8 nm_stock_open_caps(struct path *p)
     else if (d_is_reg(p->dentry))
         f = dentry_open(p, O_RDONLY | O_LARGEFILE, current_cred());
     if (IS_ERR(f)) return cap;
+    if (nm_setfl_takes_dio(f))
+        cap |= NM_CAP_SETFL_DIO;
 #ifdef FMODE_NOWAIT
     if (f->f_mode & FMODE_NOWAIT) cap |= NM_CAP_NOWAIT;
 #endif
