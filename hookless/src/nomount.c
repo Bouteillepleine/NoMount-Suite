@@ -77,6 +77,24 @@ static inline void nm_rule_gen_bump(void)
     smp_mb__before_atomic();
     atomic_inc(&nm_rule_gen);
 }
+
+/* Odd while a writer holds nomount_write_mutex. A cached directory size is reused only
+ * while this reads what it read when the size was computed. */
+static atomic_t nm_tree_seq = ATOMIC_INIT(0);
+
+static inline void nm_wlock(void)
+{
+    mutex_lock(&nomount_write_mutex);
+    atomic_inc(&nm_tree_seq);
+    smp_mb__after_atomic();
+}
+
+static inline void nm_wunlock(void)
+{
+    smp_mb__before_atomic();
+    atomic_inc(&nm_tree_seq);
+    mutex_unlock(&nomount_write_mutex);
+}
 static struct kmem_cache *nm_dir_cachep __read_mostly, *nm_inode_cachep __read_mostly;
 static struct kmem_cache *nm_iop_cachep __read_mostly, *nm_fop_cachep __read_mostly;
 static const struct cred *nm_root_cred;
@@ -1208,6 +1226,21 @@ static __always_inline struct path *nm_stock_for_caller(struct nm_inode_info *in
 #define NM_FMODE_FROM_REAL NM_FMODE_NOWAIT_
 #endif
 
+static const struct file_operations *nm_nodio_fops(const struct file_operations *f)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+    if (f == &nm_file_fops_mmap_prepare)
+        return &nm_file_fops_mmap_prepare_nodio;
+    if (f == &nm_file_fops_mmap_prepare_thp)
+        return &nm_file_fops_mmap_prepare_thp_nodio;
+#endif
+    if (f == &nm_file_fops_thp)
+        return &nm_file_fops_thp_nodio;
+    if (f == &nm_file_fops)
+        return &nm_file_fops_nodio;
+    return NULL;
+}
+
 static int nm_open(struct inode *inode, struct file *file)
 {
     struct nm_inode_info *info = inode->i_private;
@@ -1259,7 +1292,10 @@ static int nm_open(struct inode *inode, struct file *file)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
     if (unlikely(info->v_cap & NM_CAP_ODIRECT))
         file->f_mode |= FMODE_CAN_ODIRECT;
-#else
+#endif
+    /* From 6.0 do_dentry_open() grants O_DIRECT after ->open from the module file's
+     * mapping, which f2fs (6.1) and ext4 (to 6.6) give noop_direct_IO, so it cannot be
+     * withheld here, only refused (engine-oracles-10). */
     if (unlikely((info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))) {
         const struct file_operations *nd;
 
@@ -1269,13 +1305,10 @@ static int nm_open(struct inode *inode, struct file *file)
             return -EINVAL;
         }
         /* setfl() asks the module file's mapping, then ->check_flags (engine-oracles-3). */
-        nd = S_ISREG(inode->i_mode) ?
-             fops_get(file->f_op == &nm_file_fops_thp ? &nm_file_fops_thp_nodio
-                                                      : &nm_file_fops_nodio) : NULL;
+        nd = S_ISREG(inode->i_mode) ? fops_get(nm_nodio_fops(file->f_op)) : NULL;
         if (nd)
             replace_fops(file, nd);
     }
-#endif
     return 0;
 }
 
@@ -1637,6 +1670,28 @@ static bool nm_ioctl_generic(unsigned int cmd, const struct super_block *vsb)
     return false;
 }
 
+/* The bit nm_ioc_sample_path() keeps for a cmd, or -1. */
+static int nm_ioc_bit(unsigned int cmd)
+{
+    switch (cmd) {
+    case FS_IOC_GETVERSION:
+#if defined(FS_IOC32_GETVERSION) && BITS_PER_LONG == 64
+    case FS_IOC32_GETVERSION:
+#endif
+        return 0;
+    case FS_IOC_GETFLAGS:
+#if defined(FS_IOC32_GETFLAGS) && BITS_PER_LONG == 64
+    case FS_IOC32_GETFLAGS:
+#endif
+        return 1;
+#ifdef FS_IOC_FSGETXATTR
+    case FS_IOC_FSGETXATTR:
+        return 2;
+#endif
+    }
+    return -1;
+}
+
 /* erofs, or an overlay over it: an unsampled path there gets erofs's answer. */
 static bool nm_victim_ro_image(const struct super_block *sb)
 {
@@ -1669,11 +1724,28 @@ static long nm_ioctl_as_stock(struct file *file, unsigned int cmd, unsigned long
 
     if (!info->s_path.dentry) {
         struct super_block *vsb = file_inode(file)->i_sb;
+        int b = nm_ioc_bit(cmd);
 
         if ((info->v_cap & NM_CAP_KNOWN) ? !(info->v_cap & NM_CAP_IOCTL) : nm_victim_ro_image(vsb))
             return -ENOTTY;
-        if (src->dentry->d_sb->s_magic != vsb->s_magic && !nm_ioctl_generic(cmd, vsb))
+        /* What the stock sibling answered when the rule was made: the per-kernel guess
+         * was wrong below 5.13 (engine-oracles-11) and on 6.18 erofs (eo-6). */
+        if (b >= 0 && info->v_fa.ioc_known) {
+            if (info->v_fa.ioc_enotty & (1 << b))
+                return -ENOTTY;
+#ifdef NM_IOC_FLAGS_VALUE
+            if (b == 1 && info->v_fa.ioc_has_flags) {
+                int __user *up = (int __user *)arg;
+# ifdef CONFIG_COMPAT
+                if (compat)
+                    up = compat_ptr(arg);
+# endif
+                return put_user(info->v_fa.ioc_flags, up);
+            }
+#endif
+        } else if (src->dentry->d_sb->s_magic != vsb->s_magic && !nm_ioctl_generic(cmd, vsb)) {
             return -ENOTTY;
+        }
     }
 
     {
@@ -2792,17 +2864,23 @@ static s32 nm_child_size_contrib(const struct nomount_child_node *child)
     return bytes;
 }
 
-static void nm_dir_deltas(struct nomount_dir_node *d, int *nlink_d, s32 *size_d)
+/* true when a child is scoped to some uids: then the answer differs per caller. */
+static bool nm_dir_deltas(struct nomount_dir_node *d, int *nlink_d, s32 *size_d)
 {
     struct nomount_child_node *ch;
     int nld = 0, cid = 0;
     s32 szd = 0;
+    bool scoped = false;
 
     *nlink_d = 0;
     *size_d = 0;
-    if (!d) return;
+    if (!d) return false;
     rcu_read_lock();
     idr_for_each_entry(&d->children_idr, ch, cid) {
+        const struct nomount_rule *r = READ_ONCE(ch->rule);
+
+        if (r && (READ_ONCE(r->target_uid) || READ_ONCE(r->uid_end) || READ_ONCE(r->deny_n)))
+            scoped = true;
         if (!nm_child_visible(ch)) continue;
         szd += nm_child_size_contrib(ch);
         if (ch->d_type != DT_DIR) continue;
@@ -2812,6 +2890,7 @@ static void nm_dir_deltas(struct nomount_dir_node *d, int *nlink_d, s32 *size_d)
     rcu_read_unlock();
     *nlink_d = nld;
     *size_d = szd;
+    return scoped;
 }
 
 static void nm_dir_nlink_fix(struct kstat *stat, int nld)
@@ -2878,19 +2957,59 @@ static void nm_dir_stat_fix(struct nm_inode_info *info, struct inode *v_inode,
 
 #define NM_HSIZE_EROFS 1
 #define NM_HSIZE_DELTA 2
+/* The link-count change and, on erofs, the size of the listing this caller gets, packed the
+ * same way so its terminal d_off and st_size agree. That listing walk is O(entries), and
+ * stock stat is O(1) (engine-oracles-12), so the answer is kept per caller class until a
+ * rule changes. A dir with a uid-scoped child answers per caller and is never kept. */
+static void nm_hijacked_dir_shape(struct inode *inode, struct nomount_dir_node *d,
+                                  struct nm_hsz *out)
+{
+    bool erofs = inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1;
+    bool blocked = nomount_is_uid_blocked(current_uid().val);
+    struct nm_hsz *slot = &d->hsz[blocked];
+    u32 seq = (u32)atomic_read_acquire(&nm_tree_seq);
+    unsigned int rs;
+    bool scoped;
+
+    if (!(seq & 1)) {
+        do {
+            rs = read_seqbegin(&d->hsz_lock);
+            *out = *slot;
+        } while (read_seqretry(&d->hsz_lock, rs));
+        if (out->valid && out->seq == seq)
+            return;
+    }
+    memset(out, 0, sizeof(*out));
+    scoped = nm_dir_deltas(d, &out->nld, &out->szd);
+    if (erofs) {
+        unsigned int bs = inode->i_sb->s_blocksize ? inode->i_sb->s_blocksize : 4096;
+
+        out->esz = nm_hijacked_erofs_size(d, bs, &out->esize);
+    }
+    if ((seq & 1) || scoped || (erofs && !out->esz) ||
+        nomount_is_uid_blocked(current_uid().val) != blocked)
+        return;
+    smp_rmb();
+    if ((u32)atomic_read(&nm_tree_seq) != seq)
+        return;
+    out->seq = seq;
+    out->valid = true;
+    write_seqlock(&d->hsz_lock);
+    *slot = *out;
+    write_sequnlock(&d->hsz_lock);
+}
+
 /* The size a served caller of a hijacked directory is told. getattr and llseek both answer
  * from here: SEEK_END read the victim's own i_size while stat reported the merged one, 531
  * against 601 on /product/etc/sysconfig (engine-oracles-1). 0 when nothing changes. */
-static int nm_hijacked_dir_size(struct inode *inode, struct nomount_dir_node *d, loff_t real,
-                                s32 delta, loff_t *out)
+static int nm_hijacked_dir_size(struct inode *inode, const struct nm_hsz *h, loff_t real,
+                                loff_t *out)
 {
-    /* erofs: the size of the listing this caller gets, packed the same way, so its
-     * terminal d_off and st_size agree. */
-    if (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1) {
-        unsigned int bs = inode->i_sb->s_blocksize ? inode->i_sb->s_blocksize : 4096;
+    s32 delta = h->szd;
 
-        if (nm_hijacked_erofs_size(d, bs, out))
-            return NM_HSIZE_EROFS;
+    if (h->esz) {
+        *out = h->esize;
+        return NM_HSIZE_EROFS;
     }
     /* Same gate as nm_dir_stat_fix: a victim left unfixed among fixed children is the tell. */
     if (delta && (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 ||
@@ -2914,8 +3033,7 @@ static loff_t nomount_hijacked_llseek(struct file *file, loff_t offset, int when
     struct nm_fop *nm_fop;
     loff_t res = 0, sz;
     bool sized = false;
-    int nld;
-    s32 delta;
+    struct nm_hsz h;
 
     rcu_read_lock();
     nm_fop = nm_get_fop(smp_load_acquire(&file->f_op));
@@ -2941,8 +3059,8 @@ static loff_t nomount_hijacked_llseek(struct file *file, loff_t offset, int when
     }
     if (d && (whence == SEEK_END || whence == SEEK_DATA || whence == SEEK_HOLE) &&
         !(nomount_is_uid_blocked(current_uid().val) && !READ_ONCE(d->has_public))) {
-        nm_dir_deltas(d, &nld, &delta);
-        sized = nm_hijacked_dir_size(inode, d, i_size_read(inode), delta, &sz) != 0;
+        nm_hijacked_dir_shape(inode, d, &h);
+        sized = nm_hijacked_dir_size(inode, &h, i_size_read(inode), &sz) != 0;
         if (sized)
             res = generic_file_llseek_size(file, offset, whence, inode->i_sb->s_maxbytes, sz);
     }
@@ -2969,8 +3087,8 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
     const struct inode_operations *orig_iop;
     struct nomount_dir_node *d;
     struct nm_iop *nm_iop;
-    int res, nld;
-    s32 delta;
+    struct nm_hsz h;
+    int res;
     bool served = false;
 
     rcu_read_lock();
@@ -3002,13 +3120,13 @@ static int nomount_hijacked_getattr(IDMAP_ARG const struct path *path, struct ks
         goto out;
     served = true;
 
-    nm_dir_deltas(d, &nld, &delta);
+    nm_hijacked_dir_shape(inode, d, &h);
     if (stat->nlink != 1)
-        nm_dir_nlink_fix(stat, nld);
+        nm_dir_nlink_fix(stat, h.nld);
 
     {
         loff_t sz;
-        int how = nm_hijacked_dir_size(inode, d, stat->size, delta, &sz);
+        int how = nm_hijacked_dir_size(inode, &h, stat->size, &sz);
 
         if (how && sz != stat->size) {
             stat->size = sz;
@@ -4185,11 +4303,53 @@ static const struct file_operations nm_file_fops = {
     .fsync = nm_fsync,
 };
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 static int nm_check_flags_nodio(int flags)
 {
     return (flags & O_DIRECT) ? -EINVAL : 0;
 }
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+static const struct file_operations nm_file_fops_mmap_prepare_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap_prepare = nm_mmap_prepare,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+
+static const struct file_operations nm_file_fops_mmap_prepare_thp_nodio = {
+    .owner = THIS_MODULE,
+    NM_FOP_FLAGS
+    .llseek = nm_llseek,
+    .open = nm_open,
+    .release = nm_release,
+    .read_iter = nm_read_iter,
+    .write_iter = nm_write_iter,
+    .mmap_prepare = nm_mmap_prepare,
+    .get_unmapped_area = thp_get_unmapped_area,
+    .check_flags = nm_check_flags_nodio,
+    .unlocked_ioctl = nm_unlocked_ioctl,
+#ifdef CONFIG_COMPAT
+    .compat_ioctl = nm_compat_ioctl,
+#endif
+    .splice_read = nm_splice_read,
+    .splice_write = nm_splice_write,
+    .fallocate = nm_fallocate,
+    .fsync = nm_fsync,
+};
+#endif
 
 static const struct file_operations nm_file_fops_nodio = {
     .owner = THIS_MODULE,
@@ -4231,7 +4391,6 @@ static const struct file_operations nm_file_fops_thp_nodio = {
     .fallocate = nm_fallocate,
     .fsync = nm_fsync,
 };
-#endif
 
 static int nm_inode_permission(IDMAP_ARG struct inode *inode, int mask)
 {
@@ -4629,7 +4788,7 @@ static void nomount_hijacked_put_super(struct super_block *sb)
         HLIST_HEAD(dying);
         bool any = false;
 
-        mutex_lock(&nomount_write_mutex);
+        nm_wlock();
         hash_for_each(nomount_rules_ht, bkt, rule, vpath_node) {
             struct nomount_dir_node *d = nm_real_dir_node_of(rule->parent_dir);
 
@@ -4645,7 +4804,7 @@ static void nomount_hijacked_put_super(struct super_block *sb)
             nm_rule_gen_bump();
         /* A recycled anon dev number must not inherit this filesystem's placement state. */
         nm_forget_dev_caches(sb->s_dev);
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
     }
     if (!hlist_empty(&victims)) {
         synchronize_rcu();
@@ -4685,9 +4844,9 @@ static void nomount_hijacked_put_super(struct super_block *sb)
          * nomount_restore_superblocks -- and this runs outside the mutex taken above, so
          * it has to be retaken. put_super may sleep, so that is allowed.
          */
-        mutex_lock(&nomount_write_mutex);
+        nm_wlock();
         list_del_rcu(&nm_sop->list);
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
         kfree_rcu(nm_sop, rcu);
     }
     if (orig_put) orig_put(sb);
@@ -5303,6 +5462,8 @@ static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode)
     dir_node->rlist = NULL;
     dir_node->bloom_mask = 0;
     dir_node->has_public = false;
+    seqlock_init(&dir_node->hsz_lock);
+    memset(dir_node->hsz, 0, sizeof(dir_node->hsz));
     atomic_set(&dir_node->refcount, 1);
     return dir_node;
 }
@@ -7244,6 +7405,47 @@ static u64 nm_child_dotdot_of(const char *dirpath)
     return out;
 }
 
+/* Asked with a NULL argument: a cmd the filesystem knows fails with EFAULT, one it does
+ * not with ENOTTY. Only regular files and directories are opened. */
+static void nm_ioc_sample_path(const struct path *p, struct nm_fa_sample *s)
+{
+    static const unsigned int cmds[] = {
+        FS_IOC_GETVERSION, FS_IOC_GETFLAGS,
+#ifdef FS_IOC_FSGETXATTR
+        FS_IOC_FSGETXATTR,
+#endif
+    };
+    struct inode *ino = p && p->dentry ? d_backing_inode(p->dentry) : NULL;
+    struct file *f;
+    int k;
+
+    if (!ino || !(S_ISREG(ino->i_mode) || S_ISDIR(ino->i_mode)) ||
+        ino->i_op == &nm_file_iops || ino->i_op == &nm_dir_iops)
+        return;
+    f = dentry_open(p, O_RDONLY | O_LARGEFILE, current_cred());
+    if (IS_ERR(f))
+        return;
+    for (k = 0; k < ARRAY_SIZE(cmds); k++) {
+        long rc = f->f_op->unlocked_ioctl ? f->f_op->unlocked_ioctl(f, cmds[k], 0) : -ENOTTY;
+
+        if (rc == -ENOTTY || rc == -ENOIOCTLCMD)
+            s->ioc_enotty |= 1 << k;
+    }
+#ifdef NM_IOC_FLAGS_VALUE
+    if (!(s->ioc_enotty & (1 << 1))) {
+        mm_segment_t fs = get_fs();
+        int fl = 0;
+
+        set_fs(KERNEL_DS);
+        s->ioc_has_flags = f->f_op->unlocked_ioctl(f, FS_IOC_GETFLAGS, (unsigned long)&fl) == 0;
+        set_fs(fs);
+        s->ioc_flags = fl;
+    }
+#endif
+    fput(f);
+    s->ioc_known = true;
+}
+
 /* Both answers a stock inode gives: GETFLAGS asks with flags_valid, FSGETXATTR with
  * fsx_valid, and overlayfs's security check differs between them. Called straight
  * through i_op so the LKM imports nothing new. */
@@ -7269,6 +7471,7 @@ static void nm_fa_sample_path(const struct path *p, struct nm_fa_sample *s)
         }
     }
 #endif
+    nm_ioc_sample_path(p, s);
     s->known = true;
 }
 
@@ -7918,11 +8121,11 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         return -EINVAL;
     }
 
-    mutex_lock(&nomount_write_mutex);
+    nm_wlock();
 
     rule = nm_alloc_rule(v_path, r_path, v_len, r_len, flags, scope);
     if (IS_ERR(rule)) {
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
         return PTR_ERR(rule);
     }
 
@@ -7932,7 +8135,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
             memcmp(nm_get_vpath(existing), nm_get_vpath(rule), rule->v_len) == 0) {
             nm_debug("refusing rule on '%.*s' for uid %u: uid %u already owns this path\n",
                      (int)rule->v_len, nm_get_vpath(rule), scope->uid, existing->target_uid);
-            mutex_unlock(&nomount_write_mutex);
+            nm_wunlock();
             nm_free_rule(rule);
             return -EEXIST;
         }
@@ -7944,7 +8147,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
              memcmp(nm_get_vpath(existing), nm_get_vpath(rule), rule->v_len) == 0) {
             if (existing->this_dir &&
                 !idr_is_empty(&existing->this_dir->children_idr)) {
-                mutex_unlock(&nomount_write_mutex);
+                nm_wunlock();
                 nm_free_rule(rule);
                 return -EBUSY;
             }
@@ -7973,7 +8176,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
             nm_rule_gen_bump();
         }
         nm_drop_cached_vpath(nm_get_vpath(rule), rule->v_len, NULL);
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
         nm_free_rule(rule);
         return err;
     }
@@ -7987,7 +8190,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         __nomount_delete_child_locked(victim->parent_dir, victim);
     if (unlikely(victim) && victims)
         hlist_add_head(&victim->victim_node, victims);
-    mutex_unlock(&nomount_write_mutex);
+    nm_wunlock();
 
     if (unlikely(victim) && !victims) {
         synchronize_rcu();
@@ -8147,7 +8350,7 @@ static int nomount_nl_del_rule(struct nlattr **attrs)
         int len = nla_len(attr);
         int pos = 0;
 
-        mutex_lock(&nomount_write_mutex);
+        nm_wlock();
         while (pos + 6 <= len) {
             u32 target_uid = get_unaligned((const u32 *)(data + pos));
             u16 vp_len     = get_unaligned((const u16 *)(data + pos + 4));
@@ -8180,7 +8383,7 @@ static int nomount_nl_del_rule(struct nlattr **attrs)
             pos += vp_len;
         }
         nm_rule_gen_bump();
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
     } else if (attrs[NOMOUNT_ATTR_VIRTUAL_PATH]) {
         char *v_path = nla_data(attrs[NOMOUNT_ATTR_VIRTUAL_PATH]);
         int v_len = strnlen(v_path, nla_len(attrs[NOMOUNT_ATTR_VIRTUAL_PATH]));
@@ -8189,11 +8392,11 @@ static int nomount_nl_del_rule(struct nlattr **attrs)
         if (nm_scope_from_attrs(&scope, attrs)) return -EINVAL;
         if (nm_scope_invalid(&scope)) return -EINVAL;
 
-        mutex_lock(&nomount_write_mutex);
+        nm_wlock();
         if (__nomount_del_rule(v_path, v_len, &scope, &r_victims) == -EBUSY)
             busy = true;
         nm_rule_gen_bump();
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
     } else {
         return -EINVAL;
     }
@@ -8215,9 +8418,9 @@ static int nomount_nl_del_rule(struct nlattr **attrs)
 
 static int nomount_nl_clear_rules(void)
 {
-    mutex_lock(&nomount_write_mutex);
+    nm_wlock();
     __nomount_clear_all(false);
-    mutex_unlock(&nomount_write_mutex);
+    nm_wunlock();
     nm_info("Cleared all active rules and UIDs\n");
     return 0;
 }
@@ -8289,11 +8492,11 @@ static int nomount_nl_add_uid(struct nlattr **attrs)
 
     uid = nm_appid_of(nla_get_u32(attrs[NOMOUNT_ATTR_UID]));
 
-    mutex_lock(&nomount_write_mutex);
+    nm_wlock();
     idr_preload(GFP_KERNEL);
     if (idr_find(&nomount_uid_idr, uid)) {
         idr_preload_end();
-        mutex_unlock(&nomount_write_mutex);
+        nm_wunlock();
         return -EEXIST;
     }
     ret = idr_alloc(&nomount_uid_idr, (void *)8, uid, uid + 1, GFP_NOWAIT);
@@ -8306,7 +8509,7 @@ static int nomount_nl_add_uid(struct nlattr **attrs)
     } else {
         ret = (ret == -ENOSPC) ? -EEXIST : -ENOMEM;
     }
-    mutex_unlock(&nomount_write_mutex);
+    nm_wunlock();
 
     return ret;
 }
@@ -8321,7 +8524,7 @@ static int nomount_nl_del_uid(struct nlattr **attrs)
 
     uid = nm_appid_of(nla_get_u32(attrs[NOMOUNT_ATTR_UID]));
 
-    mutex_lock(&nomount_write_mutex);
+    nm_wlock();
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
     if (idr_remove(&nomount_uid_idr, uid)) {
 #else
@@ -8334,7 +8537,7 @@ static int nomount_nl_del_uid(struct nlattr **attrs)
         nm_info("Successfully removed blocked UID: %u\n", uid);
         ret = 0;
     }
-    mutex_unlock(&nomount_write_mutex);
+    nm_wunlock();
 
     return ret;
 }
@@ -8786,9 +8989,9 @@ static void __exit nomount_exit(void)
 
     netlink_kernel_release(nm_nl_sk);
 
-    mutex_lock(&nomount_write_mutex);
+    nm_wlock();
     __nomount_clear_all(true);
-    mutex_unlock(&nomount_write_mutex);
+    nm_wunlock();
 
     rcu_barrier();
 
