@@ -257,8 +257,7 @@ static int nm_ph_scan_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!walk || !nm_ph_vma_hidden(walk->vma))
 		return 0;
 
-	regs->regs[0] = 1;
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	nm_kp_return(regs, 1);
 	return 1;
 }
 
@@ -284,8 +283,7 @@ static int nm_ph_pmd_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!walk || !nm_ph_vma_hidden(walk->vma))
 		return 0;
 
-	regs->regs[0] = (unsigned long)(long)nm_ph_hole(addr, end, walk);
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	nm_kp_return(regs, (unsigned long)(long)nm_ph_hole(addr, end, walk));
 	return 1;
 }
 
@@ -317,8 +315,7 @@ static int nm_ph_show_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!nm_ph_vma_hidden(vma))
 		return 0;
 
-	regs->regs[0] = 0;
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	nm_kp_return(regs, 0);
 	return 1;
 }
 

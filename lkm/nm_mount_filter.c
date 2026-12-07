@@ -45,6 +45,7 @@
 #include "nm_hide.h"
 #include "nm_mount_filter.h"
 #include "nm_oot.h"
+#include "nm_redirect.h"
 #include "nm_engine.h"
 #include "ghost.h"
 
@@ -116,8 +117,7 @@ static int nm_mf_show_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	if (!ghost_hidden_mount((struct vfsmount *)regs->regs[1]))
 		return 0;
-	regs->regs[0] = (unsigned long)SEQ_SKIP;
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	nm_kp_return(regs, (unsigned long)SEQ_SKIP);
 	return 1;
 }
 
@@ -175,8 +175,7 @@ static int nm_mf_reach_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!nm_uid_blocked(__kuid_val(current_uid())) ||
 	    !nm_mf_dentry_module_rooted((struct dentry *)regs->regs[1]))
 		return 0;
-	regs->regs[0] = 0;
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	nm_kp_return(regs, 0);
 	return 1;
 }
 
