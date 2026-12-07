@@ -540,7 +540,7 @@ jobs:
           # panics CFI_CLANG kernels (5.10/5.15) at init. lkm/nomount.ko is the linked module
           # before the strip; with LTO its .o files are bitcode, and names may carry a suffix.
           dis=$("$OD" -dr --no-show-raw-insn lkm/nomount.ko)
-          for fn in nm_oot_lookup_opt nm_ph_hole; do
+          for fn in nm_oot_lookup_opt nm_ph_hole nm_rd_call; do
             body=$(printf '%s\n' "$dis" | awk -v f="$fn" '
               /^[0-9a-f]+ <.*>:$/ { inb = ($0 ~ ("<" f "(\\.[^>]*)?>:$")) }
               inb { print }')

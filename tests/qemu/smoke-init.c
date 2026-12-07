@@ -30,6 +30,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HIDDEN_UID 10123
@@ -500,6 +501,105 @@ static void hidden_pool_checks(int builtin)
 	    n == FIFO_PARKED && e == ENOENT ? "ok" : "bad", n, e);
 }
 
+/* Each call on the hidden /tmp/g/x answers what it does on the never-made /tmp/g/n. */
+static int g_access(const char *x) { return access(x, F_OK); }
+static int g_mkdir(const char *x) { return mkdir(x, 0700); }
+static int g_mknod(const char *x) { return mknod(x, S_IFIFO | 0600, 0); }
+static int g_symlink(const char *x) { return symlink("t", x); }
+static int g_unlink(const char *x) { return unlink(x); }
+static int g_rmdir(const char *x) { return rmdir(x); }
+static int g_rename(const char *x) { return rename(x, "/tmp/g/z"); }
+static int g_link(const char *x) { return link(x, "/tmp/g/z"); }
+
+static int g_slash(const char *x)
+{
+	char b[64];
+	struct stat s;
+
+	snprintf(b, sizeof(b), "%s/", x);
+	return stat(b, &s);
+}
+
+static int g_dot(const char *x)
+{
+	char b[64];
+	int fd;
+
+	snprintf(b, sizeof(b), "/tmp/g/./%s", strrchr(x, '/') + 1);
+	fd = open(b, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 ? -1 : 0;
+}
+
+static void ghost_rows_check(void)
+{
+	static const struct { const char *what; int (*fn)(const char *); } row[] = {
+		{ "access", g_access }, { "stat/", g_slash }, { "mkdir", g_mkdir },
+		{ "mknod", g_mknod }, { "symlink", g_symlink }, { "unlink", g_unlink },
+		{ "rmdir", g_rmdir }, { "rename", g_rename }, { "link", g_link },
+		{ "/./", g_dot },
+	};
+	char got[512] = "";
+	size_t i, o = 0;
+	int bad = 0;
+
+	for (i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+		int p = row[i].fn("/tmp/g/x") ? errno : 0;
+		int n = row[i].fn("/tmp/g/n") ? errno : 0;
+
+		if (p != n) {
+			bad++;
+			o += snprintf(got + o, sizeof(got) - o, " %s %d/%d", row[i].what, p, n);
+			if (o >= sizeof(got))
+				o = sizeof(got) - 1;
+		}
+	}
+	say("%s ghost_rows_hidden %zu rows, %d differ (hidden/never errno):%s", bad ? "bad" : "ok",
+	    sizeof(row) / sizeof(row[0]), bad, got);
+}
+
+/* access() of a hidden path while more threads than a kretprobe pool holds walk paths. */
+#define FLOOD_THREADS 600
+static volatile int flood_stop;
+static char flood_path[4000];
+
+static void *flood_spin(void *a)
+{
+	(void)a;
+	__sync_fetch_and_add(&parked, 1);
+	while (!flood_stop)
+		access(flood_path, F_OK);
+	return NULL;
+}
+
+static void flood_check(void)
+{
+	static pthread_t t[FLOOD_THREADS];
+	long tries = 0, leaks = 0;
+	size_t o = 0;
+	time_t end;
+	int n, i;
+
+	flood_path[o++] = '/';
+	while (o + 10 < sizeof(flood_path)) {
+		flood_path[o++] = '.';
+		flood_path[o++] = '/';
+	}
+	strcpy(flood_path + o, "tmp");
+	flood_stop = 0;
+	n = park(t, FLOOD_THREADS, flood_spin);
+	for (end = time(NULL) + 5; time(NULL) < end; tries++)
+		if (access("/tmp/g/x", F_OK) == 0)
+			leaks++;
+	flood_stop = 1;
+	for (i = 0; i < FLOOD_THREADS; i++)
+		if (t[i])
+			pthread_join(t[i], NULL);
+	say("%s flood_hidden %d threads, access of a hidden path 0 in %ld of %ld tries",
+	    n == FLOOD_THREADS && tries && !leaks ? "ok" : "bad", n, leaks, tries);
+}
+
 /* The ghost open guard: a spelling no rule names (`//`) still resolves to a hidden file, and
  * refusing it must leave no trace: no inotify event, no truncation. And a directory a
  * concealed uid owns is absent to stat and to open(O_PATH) alike. */
@@ -582,6 +682,8 @@ static void hidden_ghost_checks(void)
 		close(fd);
 	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
 	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
+	ghost_rows_check();
+	flood_check();
 }
 
 /* What a uid on the hide list sees, from a child that has dropped to it. */
@@ -807,7 +909,9 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "opath_owner_hidden",
 					builtin ? NULL : "ghost_creat_hidden",
 					builtin ? NULL : "owner_errno_hidden",
-					builtin ? NULL : "ghost_unsearchable_hidden" };
+					builtin ? NULL : "ghost_unsearchable_hidden",
+					builtin ? NULL : "ghost_rows_hidden",
+					builtin ? NULL : "flood_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
