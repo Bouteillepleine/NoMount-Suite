@@ -31,7 +31,7 @@ static inline void nm_kp_return(struct pt_regs *regs, unsigned long val)
 #ifdef PSR_BTYPE_MASK
 	regs->pstate &= ~PSR_BTYPE_MASK;
 #endif
-	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	instruction_pointer_set(regs, regs->regs[30]);
 }
 
 #endif
