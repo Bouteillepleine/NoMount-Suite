@@ -1175,11 +1175,12 @@ static size_t nm_gp_comp_end(const char *name, size_t len, unsigned int k)
 }
 
 /* Is the deepest prefix of name that resolves hidden? A prefix resolves only if every
- * shorter one does, so it is found by bisection. */
-static bool nm_gp_stop_hidden(int dfd, const char *name, struct path *root)
+ * shorter one does, so it is found by bisection. last is the call's own LOOKUP_FOLLOW for
+ * the final component: a symlink there it did not follow is the object it found. */
+static bool nm_gp_stop_hidden(int dfd, const char *name, struct path *root, unsigned int last)
 {
 	size_t len = strnlen(name, PATH_MAX), end, i;
-	unsigned int lo = 0, hi = 0, mid;
+	unsigned int lo = 0, hi = 0, mid, all;
 	struct path best = {}, p;
 	bool hidden = false;
 	char *buf;
@@ -1189,6 +1190,9 @@ static bool nm_gp_stop_hidden(int dfd, const char *name, struct path *root)
 	for (i = 0; i < len; i++)
 		if (name[i] != '/' && (i + 1 == len || name[i + 1] == '/'))
 			hi++;
+	all = hi;
+	if (name[len - 1] == '/')
+		last = LOOKUP_FOLLOW;
 	buf = kmalloc(len + 1, GFP_KERNEL);
 	if (!buf)
 		return false;
@@ -1197,7 +1201,7 @@ static bool nm_gp_stop_hidden(int dfd, const char *name, struct path *root)
 		end = nm_gp_comp_end(name, len, mid);
 		memcpy(buf, name, end);
 		buf[end] = '\0';
-		if (nm_gp_raw_lookup(dfd, buf, LOOKUP_FOLLOW, root, &p)) {
+		if (nm_gp_raw_lookup(dfd, buf, mid == all ? last : LOOKUP_FOLLOW, root, &p)) {
 			hi = mid - 1;
 			continue;
 		}
@@ -1233,7 +1237,7 @@ static int nm_gp_gone(int dfd, const char *name, bool *ro)
 	int r = 0, err = nm_gp_raw_lookup(dfd, name, 0, NULL, &p);
 
 	if (err)
-		return nm_gp_found_err(err) && nm_gp_stop_hidden(dfd, name, NULL) ? -ENOENT : 0;
+		return nm_gp_found_err(err) && nm_gp_stop_hidden(dfd, name, NULL, 0) ? -ENOENT : 0;
 	if (nm_gp_path_hidden(&p)) {
 		r = nm_gp_last_dot(name) || nm_gp_parent_hidden(&p) ? -ENOENT : 1;
 		*ro = nm_gp_path_ro(&p);
@@ -1291,11 +1295,47 @@ static char *nm_gp_ucopy(const char __user *u)
 	return NULL;
 }
 
-/* do_unlinkat, do_rmdir and do_renameat2 still take the user's strings on older 5.10 builds. */
+/* do_unlinkat, do_rmdir and do_renameat2 take the user's strings on 5.10 before the io_uring
+ * backport (5.10.107) and struct filename after it (5.10.272), so one build meets both. Each
+ * says which by calling getname itself or not, read once at arm time: an argument's value
+ * cannot say, since a bad user pointer can hold a kernel address. */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-#define NM_GP_UNAME(p) ((unsigned long)(p) < PAGE_OFFSET)
+static struct nm_rd * const nm_gp_abi_rd[] = { &nm_gp_rd_unlink, &nm_gp_rd_rmdir,
+					       &nm_gp_rd_rename };
+static bool nm_gp_abi_user[ARRAY_SIZE(nm_gp_abi_rd)];
+
+static bool nm_gp_rd_user(const struct nm_rd *rd)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(nm_gp_abi_rd); i++)
+		if (rd == nm_gp_abi_rd[i])
+			return nm_gp_abi_user[i];
+	return false;
+}
+
+static bool nm_gp_rd_abi_known(const struct nm_rd *rd)
+{
+	static const char * const gn[] = { "getname", "getname_flags" };
+	unsigned long at, m;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(nm_gp_abi_rd); i++)
+		if (rd == nm_gp_abi_rd[i])
+			break;
+	if (i == ARRAY_SIZE(nm_gp_abi_rd))
+		return true;
+	m = nm_gp_scan(rd->sym, gn, ARRAY_SIZE(gn), &at, true);
+	nm_gp_abi_user[i] = m != 0;
+	return at != 0;
+}
+
+/* A struct filename is kernel memory; anything else passes through untouched. */
+#define NM_GP_KNAME(p) ((unsigned long)(p) >= PAGE_OFFSET)
 #else
-#define NM_GP_UNAME(p) false
+static bool nm_gp_rd_user(const struct nm_rd *rd) { return false; }
+static bool nm_gp_rd_abi_known(const struct nm_rd *rd) { return true; }
+#define NM_GP_KNAME(p) true
 #endif
 
 static bool nm_gp_gate(struct pt_regs *regs)
@@ -1315,7 +1355,7 @@ static int nm_gp_lookup_rd(int dfd, struct filename *name, unsigned int flags,
 		path_put(path);
 		err = -ENOENT;
 	} else if (nm_gp_found_err(err) && !IS_ERR_OR_NULL(name) &&
-		   nm_gp_stop_hidden(dfd, name->name, root)) {
+		   nm_gp_stop_hidden(dfd, name->name, root, flags & LOOKUP_FOLLOW)) {
 		err = -ENOENT;
 	}
 	nm_gp_release(name);
@@ -1342,7 +1382,7 @@ static int nm_gp_upa_rd(int dfd, const char __user *uname, unsigned int flags,
 		path_put(path);
 		err = -ENOENT;
 	} else if (nm_gp_found_err(err) && (buf = nm_gp_ucopy(uname))) {
-		if (nm_gp_stop_hidden(dfd, buf, NULL))
+		if (nm_gp_stop_hidden(dfd, buf, NULL, flags & LOOKUP_FOLLOW))
 			err = -ENOENT;
 		kfree(buf);
 	}
@@ -1365,7 +1405,8 @@ static int nm_gp_kp_rd(const char *name, unsigned int flags, struct path *path)
 	if (!err && nm_gp_path_hidden(path)) {
 		path_put(path);
 		err = -ENOENT;
-	} else if (nm_gp_found_err(err) && name && nm_gp_stop_hidden(AT_FDCWD, name, NULL)) {
+	} else if (nm_gp_found_err(err) && name &&
+		   nm_gp_stop_hidden(AT_FDCWD, name, NULL, flags & LOOKUP_FOLLOW)) {
 		err = -ENOENT;
 	}
 	nm_rd_leave();
@@ -1422,9 +1463,10 @@ static struct dentry *nm_gp_create_rd(int dfd, struct filename *name, struct pat
 
 static long nm_gp_remove(struct nm_rd *rd, int dfd, struct filename *name)
 {
-	bool user = NM_GP_UNAME(name), ro = false;
+	bool user = nm_gp_rd_user(rd), ro = false;
 	char *buf = user ? nm_gp_ucopy((const char __user *)name) : NULL;
-	const char *s = user ? buf : IS_ERR_OR_NULL(name) ? NULL : name->name;
+	const char *s = user ? buf :
+			IS_ERR_OR_NULL(name) || !NM_GP_KNAME(name) ? NULL : name->name;
 	int r = s ? nm_gp_gone(dfd, s, &ro) : 0;
 
 	kfree(buf);
@@ -1502,14 +1544,14 @@ static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct
 	int r = 0;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-	if (NM_GP_UNAME(from)) {
+	if (nm_gp_rd_user(&nm_gp_rd_rename)) {
 		r = nm_gp_rename_user(olddfd, (const char __user *)from, newdfd,
 				      (const char __user *)to, flags);
 		nm_rd_leave();
 		return r;
 	}
 #endif
-	if (!IS_ERR_OR_NULL(from) && nm_gp_rename_flags_ok(flags))
+	if (!IS_ERR_OR_NULL(from) && NM_GP_KNAME(from) && nm_gp_rename_flags_ok(flags))
 		r = nm_gp_gone(olddfd, from->name, &ro);
 	if (r == 1) {
 		fake = nm_gp_absent_name(from->name);
@@ -1531,6 +1573,13 @@ static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct
 	return r;
 }
 
+/* open() follows a final symlink unless O_NOFOLLOW, or O_CREAT|O_EXCL, says not to. */
+static unsigned int nm_gp_open_follow(const struct nm_gp_open_ctx *ctx)
+{
+	return ctx->oflags & O_NOFOLLOW ||
+	       (ctx->oflags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) ? 0 : LOOKUP_FOLLOW;
+}
+
 /* A failed open the name rules missed (a relative name, a symlinked prefix): what it
  * answers when the walk stopped on something hidden. */
 static struct file *nm_gp_open_stop(struct nm_gp_open_ctx *ctx, int dfd, const char *name,
@@ -1539,7 +1588,8 @@ static struct file *nm_gp_open_stop(struct nm_gp_open_ctx *ctx, int dfd, const c
 	long err = PTR_ERR(f);
 
 	if (!IS_ERR(f) || ctx->hide || !name || dfd == INT_MIN || err == -ENOENT ||
-	    nm_gp_errno_is_about_the_call(err) || !nm_gp_stop_hidden(dfd, name, NULL))
+	    nm_gp_errno_is_about_the_call(err) ||
+	    !nm_gp_stop_hidden(dfd, name, NULL, nm_gp_open_follow(ctx)))
 		return f;
 	return ERR_PTR(nm_gp_fail_answer(ctx, err, NULL));
 }
@@ -1932,7 +1982,7 @@ static void nm_gp_rd_init(enum nm_gp_open_site site, bool *open, bool *lookup, i
 	for (i = 0; i < NM_GP_RD_NEW; i++) {
 		struct nm_rd *rd = nm_gp_rds[ARRAY_SIZE(nm_gp_rds) - NM_GP_RD_NEW + i];
 
-		if (ready && nm_gp_rd_try(rd, reach[i].hosts, reach[i].n))
+		if (ready && nm_gp_rd_abi_known(rd) && nm_gp_rd_try(rd, reach[i].hosts, reach[i].n))
 			(*armed)++;
 		else
 			pr_warn("nomount: ghost guard: cannot redirect %s. %s.\n", rd->sym, surface[i]);

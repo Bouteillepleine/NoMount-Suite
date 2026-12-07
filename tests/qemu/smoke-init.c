@@ -556,6 +556,15 @@ static int g_excl(const char *x)
 	return fd < 0 ? -1 : 0;
 }
 
+static int g_open(const char *x, int fl)
+{
+	int fd = open(x, fl | O_CLOEXEC, 0600);
+
+	if (fd >= 0)
+		close(fd);
+	return fd < 0 ? -1 : 0;
+}
+
 static void ghost_rows_check(void)
 {
 	static const struct { const char *what; int (*fn)(const char *); } row[] = {
@@ -591,8 +600,25 @@ static void ghost_rows_check(void)
 				o = sizeof(got) - 1;
 		}
 	}
+	/* A symlink to the hidden name is what an open that does not follow it finds. */
+	{
+		static const int fl[] = { O_RDONLY | O_NOFOLLOW, O_WRONLY | O_CREAT | O_EXCL,
+					  O_RDONLY | O_DIRECTORY | O_NOFOLLOW };
+
+		for (i = 0; i < sizeof(fl) / sizeof(fl[0]); i++) {
+			int p = g_open("/tmp/gl/lh", fl[i]) ? errno : 0;
+			int n = g_open("/tmp/gl/ln", fl[i]) ? errno : 0;
+
+			if (p != n) {
+				bad++;
+				o += snprintf(got + o, sizeof(got) - o, " link%zu %d/%d", i, p, n);
+				if (o >= sizeof(got))
+					o = sizeof(got) - 1;
+			}
+		}
+	}
 	say("%s ghost_rows_hidden %zu rows, %d differ (hidden/never errno):%s", bad ? "bad" : "ok",
-	    sizeof(row) / sizeof(row[0]) + 1, bad, got);
+	    sizeof(row) / sizeof(row[0]) + 4, bad, got);
 }
 
 /* access() of a hidden path while more threads than a kretprobe pool holds walk paths. */
@@ -858,6 +884,9 @@ static void hidden_checks(int builtin)
 				say("NMSMOKE INFO write /tmp/g/x: %s", strerror(errno));
 			close(fd);
 		}
+		mkdir("/tmp/gl", 0755);
+		if (symlink("/tmp/g/x", "/tmp/gl/lh") || symlink("/tmp/g/n", "/tmp/gl/ln"))
+			say("NMSMOKE INFO symlink in /tmp/gl: %s", strerror(errno));
 		mkdir("/tmp/own", 0755);
 		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
 			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
