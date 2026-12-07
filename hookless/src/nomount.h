@@ -6,6 +6,7 @@
 #include <linux/list.h>
 #include <linux/hashtable.h>
 #include <linux/atomic.h>
+#include <linux/seqlock.h>
 #include <linux/file.h>
 #include <net/sock.h>
 #include <net/genetlink.h>
@@ -140,11 +141,24 @@ struct nm_scope_copy {
 /* A stock inode's fileattr answer, kept for an inode that has no stock counterpart to
  * forward to. Two answers, because overlayfs gates FSGETXATTR and GETFLAGS differently
  * (ovl_security_fileattr keys on fsx_valid): [0] for GETFLAGS, [1] for FSGETXATTR. */
+/* Before 5.11 a kernel buffer can be handed to ->unlocked_ioctl under set_fs(). */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+#define NM_IOC_FLAGS_VALUE 1
+#endif
+
 struct nm_fa_sample {
     bool known;
     int err[2];
 #ifdef NM_HAVE_FILEATTR
     nm_fattr_t fa[2];
+#endif
+    /* The stock file's ->unlocked_ioctl: which of GETVERSION, GETFLAGS, FSGETXATTR it
+     * answers ENOTTY, and its GETFLAGS value. */
+    bool ioc_known;
+    u8 ioc_enotty;
+#ifdef NM_IOC_FLAGS_VALUE
+    bool ioc_has_flags;
+    int ioc_flags;
 #endif
 };
 
@@ -214,6 +228,16 @@ struct nomount_child_node {
 
 struct nm_rlist;
 
+/* What a served stat of a hijacked directory is told, for one caller class. */
+struct nm_hsz {
+    u32 seq;
+    bool valid;
+    bool esz;
+    int nld;
+    s32 szd;
+    loff_t esize;
+};
+
 struct nomount_dir_node {
     struct idr children_idr;
     DECLARE_HASHTABLE(children_ht, NM_CHILD_HT_BITS);
@@ -235,6 +259,9 @@ struct nomount_dir_node {
     struct nm_rlist *rlist;
     u64 bloom_mask;
     bool has_public;
+    /* [hide-listed caller]: reused while nm_tree_seq still reads hsz.seq (engine-oracles-12). */
+    seqlock_t hsz_lock;
+    struct nm_hsz hsz[2];
     atomic_t refcount;
     struct rcu_head rcu;
     union {
@@ -300,9 +327,11 @@ static const struct file_operations nm_file_fops_mmap_prepare_thp;
 #endif
 static const struct file_operations nm_file_fops;
 static const struct file_operations nm_file_fops_thp;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 static const struct file_operations nm_file_fops_nodio;
 static const struct file_operations nm_file_fops_thp_nodio;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+static const struct file_operations nm_file_fops_mmap_prepare_nodio;
+static const struct file_operations nm_file_fops_mmap_prepare_thp_nodio;
 #endif
 static const struct inode_operations nm_file_iops;
 static const struct file_operations nm_dir_fops;
