@@ -65,6 +65,9 @@
 #include <linux/atomic.h>
 #include <linux/slab.h>
 #include <linux/random.h>
+#include <linux/seq_file.h>
+#include <linux/ptrace.h>
+#include <linux/ctype.h>
 #include <asm/unistd.h>
 
 #include "ghost.h"
@@ -1351,6 +1354,28 @@ static struct nm_rd nm_gp_rd_upa = {
 	.wrapper = nm_gp_upa_rd, .gate = nm_gp_gate,
 };
 
+static struct nm_rd nm_gp_rd_kp;
+
+/* kern_path, where LTO inlined filename_lookup into it (OPlus 6.1): unix_find_other's lookup. */
+static int nm_gp_kp_rd(const char *name, unsigned int flags, struct path *path)
+{
+	int err = (int)nm_rd_call(nm_gp_rd_kp.orig, (unsigned long)name, flags,
+				  (unsigned long)path, 0, 0);
+
+	if (!err && nm_gp_path_hidden(path)) {
+		path_put(path);
+		err = -ENOENT;
+	} else if (nm_gp_found_err(err) && name && nm_gp_stop_hidden(AT_FDCWD, name, NULL)) {
+		err = -ENOENT;
+	}
+	nm_rd_leave();
+	return err;
+}
+
+static struct nm_rd nm_gp_rd_kp = {
+	.sym = "kern_path", .wrapper = nm_gp_kp_rd, .gate = nm_gp_gate,
+};
+
 /* EEXIST for a hidden name: what creating it answers with it absent. */
 static int nm_gp_exists_err(int dfd, const char *name, unsigned int lookup_flags)
 {
@@ -1536,6 +1561,15 @@ static int nm_gp_open_dfd(const struct filename *fn)
 	return (int)u->orig_x0;
 }
 
+/* fail_answer's EACCES where no inode told it the mount: the name does. */
+static struct file *nm_gp_ro_answer(struct file *f, struct file *g, int dfd, const char *name)
+{
+	if (g != f && g == ERR_PTR(-EACCES) && IS_ERR(f) && name && dfd != INT_MIN &&
+	    nm_gp_exists_err(dfd, name, LOOKUP_DIRECTORY) == -EROFS)
+		return ERR_PTR(-EROFS);
+	return g;
+}
+
 static struct file *nm_gp_filp_rd(int dfd, struct filename *pathname, const void *op)
 {
 	struct nm_gp_open_ctx ctx = {};
@@ -1549,6 +1583,7 @@ static struct file *nm_gp_filp_rd(int dfd, struct filename *pathname, const void
 	g = answer ? nm_gp_open_answer(&ctx, f) : f;
 	if (g == f)
 		g = nm_gp_open_stop(&ctx, dfd, ctx.name, f);
+	g = nm_gp_ro_answer(f, g, dfd, ctx.name);
 	nm_rd_leave();
 	return g;
 }
@@ -1570,6 +1605,8 @@ static struct file *nm_gp_pathat_rd(void *nd, const void *op, unsigned int flags
 		g = answer ? nm_gp_open_answer(&ctx, f) : nm_gp_own_answer(&ctx, f);
 		if (g == f && fn)
 			g = nm_gp_open_stop(&ctx, nm_gp_open_dfd(fn), fn->name, f);
+		if (fn)
+			g = nm_gp_ro_answer(f, g, nm_gp_open_dfd(fn), fn->name);
 	}
 	nm_rd_leave();
 	return g;
@@ -1590,6 +1627,57 @@ static bool nm_gp_pathat_gate(struct pt_regs *regs)
 		nm_gp_nd_learn(nd, (unsigned int)regs->regs[2]);
 	return nm_gp_gate(regs);
 }
+
+/* In tree (ghost_tracer_hidden) a root tracer reads as TracerPid 0 to a hidden caller. */
+static bool nm_gp_root_traced(struct task_struct *task)
+{
+	struct task_struct *tracer;
+	bool root;
+
+	rcu_read_lock();
+	tracer = ptrace_parent(task);
+	root = tracer && uid_eq(__task_cred(tracer)->uid, GLOBAL_ROOT_UID);
+	rcu_read_unlock();
+	return root;
+}
+
+static void nm_gp_zero_tracerpid(struct seq_file *m, size_t from)
+{
+	static const char key[] = "\nTracerPid:\t";
+	size_t k = sizeof(key) - 1, i, d;
+
+	for (i = from; i + k < m->count; i++) {
+		if (memcmp(m->buf + i, key, k))
+			continue;
+		i += k;
+		for (d = i; d < m->count && isdigit(m->buf[d]); d++)
+			;
+		if (d > i + 1 || (d > i && m->buf[i] != '0')) {
+			m->buf[i] = '0';
+			memmove(m->buf + i + 1, m->buf + d, m->count - d);
+			m->count -= d - i - 1;
+		}
+		return;
+	}
+}
+
+static struct nm_rd nm_gp_rd_status;
+
+static int nm_gp_status_rd(struct seq_file *m, void *ns, void *pid, struct task_struct *task)
+{
+	size_t from = m->count;
+	int r = (int)nm_rd_call(nm_gp_rd_status.orig, (unsigned long)m, (unsigned long)ns,
+				(unsigned long)pid, (unsigned long)task, 0);
+
+	if (!r && !seq_has_overflowed(m) && nm_gp_root_traced(task))
+		nm_gp_zero_tracerpid(m, from);
+	nm_rd_leave();
+	return r;
+}
+
+static struct nm_rd nm_gp_rd_status = {
+	.sym = "proc_pid_status", .wrapper = nm_gp_status_rd, .gate = nm_gp_gate,
+};
 
 static struct nm_rd nm_gp_rd_create = {
 	.sym = "filename_create", .wrapper = nm_gp_create_rd, .gate = nm_gp_gate,
@@ -1634,8 +1722,15 @@ static bool nm_gp_rd_ready(void)
 /* filename_lookup stays live for kern_path and linkat even where the lookup syscalls inline it. */
 static bool nm_gp_rd_lookup_init(void)
 {
+	static const char * const kp[] = { "kern_path" };
 	bool fl = !nm_rd_arm(&nm_gp_rd_lookup);
 
+	if (!fl || !nm_gp_reached(kp, 1, "filename_lookup")) {
+		if (nm_rd_arm(&nm_gp_rd_kp))
+			pr_warn("nomount: ghost guard: cannot redirect kern_path. connect() to a hidden unix path still answers as if it exists.\n");
+		else
+			nm_say("nomount: ghost guard: kern_path does not reach filename_lookup on this kernel; redirected it\n");
+	}
 	if (fl && nm_gp_reached(nm_gp_upa_hosts, ARRAY_SIZE(nm_gp_upa_hosts), "filename_lookup"))
 		return true;
 	nm_gp_rd_upa.sym = nm_oot_lookup_opt("user_path_at_empty") ? "user_path_at_empty" :
@@ -1648,9 +1743,9 @@ static bool nm_gp_rd_lookup_init(void)
 }
 
 static struct nm_rd * const nm_gp_rds[] = { &nm_gp_rd_open, &nm_gp_rd_lookup, &nm_gp_rd_upa,
-					    &nm_gp_rd_create, &nm_gp_rd_unlink, &nm_gp_rd_rmdir,
-					    &nm_gp_rd_rename };
-#define NM_GP_RD_NEW 4	/* create, unlink, rmdir, rename: no kretprobe behind them */
+					    &nm_gp_rd_kp, &nm_gp_rd_create, &nm_gp_rd_unlink,
+					    &nm_gp_rd_rmdir, &nm_gp_rd_rename, &nm_gp_rd_status };
+#define NM_GP_RD_NEW 5	/* create, unlink, rmdir, rename, status: no kretprobe behind them */
 #endif
 
 /* maxactive is the number of concurrent in-flight calls a kretprobe can shadow.
@@ -1810,12 +1905,14 @@ static void nm_gp_rd_init(enum nm_gp_open_site site, bool *open, bool *lookup, i
 		"unlink() of a hidden name still answers as if it exists",
 		"rmdir() of a hidden name still answers as if it exists",
 		"rename() of a hidden name still answers as if it exists",
+		"a root tracer still shows as TracerPid to a hidden app",
 	};
 	static const struct { const char * const *hosts; size_t n; } reach[NM_GP_RD_NEW] = {
 		{ nm_gp_mk_hosts, ARRAY_SIZE(nm_gp_mk_hosts) },
 		{ nm_gp_unl_hosts, ARRAY_SIZE(nm_gp_unl_hosts) },
 		{ nm_gp_unl_hosts, ARRAY_SIZE(nm_gp_unl_hosts) },
 		{ nm_gp_ren_hosts, ARRAY_SIZE(nm_gp_ren_hosts) },
+		{ NULL, 0 },
 	};
 	bool ready = nm_gp_rd_ready();
 	size_t i;

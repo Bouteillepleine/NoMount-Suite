@@ -7,7 +7,7 @@
 obj-m += nomount.o
 nomount-y := nomount_lkm.o nm_oot.o nm_redirect.o nm_defer.o nm_maps_spoof.o nm_xattr_guard.o nm_mount_filter.o nm_ghost_probes.o ghost.o nm_pathhide_probes.o nm_hide.o nm_size_probes.o
 
-# pathhide.c is vendored byte-identical from the in-tree tree, which targets
+# pathhide.c is derived from the in-tree file, which targets
 # 5.10 and newer, which is also where pagemap_pte_hole() has the argument list
 # nm_ph_hole() calls it with. Below that it is left out and
 # nm_pathhide_probes.c compiles to stubs instead - see the note there.

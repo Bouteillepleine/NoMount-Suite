@@ -18,11 +18,15 @@ nm_lkm_kmi() { _ka=$(nm_lkm_akver); [ -n "$_ka" ] && echo "$_ka-$(nm_lkm_kver)";
 
 # ko-loader resolves the module's imports out of kallsyms. With kptr_restrict hiding the
 # addresses every one reads as 0, and the module's init calls through a null pointer.
-# ko-loader lowers kptr_restrict for its own read, so this one does too.
+# ko-loader lowers kptr_restrict for its own read, so this one does too: 1 shows them to
+# root only, 0 shows every reader and is the fallback where 1 still reads zeros.
 nm_lkm_kallsyms_ok() {
 	_kr=$(cat "$NM_LKM_KPTR" 2>/dev/null)
-	case "$_kr" in 1|2) echo 0 > "$NM_LKM_KPTR" 2>/dev/null ;; esac
-	_ka=$(head -n 1 "$NM_LKM_KALLSYMS" 2>/dev/null | cut -d' ' -f1)
+	for _kw in 1 0; do
+		case "$_kr" in 1|2) echo "$_kw" > "$NM_LKM_KPTR" 2>/dev/null ;; esac
+		_ka=$(head -n 1 "$NM_LKM_KALLSYMS" 2>/dev/null | cut -d' ' -f1)
+		case "$_ka" in ''|*[!0]*) break ;; esac
+	done
 	case "$_kr" in 1|2) echo "$_kr" > "$NM_LKM_KPTR" 2>/dev/null ;; esac
 	case "$_ka" in ''|*[!0]*) [ -n "$_ka" ] ;; *) return 1 ;; esac
 }

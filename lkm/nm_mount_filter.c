@@ -12,17 +12,14 @@
  * bind.
  *
  * In-tree this is a guard patched into the three show handlers of
- * fs/proc_namespace.c. Out-of-tree there is nothing to patch, so those handlers
- * are kretprobed and their return value is rewritten to SEQ_SKIP. That is the
- * SAME contract the in-tree guard uses rather than a trick around it: seq_file
- * documents "returning SEQ_SKIP means discard this element and move on", and it
- * performs the truncation itself -- m->count is reset to 0 on the first-record
- * path and to the saved offset inside the fill loop. Nothing here touches
- * seq_file internals; only the return register is written, so a record erased
- * this way is byte-identical to one the in-tree guard skipped.
+ * fs/proc_namespace.c. Out-of-tree there is nothing to patch, so a kprobe on each
+ * handler's entry returns SEQ_SKIP for a hidden record before it prints anything
+ * (x0 set, pc to x30), the same early return the in-tree guard makes. seq_file
+ * documents "returning SEQ_SKIP means discard this element and move on", so a
+ * record erased this way is byte-identical to one the in-tree guard skipped. No
+ * kretprobe instance is held, so no number of concurrent readers turns it off.
  *
- * The decision is taken in the entry handler because that is the only point
- * where the arguments are still live: x0 is the seq_file, x1 the vfsmount. The
+ * The decision is taken at entry, where the arguments are live: x0 is the seq_file, x1 the vfsmount. The
  * uid gate is tested first so an unblocked reader costs one comparison and
  * never renders a path -- that matters, because these handlers run once per
  * mount per read, and a mount table is a couple of hundred lines. That ordering
@@ -57,10 +54,6 @@
  * nm_engine.h with the other two engine symbols, and pinned there; it used to be
  * hand-declared here, which no build could have caught going wrong. */
 
-struct nm_mf_ctx {
-	bool hide;
-};
-
 /* Long enough for a module bind root with room to spare. A path that does not
  * fit fails open -- the line stays visible, which is the pre-filter status quo
  * and never worse than it. */
@@ -69,7 +62,7 @@ struct nm_mf_ctx {
 /* A bind out of the userdata f2fs renders as /adb/modules/... because that
  * filesystem's root is presented at /data; /data/adb/modules/ covers layouts that
  * render it in full. Whether matching those two spellings can over-hide depends on
- * what the dentry is: see nm_mf_reach_entry(), now the only caller.
+ * what the dentry is: see nm_mf_reach_pre(), now the only caller.
  *
  * Deliberately NOT shared with the mountinfo handlers any more -- they go through
  * ghost_hidden_mount(), which consults the live rule table as well. This one stays
@@ -109,7 +102,7 @@ static bool nm_mf_dentry_module_rooted(struct dentry *dentry)
  *
  * Two things improve as a side effect: the path renders into ghost's per-cpu PATH_MAX
  * buffer instead of a 256-byte stack buffer, so fewer long paths fail open, and a
- * kretprobe entry handler stops putting 256 bytes on the stack. Context is unchanged:
+ * probe handler stops putting 256 bytes on the stack. Context is unchanged:
  * get_cpu_ptr() disables preemption where it is already disabled, dentry_path_raw()
  * takes a seqlock, and the table read is under rcu_read_lock(). No sleeping lock.
  *
@@ -119,21 +112,13 @@ static bool nm_mf_dentry_module_rooted(struct dentry *dentry)
  * patch set, which is not in this tree, so whether IT calls this predicate cannot be
  * checked from here. Either way this handler should.
  */
-static int nm_mf_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+static int nm_mf_show_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	struct nm_mf_ctx *ctx = (struct nm_mf_ctx *)ri->data;
-
-	ctx->hide = ghost_hidden_mount((struct vfsmount *)regs->regs[1]);
-	return 0;
-}
-
-static int nm_mf_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct nm_mf_ctx *ctx = (struct nm_mf_ctx *)ri->data;
-
-	if (ctx->hide)
-		regs->regs[0] = (unsigned long)SEQ_SKIP;
-	return 0;
+	if (!ghost_hidden_mount((struct vfsmount *)regs->regs[1]))
+		return 0;
+	regs->regs[0] = (unsigned long)SEQ_SKIP;
+	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	return 1;
 }
 
 /* statmount(2) and listmount(2), 6.8 and newer, do not go anywhere near the three
@@ -167,8 +152,8 @@ static int nm_mf_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * itself. Narrower than the record it removes, and not closed.
  *
  * Owed: a kretprobe on __arm64_sys_statmount rewriting -EPERM to -ENOENT when this
- * handler forced false for the current task (a per-task flag cleared in
- * nm_mf_reach_ret), behind the same nm_mf_statmount_present() gate; plus
+ * handler forced false for the current task (a per-task flag set in
+ * nm_mf_reach_pre), behind the same nm_mf_statmount_present() gate; plus
  * tests/statmount-probe.c sweeping the ids listmount did NOT return and requiring
  * ENOENT for all of them. Not written yet: it needs the 6.8+ device the sweep runs on,
  * and a guess at the errno here would be a second claim nobody measured.
@@ -183,58 +168,26 @@ static int nm_mf_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * for fs/pnode.c, this arms and never fires. Nothing detects that from here, which is
  * why the probe script exists: run it as a hide-listed uid and require "verdict: clean".
  */
-static int nm_mf_reach_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+/* bool, so w0; writing x0 clears it. "Not reachable from your root" is the kernel's own
+ * verb for this, the same way SEQ_SKIP is for a seq_file row. */
+static int nm_mf_reach_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	struct nm_mf_ctx *ctx = (struct nm_mf_ctx *)ri->data;
-
-	ctx->hide = nm_uid_blocked(__kuid_val(current_uid())) &&
-		    nm_mf_dentry_module_rooted((struct dentry *)regs->regs[1]);
-	return 0;
-}
-
-static int nm_mf_reach_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct nm_mf_ctx *ctx = (struct nm_mf_ctx *)ri->data;
-
-	/* bool, so w0; writing x0 clears it. "Not reachable from your root" is the
-	 * kernel's own verb for this, the same way SEQ_SKIP is for a seq_file row. */
-	if (ctx->hide)
-		regs->regs[0] = 0;
-	return 0;
+	if (!nm_uid_blocked(__kuid_val(current_uid())) ||
+	    !nm_mf_dentry_module_rooted((struct dentry *)regs->regs[1]))
+		return 0;
+	regs->regs[0] = 0;
+	instruction_pointer_set(regs, procedure_link_pointer(regs));
+	return 1;
 }
 
 /* One probe per mount-table surface. mountinfo is the one that carries the
  * root field and so the one an oracle actually reads; mounts and mountstats are
  * covered so the three cannot be played against each other. */
-static struct kretprobe nm_mf_krp[] = {
-	{
-		.kp.symbol_name = "show_mountinfo",
-		.entry_handler  = nm_mf_entry,
-		.handler        = nm_mf_ret,
-		.data_size      = sizeof(struct nm_mf_ctx),
-		.maxactive      = 64,
-	},
-	{
-		.kp.symbol_name = "show_vfsmnt",
-		.entry_handler  = nm_mf_entry,
-		.handler        = nm_mf_ret,
-		.data_size      = sizeof(struct nm_mf_ctx),
-		.maxactive      = 64,
-	},
-	{
-		.kp.symbol_name = "show_vfsstat",
-		.entry_handler  = nm_mf_entry,
-		.handler        = nm_mf_ret,
-		.data_size      = sizeof(struct nm_mf_ctx),
-		.maxactive      = 64,
-	},
-	{
-		.kp.symbol_name = "is_path_reachable",
-		.entry_handler  = nm_mf_reach_entry,
-		.handler        = nm_mf_reach_ret,
-		.data_size      = sizeof(struct nm_mf_ctx),
-		.maxactive      = 64,
-	},
+static struct kprobe nm_mf_kp[] = {
+	{ .symbol_name = "show_mountinfo",    .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "show_vfsmnt",       .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "show_vfsstat",      .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "is_path_reachable", .pre_handler = nm_mf_reach_pre },
 };
 
 /* The statmount arm is the only one with a runtime gate. Arming it on a kernel
@@ -254,14 +207,14 @@ static const char * const nm_mf_surface[] = {
 	"statmount(2)/listmount(2) keep handing over a module-rooted bind",
 };
 
-static bool nm_mf_armed[ARRAY_SIZE(nm_mf_krp)];
+static bool nm_mf_armed[ARRAY_SIZE(nm_mf_kp)];
 
 int nm_mount_filter_init(void)
 {
 	size_t i;
 	int armed = 0, want = 0;
 
-	for (i = 0; i < ARRAY_SIZE(nm_mf_krp); i++) {
+	for (i = 0; i < ARRAY_SIZE(nm_mf_kp); i++) {
 		int rc;
 
 		if (i == NM_MF_REACH && !nm_mf_statmount_present()) {
@@ -269,12 +222,12 @@ int nm_mount_filter_init(void)
 			continue;
 		}
 		want++;
-		rc = register_kretprobe(&nm_mf_krp[i]);
+		rc = register_kprobe(&nm_mf_kp[i]);
 
 		if (rc) {
 			nm_mf_armed[i] = false;
 			pr_warn("nomount: mount filter: cannot probe %s (%d). %s.\n",
-				nm_mf_krp[i].kp.symbol_name, rc, nm_mf_surface[i]);
+				nm_mf_kp[i].symbol_name, rc, nm_mf_surface[i]);
 			continue;
 		}
 		nm_mf_armed[i] = true;
@@ -295,10 +248,10 @@ void nm_mount_filter_exit(void)
 {
 	size_t i;
 
-	for (i = 0; i < ARRAY_SIZE(nm_mf_krp); i++) {
+	for (i = 0; i < ARRAY_SIZE(nm_mf_kp); i++) {
 		if (!nm_mf_armed[i])
 			continue;
 		nm_mf_armed[i] = false;
-		unregister_kretprobe(&nm_mf_krp[i]);
+		unregister_kprobe(&nm_mf_kp[i]);
 	}
 }
