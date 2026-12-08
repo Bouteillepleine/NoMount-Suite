@@ -357,16 +357,17 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 
 	/* Past EOF at an odd offset ext4 answers 0 before it checks alignment; erofs refuses. */
 	{
-		long s_eof, v_eof, s_in, v_in;
+		long s, v;
 
 		snprintf(vb, sizeof(vb), "%s/etc/a.conf", root);
-		s_eof = dio_read(vb, 4097);
-		v_eof = dio_read(vh, 4097);
-		s_in = dio_read(vb, 1);
-		v_in = dio_read(vh, 1);
+		s = dio_read(vb, 4097);
+		v = dio_read(vh, 4097);
 		snprintf(name, sizeof(name), "dio_eof_%s", fs);
-		check(name, s_eof == v_eof && s_in == v_in,
-		      "past EOF: stock %ld, served %ld; offset 1: stock %ld, served %ld", s_eof, v_eof, s_in, v_in);
+		check(name, s == v, "past EOF: stock %ld, served %ld", s, v);
+		s = dio_read(vb, 1);
+		v = dio_read(vh, 1);
+		snprintf(name, sizeof(name), "dio_unaligned_%s", fs);
+		check(name, s == v, "offset 1: stock %ld, served %ld", s, v);
 	}
 }
 
