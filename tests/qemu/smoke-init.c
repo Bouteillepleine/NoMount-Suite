@@ -218,7 +218,7 @@ static int count_entries(const char *dir, const char *name, int *hits)
 	return n;
 }
 
-static int loop_attach(const char *img, const char *dev_out_fmt, char *dev, size_t devsz)
+static int loop_attach(const char *img, const char *dev_out_fmt, char *dev, size_t devsz, int rw)
 {
 	int ctl, back, lfd, n;
 
@@ -232,10 +232,10 @@ static int loop_attach(const char *img, const char *dev_out_fmt, char *dev, size
 	snprintf(dev, devsz, dev_out_fmt, n);
 	if (mknod(dev, S_IFBLK | 0600, makedev(7, n)) && errno != EEXIST)
 		return -errno;
-	back = open(img, O_RDONLY | O_CLOEXEC);
+	back = open(img, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 	if (back < 0)
 		return -errno;
-	lfd = open(dev, O_RDONLY | O_CLOEXEC);
+	lfd = open(dev, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 	if (lfd < 0) {
 		close(back);
 		return -errno;
@@ -255,7 +255,7 @@ static int loop_attach(const char *img, const char *dev_out_fmt, char *dev, size
 static int mount_victim(const char *img, const char *fstype, const char *at)
 {
 	char dev[64];
-	int rc = loop_attach(img, "/dev/loop%d", dev, sizeof(dev));
+	int rc = loop_attach(img, "/dev/loop%d", dev, sizeof(dev), 0);
 
 	if (rc) {
 		say("NMSMOKE INFO loop for %s: %s", img, strerror(-rc));
@@ -267,6 +267,64 @@ static int mount_victim(const char *img, const char *fstype, const char *at)
 		return rc;
 	}
 	return 0;
+}
+
+static int copy_tree(const char *from, const char *to)
+{
+	DIR *d = opendir(from);
+	struct dirent *e;
+	int rc = 0;
+
+	if (!d)
+		return -errno;
+	while (!rc && (e = readdir(d))) {
+		char s[PATH_MAX], t[PATH_MAX], buf[4096];
+		struct stat st;
+		ssize_t n;
+		int in, out;
+
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+			continue;
+		snprintf(s, sizeof(s), "%s/%s", from, e->d_name);
+		snprintf(t, sizeof(t), "%s/%s", to, e->d_name);
+		if (lstat(s, &st)) {
+			rc = -errno;
+		} else if (S_ISDIR(st.st_mode)) {
+			rc = mkdir(t, st.st_mode & 07777) ? -errno : copy_tree(s, t);
+		} else {
+			in = open(s, O_RDONLY | O_CLOEXEC);
+			out = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 07777);
+			if (in < 0 || out < 0)
+				rc = -errno;
+			while (!rc && (n = read(in, buf, sizeof(buf))) > 0)
+				if (write(out, buf, n) != n)
+					rc = -EIO;
+			if (in >= 0)
+				close(in);
+			if (out >= 0)
+				close(out);
+		}
+	}
+	closedir(d);
+	return rc;
+}
+
+/* The module tree moves onto ext4, as /data/adb/modules is: before 6.0 setfl(O_DIRECT)
+ * asks the served file's mapping, which is the module file's, and ramfs has no direct_IO. */
+static int mount_module_tree(void)
+{
+	char dev[64];
+	int rc = loop_attach("/module.ext4", "/dev/loop%d", dev, sizeof(dev), 1);
+
+	if (!rc && mount(dev, "/mnt", "ext4", 0, NULL))
+		rc = -errno;
+	if (!rc)
+		rc = copy_tree("/m", "/mnt");
+	if (!rc && mount("/mnt", "/m", NULL, MS_MOVE, NULL))
+		rc = -errno;
+	if (rc)
+		say("NMSMOKE INFO module tree on ext4: %s", strerror(-rc));
+	return rc;
 }
 
 static void cmdline(void)
@@ -292,8 +350,8 @@ static const char *stock_hosts = "127.0.0.1 localhost\n::1 ip6-localhost\n";
 static const char *module_hosts = "# NoMount smoke: served from the module\n127.0.0.1 localhost\n0.0.0.0 ads.example\n";
 static const char *module_injected = "injected by the smoke module\n";
 
-/* setfl(O_DIRECT), then a 512-byte read at `at`: the byte count, or -errno. */
-static long dio_read(const char *p, off_t at)
+/* setfl(O_DIRECT), then a `len`-byte read at `at`: 1 for data, 0 for none, or -errno. */
+static long dio_read(const char *p, off_t at, size_t len)
 {
 	void *b = NULL;
 	long r;
@@ -306,9 +364,8 @@ static long dio_read(const char *p, off_t at)
 	} else if (posix_memalign(&b, 4096, 4096)) {
 		r = -3000;
 	} else {
-		r = pread(fd, b, 512, at);
-		if (r < 0)
-			r = -errno;
+		r = pread(fd, b, len, at);
+		r = r < 0 ? -errno : r > 0;
 	}
 	free(b);
 	close(fd);
@@ -360,14 +417,19 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 		long s, v;
 
 		snprintf(vb, sizeof(vb), "%s/etc/a.conf", root);
-		s = dio_read(vb, 4097);
-		v = dio_read(vh, 4097);
+		s = dio_read(vb, 4097, 512);
+		v = dio_read(vh, 4097, 512);
 		snprintf(name, sizeof(name), "dio_eof_%s", fs);
 		check(name, s == v, "past EOF: stock %ld, served %ld", s, v);
-		s = dio_read(vb, 1);
-		v = dio_read(vh, 1);
+		s = dio_read(vb, 1, 512);
+		v = dio_read(vh, 1, 512);
 		snprintf(name, sizeof(name), "dio_unaligned_%s", fs);
 		check(name, s == v, "offset 1: stock %ld, served %ld", s, v);
+		/* 6.18 erofs copies a small file's inline tail for any length. */
+		s = dio_read(vb, 0, 100);
+		v = dio_read(vh, 0, 100);
+		snprintf(name, sizeof(name), "dio_short_%s", fs);
+		check(name, s == v, "100 bytes at 0: stock %ld, served %ld", s, v);
 	}
 }
 
@@ -1216,6 +1278,10 @@ int main(void)
 		goto out;
 	say("NMSMOKE INFO engine %s", strtok(ver, "\n"));
 
+	if (mount_module_tree()) {
+		check("module_tree_mounted", 0, "see the INFO line above");
+		goto out;
+	}
 	if (mount_victim("/victim.erofs", "erofs", "/v") || mount_victim("/victim.ext4", "ext4", "/x")) {
 		check("victims_mounted", 0, "see the INFO line above");
 		goto out;

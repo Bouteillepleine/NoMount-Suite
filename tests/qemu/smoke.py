@@ -29,6 +29,7 @@ COMMON = [
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
     "injected_bytes_ext4",
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
+    "dio_short_erofs", "dio_short_ext4",
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
@@ -115,7 +116,10 @@ def build_images(work):
     ext4 = os.path.join(work, "victim.ext4")
     sh("mkfs.erofs", "-T0", "--all-root", "-U" + FS_UUID, erofs, tree, stdout=subprocess.DEVNULL)
     sh("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-E", "root_owner=0:0", "-U", FS_UUID, "-d", tree, ext4, "8M")
-    return erofs, ext4
+    # Empty: the init copies the module tree in, so the files stay root's.
+    module = os.path.join(work, "module.ext4")
+    sh("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-E", "root_owner=0:0", "-U", FS_UUID, module, "8M")
+    return erofs, ext4, module
 
 
 def build_init(cc, work):
@@ -130,10 +134,10 @@ def read(path):
 
 
 def initramfs(args, work):
-    erofs, ext4 = build_images(work)
+    erofs, ext4, module = build_images(work)
     init = build_init(args.cc, work)
     c = Cpio()
-    for d in ("dev", "proc", "sys", "v", "x", "bin", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
+    for d in ("dev", "proc", "sys", "v", "x", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
               "m/x/etc", "m/x/etc/sub"):
         c.dir(d)
     c.chardev("dev/console", 5, 1)
@@ -154,6 +158,7 @@ def initramfs(args, work):
     c.file("bin/nm", read(args.nm), 0o755)
     c.file("victim.erofs", read(erofs))
     c.file("victim.ext4", read(ext4))
+    c.file("module.ext4", read(module))
     if args.mode == "lkm":
         c.file("nomount.ko", read(args.ko), 0o600)
         c.file("bin/loader", read(args.loader), 0o755)
