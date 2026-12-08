@@ -92,6 +92,7 @@ else
 fi
 echo "variant: $VARIANT - pathhide rules programmed: $rules"
 dmesg | grep -o 'pathhide guard[s]* .*' | tail -3
+t0=$(dmesg 2>/dev/null | tail -1 | sed -n 's/^\[ *\([0-9.]*\)\].*/\1/p')
 
 cleanup() { rm -f "$CTL" "$SUBJ"; }
 trap cleanup EXIT
@@ -249,8 +250,19 @@ echo "     $(echo "$both" | sed -n '/^v:rssinv/p')"
 # OPlus's own `osi_debug:` lines, which contain "debug:" -- so on an OPlus device this
 # section failed for vendor logging that has nothing to do with the guards. Measured on a
 # CPH2747, where 21 "fault" lines were all osi_debug.
-dmesg | tail -40 | grep -qE '(^|[[:space:]])BUG:|Call trace:|Unable to handle kernel' && {
-	echo "FAIL kernel complained while the guards ran"; fail=1; }
+# Only lines logged since t0. A hung-task trace needs a task stuck for 60 s, so it cannot
+# come from this run; OPlus prints one for ufcs_sm and smcinvoke every ~61 s (CPH2645).
+complaints=$(dmesg 2>/dev/null | awk -v t0="${t0:--1}" '
+	{ t = $0; sub(/^\[ */, "", t); sub(/\].*/, "", t) }
+	/INFO: task .* blocked for more than/ { hung = 1; next }
+	/Call trace:/ { if (!hung && t + 0 > t0) print; hung = 0; next }
+	t + 0 <= t0 { next }
+	/(^|[[:space:]])BUG:|Unable to handle kernel/ { print }')
+if [ -n "$complaints" ]; then
+	echo "FAIL kernel complained while the guards ran"
+	printf '%s\n' "$complaints" | head -4 | sed 's/^/     /'
+	fail=1
+fi
 
 [ "$fail" = 0 ] && echo "PASS" || echo "FAILED"
 exit "$fail"

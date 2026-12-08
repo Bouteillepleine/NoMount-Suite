@@ -124,7 +124,7 @@ HID=$("$BIN" uid list 2>/dev/null \
 if [ -z "$HID" ]; then
 	um "no LIVE uid on the hide list, so the guards cannot be driven"
 else
-	before=$(dmesg 2>/dev/null | wc -l)
+	t0=$(dmesg 2>/dev/null | tail -1 | sed -n 's/^\[ *\([0-9.]*\)\].*/\1/p')
 	i=0
 	while [ "$i" -lt 12 ]; do
 		# shellcheck disable=SC2016  # expanded by the inner shell, not this one
@@ -140,10 +140,17 @@ else
 	for p in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$' | head -60); do
 		ls -l "/proc/$p/map_files" >/dev/null 2>&1
 	done
-	new=$(dmesg 2>/dev/null | tail -n "+$before")
-	if echo "$new" | grep -qE 'sleeping function called from invalid context|scheduling while atomic|BUG: |Call trace:'; then
+	# Lines since t0 only. A hung-task trace needs a task stuck for 60 s, so it cannot come
+	# from this loop; OPlus prints one for ufcs_sm and smcinvoke every ~61 s (CPH2645).
+	new=$(dmesg 2>/dev/null | awk -v t0="${t0:--1}" '
+		{ t = $0; sub(/^\[ */, "", t); sub(/\].*/, "", t) }
+		/INFO: task .* blocked for more than/ { hung = 1; next }
+		/Call trace:/ { if (!hung && t + 0 > t0) print; hung = 0; next }
+		t + 0 <= t0 { next }
+		/sleeping function called from invalid context|scheduling while atomic|BUG: / { print }')
+	if [ -n "$new" ]; then
 		bad "the kernel complained while the guards ran"
-		echo "$new" | grep -E 'sleeping function|scheduling while atomic|BUG: ' | head -4 | sed 's/^/     /'
+		echo "$new" | head -4 | sed 's/^/     /'
 	else
 		ok "12 concurrent hidden callers + 60 map_files reads: no atomic-context complaint"
 	fi
