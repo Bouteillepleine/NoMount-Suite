@@ -2,12 +2,3 @@
 # one passes it reports XPASS and fails the run until its line is removed here, so a fix
 # turns into a hard assert in the change that lands it.
 # A check may name the KMIs it is known on; build.yaml passes --kmi, elsewhere only bare lines count.
-
-# Before 6.0 the engine has no O_DIRECT emulation: setfl(O_DIRECT) on a served file is EINVAL
-# where the stock file takes it, so the direct read never runs.
-dio_eof_erofs android13-5.10 android13-5.15 android14-5.15
-dio_unaligned_erofs android13-5.10 android13-5.15 android14-5.15
-dio_eof_ext4 android12-5.10 android13-5.10 android13-5.15 android14-5.15
-dio_unaligned_ext4 android12-5.10 android13-5.10 android13-5.15 android14-5.15
-# 6.18 erofs reads inline (tail-packed) data for an unaligned direct read; the engine refuses it.
-dio_unaligned_erofs android17-6.18
