@@ -61,6 +61,7 @@
 #define NM_CAP_DONTCACHE    (1 << 5)
 #define NM_CAP_SETFL_DIO    (1 << 6)
 #define NM_CAP_KNOWN        (1 << 7)
+#define NM_CAP_DIO_EOF      (1 << 8)
 
 #define NM_LOG_TAG "NoMount: "
 
@@ -167,7 +168,7 @@ struct nm_fa_sample {
  * children, which used to inherit the DIRECTORY's sample (no DIOALIGN, no THP mapping). */
 struct nm_file_sample {
     bool known;
-    u8 cap;
+    u16 cap;
     u32 result_mask;
     u32 dio_mem, dio_off;
     u64 attributes, attr_mask;
@@ -190,7 +191,7 @@ struct nm_inode_info {
     u16 v_cratio;
     u32 v_result_mask;
     u32 v_dio_mem, v_dio_off;
-    u8  v_cap;
+    u16 v_cap;
     struct nm_fa_sample v_fa;
     struct nm_file_sample v_cfile;
     struct nm_scope_copy v_scope;
@@ -302,7 +303,7 @@ struct nomount_rule {
     u16 v_cratio;
     u32 v_result_mask;
     u32 v_dio_mem, v_dio_off;
-    u8  v_cap;
+    u16 v_cap;
     struct nm_fa_sample v_fa;
     struct nm_file_sample v_cfile;
     u8  pending;    /* minted, not yet stamped -- see nm_rule_visible() */
@@ -356,7 +357,7 @@ struct nm_rule_info {
     u16 v_cratio;
     u32 v_result_mask;
     u32 v_dio_mem, v_dio_off;
-    u8  v_cap;
+    u16 v_cap;
     struct nm_fa_sample v_fa;
     struct nm_file_sample v_cfile;
     struct nm_scope_copy v_scope;

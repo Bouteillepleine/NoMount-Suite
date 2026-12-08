@@ -919,7 +919,7 @@ jobs:
           Z="$RUNNER_TEMP/z"
           python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
             --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
-            --log "$RUNNER_TEMP/smoke-console.log"
+            --kmi "$KMI" --log "$RUNNER_TEMP/smoke-console.log"
 
       - name: Upload the console log
         if: always()

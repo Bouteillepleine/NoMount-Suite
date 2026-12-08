@@ -28,6 +28,7 @@ COMMON = [
     "injected_bytes_erofs",
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
     "injected_bytes_ext4",
+    "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
@@ -251,9 +252,15 @@ def verdict(args, lines, timed_out):
     return problems, passed, xfailed
 
 
-def known_issues(path):
+def known_issues(path, kmi=None):
+    """Lines are `check [kmi ...]  # why`; a check that names KMIs is known only on those."""
+    names = []
     with open(path) as f:
-        return [l.split("#", 1)[0].strip() for l in f if l.split("#", 1)[0].strip()]
+        for l in f:
+            words = l.split("#", 1)[0].split()
+            if words and (len(words) == 1 or kmi in words[1:]) and words[0] not in names:
+                names.append(words[0])
+    return names
 
 
 def main():
@@ -265,6 +272,7 @@ def main():
     ap.add_argument("--loader")
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
+    ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
     ap.add_argument("--cc", default="aarch64-linux-gnu-gcc")
     ap.add_argument("--qemu", default="qemu-system-aarch64")
     # android12-5.10 (5.10.43) hangs before its first printk on -cpu max under QEMU 8.2.
@@ -273,7 +281,7 @@ def main():
     ap.add_argument("--log", default="smoke-console.log")
     args = ap.parse_args()
     if args.xfail is None:
-        args.xfail = ",".join(known_issues(os.path.join(HERE, "xfail")))
+        args.xfail = ",".join(known_issues(os.path.join(HERE, "xfail"), args.kmi))
     if args.mode == "lkm" and not (args.ko and args.loader):
         ap.error("--mode lkm needs --ko and --loader")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):

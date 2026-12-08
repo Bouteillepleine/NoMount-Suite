@@ -19,6 +19,7 @@ generic_permission
 generic_read_dir
 igrab
 iov_iter_alignment
+iov_iter_kvec
 iterate_dir
 kern_path
 lookup_one_len_unlocked

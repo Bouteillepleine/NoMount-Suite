@@ -1572,6 +1572,9 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
             /* Stock that refuses the O_DIRECT open fails this read after setfl. */
             if (info && (info->v_cap & NM_CAP_KNOWN) && !(info->v_cap & NM_CAP_ODIRECT))
                 return -EINVAL;
+            if (info && (info->v_cap & NM_CAP_DIO_EOF) &&
+                iocb->ki_pos >= i_size_read(file_inode(real_file)))
+                return 0;
             if ((iocb->ki_pos | iov_iter_count(to) | iov_iter_alignment(to)) & mask)
                 return -EINVAL;
         }
@@ -1885,9 +1888,9 @@ static int nomount_hijacked_statfs(struct dentry *dentry, struct kstatfs *buf)
     return -ENOSYS;
 }
 
-static u8 nm_stock_caps(struct inode *ino)
+static u16 nm_stock_caps(struct inode *ino)
 {
-    u8 cap = NM_CAP_KNOWN;
+    u16 cap = NM_CAP_KNOWN;
 
     if (!ino) return 0;
     if (ino->i_fop && ino->i_fop->fsync) cap |= NM_CAP_FSYNC;
@@ -1916,11 +1919,32 @@ static bool nm_setfl_takes_dio(struct file *f)
     return !f->f_op->check_flags || !f->f_op->check_flags(O_DIRECT);
 }
 
+/* An O_DIRECT read past EOF at an odd offset: iomap answers 0 before it checks alignment,
+ * erofs checks alignment first. */
+static bool nm_dio_eof_first(struct file *f)
+{
+    struct kiocb kiocb;
+    struct iov_iter iter;
+    struct kvec kv;
+    ssize_t r;
+
+    if (!f->f_op->read_iter || !(f->f_mode & FMODE_READ)) return false;
+    kv.iov_base = kmalloc(512, GFP_KERNEL);
+    if (!kv.iov_base) return false;
+    kv.iov_len = 512;
+    iov_iter_kvec(&iter, READ, &kv, 1, kv.iov_len);
+    init_sync_kiocb(&kiocb, f);
+    kiocb.ki_pos = round_up(i_size_read(file_inode(f)), PAGE_SIZE) + 1;
+    r = f->f_op->read_iter(&kiocb, &iter);
+    kfree(kv.iov_base);
+    return r == 0;
+}
+
 /* What the stock file's own ->open grants: O_DIRECT (open and setfl), and FMODE_NOWAIT. */
-static u8 nm_stock_open_caps(struct path *p)
+static u16 nm_stock_open_caps(struct path *p)
 {
     struct file *f;
-    u8 cap = 0;
+    u16 cap = 0;
 
     if (!p || !p->dentry) return 0;
     f = dentry_open(p, O_RDONLY | O_DIRECT | O_LARGEFILE, current_cred());
@@ -1931,6 +1955,8 @@ static u8 nm_stock_open_caps(struct path *p)
     if (IS_ERR(f)) return cap;
     if (nm_setfl_takes_dio(f))
         cap |= NM_CAP_SETFL_DIO;
+    if ((cap & NM_CAP_ODIRECT) && d_is_reg(p->dentry) && nm_dio_eof_first(f))
+        cap |= NM_CAP_DIO_EOF;
 #ifdef FMODE_NOWAIT
     if (f->f_mode & FMODE_NOWAIT) cap |= NM_CAP_NOWAIT;
 #endif
@@ -6968,7 +6994,7 @@ static int nomount_generate_virtual_topology(struct nomount_rule *target_rule)
     char anc_ctx[NM_CTX_MAX];
     u16 anc_ctx_len = 0;
     bool have_anc = false;
-    u8 anc_cap = 0;
+    u16 anc_cap = 0;
     struct nm_fa_sample anc_fa = { 0 };
     bool anc_ovl = false;
     u64 anc_dino = 0;
@@ -7500,7 +7526,7 @@ static void nm_fa_sample_path(const struct path *p, struct nm_fa_sample *s)
 static struct nm_fa_sample nm_sib_fa;
 
 static int nm_scan_dir_for_file(const char *dirpath, struct kstat *out,
-                                char *octx, u16 *octxlen, dev_t *omapdev, u8 *ocap, int depth)
+                                char *octx, u16 *octxlen, dev_t *omapdev, u16 *ocap, int depth)
 {
     struct nm_sib_scan *sc;
     struct path dp;
@@ -7550,7 +7576,7 @@ static int nm_scan_dir_for_file(const char *dirpath, struct kstat *out,
                 char fctx[NM_CTX_MAX];
                 u16 fctxlen = 0;
                 dev_t fmapdev = 0;
-                u8 fcap = 0;
+                u16 fcap = 0;
                 struct nm_fa_sample ffa = { 0 };
 
                 if (!ci || ci->i_op == &nm_file_iops || ci->i_op == &nm_dir_iops)
@@ -7602,7 +7628,7 @@ static struct kstat nm_sib_cache_kst;
 static char nm_sib_cache_ctx[NM_CTX_MAX];
 static u16 nm_sib_cache_ctxlen;
 static dev_t nm_sib_cache_mapdev;
-static u8 nm_sib_cache_cap;
+static u16 nm_sib_cache_cap;
 static bool nm_sib_cache_valid;
 static struct nm_fa_sample nm_sib_cache_fa;
 
@@ -7619,7 +7645,7 @@ static void nm_forget_dev_caches(dev_t dev)
 }
 
 static int nm_find_sibling_meta(const char *vpath, struct kstat *out,
-                                char *octx, u16 *octxlen, dev_t *omapdev, u8 *ocap)
+                                char *octx, u16 *octxlen, dev_t *omapdev, u16 *ocap)
 {
     char *path = kstrdup(vpath, GFP_KERNEL);
     char *slash;
@@ -7704,7 +7730,7 @@ static void nm_sample_child_file(struct nomount_rule *rule)
     struct kstat k;
     u16 ctxlen = 0;
     dev_t mapdev = 0;
-    u8 cap = 0;
+    u16 cap = 0;
 
     /* Real buffers, not NULLs: the scan caches its answer for this directory, and a later
      * file rule here reads label and map dev back out of that cache. */
