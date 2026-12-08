@@ -344,6 +344,8 @@
       "该路径会在下次被查看时重新对所有应用可见，并从你的列表中移除。由模块隐藏的路径会在下次开机时再次被隐藏；你手动添加的则不会恢复。",
     "No longer hidden": "已不再隐藏",
     "Unknown: the absorbed list could not be read.": "未知：无法读取已吸收列表。",
+    "absorbed": "已吸收",
+    "(other)": "（其他）",
     "stale entry": "过期条目",
     "absorbed unknown": "吸收情况未知",
     "coverage unchecked": "覆盖未检查",
@@ -499,6 +501,21 @@
   const has = Object.prototype.hasOwnProperty;
   const norm = (s) => String(s).replace(/\s+/g, " ").trim();
   const t = (s) => tr(s) || s;
+  const OWNER = {
+    "the kernel engine": "内核引擎",
+    "the kernel build": "内核构建",
+    "the kernel, or a module/kernel version mismatch": "内核，或模块与内核版本不匹配",
+    "the mount pass": "挂载流程",
+    "the state directory": "状态目录",
+    "a previous boot": "之前的某次开机",
+    "a rule change made since boot": "开机后的规则更改",
+    "another module's installer": "另一个模块的安装程序",
+    "a mount made outside /data/adb": "/data/adb 之外的挂载",
+    "a mount from outside /data/adb/modules": "/data/adb/modules 之外的挂载",
+    "a hook framework": "hook 框架",
+  };
+  const owners = (s) => has.call(OWNER, s) ? OWNER[s] :
+    s.split(", ").map(function (o) { return has.call(OWNER, o) ? OWNER[o] : o; }).join("、");
   const them = (w) => (w === "them" || w === "they are" ? "它们" : "它");
 
   P(/^(\d+)h ago$/, "$1 小时前");
@@ -518,7 +535,7 @@
   P(/^none of ours · (\d+) left by design$/, "没有属于我们的 · $1 个按设计保留");
   P(/^(\S+) · tell$/, "$1 · 特征");
   P(/^uid 2000 sees (\d+) nomount_\* mount\(s\)$/, "uid 2000 看到 $1 个 nomount_* 挂载");
-  P(/^from (.+?)( · module no longer installed)?$/, (m, a, b) => "来自 " + a + (b ? " · 模块已不再安装" : ""));
+  P(/^from (.+?)( · module no longer installed)?$/, (m, a, b) => "来自 " + owners(a) + (b ? " · 模块已不再安装" : ""));
   P(/^(\d+) finding\(s\) in the mount table$/, "挂载表中有 $1 项发现");
   P(/^(\d+) real binds? any app can read$/, "$1 个任何应用都能读到的真实 bind 挂载");
   P(/^(\d+) mounts? hidden from non-root$/, "$1 个挂载对非 root 隐藏");
@@ -559,6 +576,7 @@
   P(/^This module has (\d+) mount\(s\) of its own in the mount table, visible to a scanner$/, "此模块在挂载表中有 $1 个自己的挂载，扫描器可见");
   P(/^(\d+) file redirects? · (\d+) RRO overlay APKs?, all Prism, no mounts$/, "$1 个文件重定向 · $2 个 RRO 叠加层 APK，全部为 Prism，无挂载");
   P(/^other \((\d+) modules?\)$/, "其他（$1 个模块）");
+  P(/^(other|\(other\)): (\d+)$/, (m, a, n) => (a === "other" ? "其他" : "（其他）") + "：" + n);
   P(/^Nothing saved by you\. The Suite hid (\d+) ROM paths? in place of a module's tmpfs:$/, "你没有保存任何条目。Suite 隐藏了 $1 个 ROM 路径，以代替模块的 tmpfs：");
   P(/^Stop hiding (.+)\?$/, "停止隐藏 $1？");
   P(/^Already absorbed · (\d+)$/, "已吸收 · $1");
@@ -602,7 +620,7 @@
       .replace(" (from the last scan; this one could not list packages)", "（来自上次扫描；本次无法列出包）");
   }
 
-  H(/^From: <b>([^<>]*)<\/b>$/, "来自：<b>$1</b>");
+  H(/^From: <b>([^<>]*)<\/b>$/, (m, a) => "来自：<b>" + owners(a) + "</b>");
   H(/^(\d+|\?)<small>engine down · (\d+) planned<\/small>$/, "$1<small>引擎离线 · 计划 $2 个</small>");
   H(/^(\d+|\?)<small>paused · (\d+) planned<\/small>$/, "$1<small>已暂停 · 计划 $2 个</small>");
   H(/^(\d+)<small>of (\d+) live · ([^<>]*)<\/small>$/, (m, a, b, r) =>
@@ -673,7 +691,7 @@
     return apply(RE_HTML, k) || told(k, function (h) { return trHtml(h) || tr(h); });
   }
 
-  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .bs, .mname, .usn, .rmname, .ev, [translate=no]";
+  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .bs, .mname, .usn, .rmname:not(.rmother), .ev, [translate=no]";
   const INLINE = { B: 1, CODE: 1, I: 1, EM: 1, STRONG: 1, BR: 1, SMALL: 1 };
   const ATTRS = ["title", "placeholder", "aria-label"];
 

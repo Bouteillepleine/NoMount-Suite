@@ -141,7 +141,7 @@
     const legend = shown.map((e) => {
       const nm = e[2] ? `other (${rest.length} module${rest.length > 1 ? "s" : ""})` : e[0];
       return `<span class="rmleg"><span class="rmsw"></span>` +
-             `<span class="rmname" title="${esc(nm)}">${esc(nm)}</span> <b>${e[1]}</b></span>`;
+             `<span class="rmname${e[2] || e[0] === "(other)" ? " rmother" : ""}" title="${esc(nm)}">${esc(nm)}</span> <b>${e[1]}</b></span>`;
     }).join("");
     box.classList.remove("u-hide");
     box.innerHTML = `<div class="rmbar">${seg}</div><div class="rmlegend">${legend}</div>`;
