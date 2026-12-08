@@ -1575,6 +1575,20 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
             if (info && (info->v_cap & NM_CAP_DIO_EOF) &&
                 iocb->ki_pos >= i_size_read(file_inode(real_file)))
                 return 0;
+            if (info && (info->v_cap & NM_CAP_DIO_INLINE)) {
+                unsigned int tb = vi->i_sb->s_blocksize ? vi->i_sb->s_blocksize : PAGE_SIZE;
+                loff_t tail = (i_size_read(file_inode(real_file)) - 1) & ~((loff_t)tb - 1);
+
+                /* A read that starts in the last block is the inline copy's: read it. */
+                if (iocb->ki_pos >= tail) {
+                    ssize_t r;
+
+                    iocb->ki_flags &= ~IOCB_DIRECT;
+                    r = nm_forward_iter(iocb, to, real_file, false);
+                    iocb->ki_flags |= IOCB_DIRECT;
+                    return r;
+                }
+            }
             if ((iocb->ki_pos | iov_iter_count(to) | iov_iter_alignment(to)) & mask)
                 return -EINVAL;
         }
@@ -1919,25 +1933,24 @@ static bool nm_setfl_takes_dio(struct file *f)
     return !f->f_op->check_flags || !f->f_op->check_flags(O_DIRECT);
 }
 
-/* An O_DIRECT read past EOF at an odd offset: iomap answers 0 before it checks alignment,
- * erofs checks alignment first. */
-static bool nm_dio_eof_first(struct file *f)
+/* One O_DIRECT read of `len` bytes at `pos` on a file opened O_DIRECT: its answer. */
+static ssize_t nm_dio_probe(struct file *f, loff_t pos, size_t len)
 {
     struct kiocb kiocb;
     struct iov_iter iter;
     struct kvec kv;
     ssize_t r;
 
-    if (!f->f_op->read_iter || !(f->f_mode & FMODE_READ)) return false;
+    if (!f->f_op->read_iter || !(f->f_mode & FMODE_READ)) return -EINVAL;
     kv.iov_base = kmalloc(512, GFP_KERNEL);
-    if (!kv.iov_base) return false;
-    kv.iov_len = 512;
+    if (!kv.iov_base) return -ENOMEM;
+    kv.iov_len = len;
     iov_iter_kvec(&iter, READ, &kv, 1, kv.iov_len);
     init_sync_kiocb(&kiocb, f);
-    kiocb.ki_pos = round_up(i_size_read(file_inode(f)), PAGE_SIZE) + 1;
+    kiocb.ki_pos = pos;
     r = f->f_op->read_iter(&kiocb, &iter);
     kfree(kv.iov_base);
-    return r == 0;
+    return r;
 }
 
 /* What the stock file's own ->open grants: O_DIRECT (open and setfl), and FMODE_NOWAIT. */
@@ -1955,8 +1968,18 @@ static u16 nm_stock_open_caps(struct path *p)
     if (IS_ERR(f)) return cap;
     if (nm_setfl_takes_dio(f))
         cap |= NM_CAP_SETFL_DIO;
-    if ((cap & NM_CAP_ODIRECT) && d_is_reg(p->dentry) && nm_dio_eof_first(f))
-        cap |= NM_CAP_DIO_EOF;
+    if ((cap & NM_CAP_ODIRECT) && d_is_reg(p->dentry)) {
+        loff_t size = i_size_read(file_inode(f));
+
+        /* Past EOF at an odd offset: iomap answers 0 before it checks alignment, erofs
+         * up to 6.12 checks alignment first. */
+        if (nm_dio_probe(f, round_up(size, PAGE_SIZE) + 1, 512) == 0)
+            cap |= NM_CAP_DIO_EOF;
+        /* No block read takes one byte, so one that does came from an inline tail
+         * (6.18 erofs copies it through iomap with no alignment check). */
+        if (size > 0 && nm_dio_probe(f, size - 1, 1) == 1)
+            cap |= NM_CAP_DIO_INLINE;
+    }
 #ifdef FMODE_NOWAIT
     if (f->f_mode & FMODE_NOWAIT) cap |= NM_CAP_NOWAIT;
 #endif

@@ -62,6 +62,7 @@
 #define NM_CAP_SETFL_DIO    (1 << 6)
 #define NM_CAP_KNOWN        (1 << 7)
 #define NM_CAP_DIO_EOF      (1 << 8)
+#define NM_CAP_DIO_INLINE   (1 << 9)
 
 #define NM_LOG_TAG "NoMount: "
 
