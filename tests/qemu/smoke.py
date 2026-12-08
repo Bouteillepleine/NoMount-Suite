@@ -28,6 +28,7 @@ COMMON = [
     "injected_bytes_erofs",
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
     "injected_bytes_ext4",
+    "dio_eof_erofs", "dio_eof_ext4",
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",

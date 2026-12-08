@@ -292,6 +292,29 @@ static const char *stock_hosts = "127.0.0.1 localhost\n::1 ip6-localhost\n";
 static const char *module_hosts = "# NoMount smoke: served from the module\n127.0.0.1 localhost\n0.0.0.0 ads.example\n";
 static const char *module_injected = "injected by the smoke module\n";
 
+/* setfl(O_DIRECT), then a 512-byte read at `at`: the byte count, or -errno. */
+static long dio_read(const char *p, off_t at)
+{
+	void *b = NULL;
+	long r;
+	int fd = open(p, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return -1000 - errno;
+	if (fcntl(fd, F_SETFL, O_DIRECT)) {
+		r = -2000 - errno;
+	} else if (posix_memalign(&b, 4096, 4096)) {
+		r = -3000;
+	} else {
+		r = pread(fd, b, 512, at);
+		if (r < 0)
+			r = -errno;
+	}
+	free(b);
+	close(fd);
+	return r;
+}
+
 /* The served/injected checks for one victim mount: rules under /<root>/etc. */
 static void victim_checks(const char *root, const char *fs, int stock_entries)
 {
@@ -331,6 +354,20 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 	got = slurp(vi, buf, sizeof(buf));
 	snprintf(name, sizeof(name), "injected_bytes_%s", fs);
 	check(name, same(buf, got, module_injected), "read %ld bytes", got);
+
+	/* Past EOF at an odd offset ext4 answers 0 before it checks alignment; erofs refuses. */
+	{
+		long s_eof, v_eof, s_in, v_in;
+
+		snprintf(vb, sizeof(vb), "%s/etc/a.conf", root);
+		s_eof = dio_read(vb, 4097);
+		v_eof = dio_read(vh, 4097);
+		s_in = dio_read(vb, 1);
+		v_in = dio_read(vh, 1);
+		snprintf(name, sizeof(name), "dio_eof_%s", fs);
+		check(name, s_eof == v_eof && s_in == v_in,
+		      "past EOF: stock %ld, served %ld; offset 1: stock %ld, served %ld", s_eof, v_eof, s_in, v_in);
+	}
 }
 
 /* The one known divergence the engine fixer is closing (engine-oracles-1): SEEK_END on a
