@@ -1693,20 +1693,25 @@ static bool nm_ioctl_generic(unsigned int cmd, const struct super_block *vsb)
     return false;
 }
 
-/* The bit nm_ioc_sample_path() keeps for a cmd, or -1. */
-static int nm_ioc_bit(unsigned int cmd)
+/* The bit nm_ioc_sample_path() keeps for a cmd, or -1. Stock takes the 32-bit encodings
+ * only through ->compat_ioctl and the native ones only through ->unlocked_ioctl. */
+static int nm_ioc_bit(unsigned int cmd, bool compat)
 {
+#if BITS_PER_LONG == 64
+# ifdef FS_IOC32_GETVERSION
+    if (cmd == FS_IOC32_GETVERSION)
+        return compat ? 0 : -1;
+# endif
+# ifdef FS_IOC32_GETFLAGS
+    if (cmd == FS_IOC32_GETFLAGS)
+        return compat ? 1 : -1;
+# endif
+#endif
     switch (cmd) {
     case FS_IOC_GETVERSION:
-#if defined(FS_IOC32_GETVERSION) && BITS_PER_LONG == 64
-    case FS_IOC32_GETVERSION:
-#endif
-        return 0;
+        return compat ? -1 : 0;
     case FS_IOC_GETFLAGS:
-#if defined(FS_IOC32_GETFLAGS) && BITS_PER_LONG == 64
-    case FS_IOC32_GETFLAGS:
-#endif
-        return 1;
+        return compat ? -1 : 1;
 #ifdef FS_IOC_FSGETXATTR
     case FS_IOC_FSGETXATTR:
         return 2;
@@ -1747,7 +1752,7 @@ static long nm_ioctl_as_stock(struct file *file, unsigned int cmd, unsigned long
 
     if (!info->s_path.dentry) {
         struct super_block *vsb = file_inode(file)->i_sb;
-        int b = nm_ioc_bit(cmd);
+        int b = nm_ioc_bit(cmd, compat);
 
         if ((info->v_cap & NM_CAP_KNOWN) ? !(info->v_cap & NM_CAP_IOCTL) : nm_victim_ro_image(vsb))
             return -ENOTTY;

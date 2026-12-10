@@ -345,7 +345,7 @@ static bool nm_ph_kp_armed[ARRAY_SIZE(nm_ph_kp)];
  * impossible values, and in tree the maps hunk and the three fs/proc/base.c
  * hunks land in the same change for this reason.
  *
- * map_files_get_link(dentry, path) is where the symlink's target is resolved:
+ * map_files_get_link(dentry, path[, task]) is where the symlink's target is resolved:
  * it fills the caller's struct path from the vma's file and returns 0. It is
  * redirected, so the wrapper releases a hidden path in the caller's context and
  * answers -ENOENT.
@@ -368,10 +368,11 @@ static bool nm_ph_kp_armed[ARRAY_SIZE(nm_ph_kp)];
  */
 static struct nm_rd nm_ph_rd_link;
 
-static int nm_ph_link_rd(struct dentry *dentry, struct path *path)
+/* task: the third argument on 5.10.272, 6.1.182, 6.12.97 and later; ignored where absent. */
+static int nm_ph_link_rd(struct dentry *dentry, struct path *path, struct task_struct *task)
 {
 	int r = (int)nm_rd_call(nm_ph_rd_link.orig, (unsigned long)dentry,
-				(unsigned long)path, 0, 0, 0);
+				(unsigned long)path, (unsigned long)task, 0, 0);
 
 	if (!r && pathhide_match_path(path)) {
 		path_put(path);

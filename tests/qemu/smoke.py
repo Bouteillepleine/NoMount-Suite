@@ -29,7 +29,7 @@ COMMON = [
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
     "injected_bytes_ext4",
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
-    "dio_short_erofs", "dio_short_ext4",
+    "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
     "seek_end_erofs",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
@@ -42,7 +42,7 @@ EXPECTED = {
     "lkm": ["module_loaded", "uevent_quiet", "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
-            "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc"] + COMMON,
+            "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc", "map_files_hidden"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"

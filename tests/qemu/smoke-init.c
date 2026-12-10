@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/inotify.h>
 #include <sys/reboot.h>
@@ -373,6 +374,22 @@ static long dio_read(const char *p, off_t at, size_t len)
 }
 
 /* The served/injected checks for one victim mount: rules under /<root>/etc. */
+#define SMOKE_IOC_GETFLAGS	_IOR('f', 1, long)
+#define SMOKE_IOC32_GETFLAGS	_IOR('f', 1, int)
+
+/* errno of a native GETFLAGS ioctl, 0 when it answered; -1000-errno if the open failed. */
+static int getflags_errno(const char *p, unsigned long cmd)
+{
+	long v = 0;
+	int fd = open(p, O_RDONLY | O_CLOEXEC), e;
+
+	if (fd < 0)
+		return -1000 - errno;
+	e = ioctl(fd, cmd, &v) ? errno : 0;
+	close(fd);
+	return e;
+}
+
 static void victim_checks(const char *root, const char *fs, int stock_entries)
 {
 	char vh[128], vi[128], ve[128], mh[128], mi[128], vb[128], mb[128], name[64], buf[512];
@@ -430,6 +447,15 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 		v = dio_read(vh, 0, 100);
 		snprintf(name, sizeof(name), "dio_short_%s", fs);
 		check(name, s == v, "100 bytes at 0: stock %ld, served %ld", s, v);
+	}
+	/* The 32-bit encoding is compat-only on stock, so natively it is ENOTTY like any unknown cmd. */
+	{
+		int s64 = getflags_errno(vb, SMOKE_IOC_GETFLAGS), v64 = getflags_errno(vi, SMOKE_IOC_GETFLAGS);
+		int s32 = getflags_errno(vb, SMOKE_IOC32_GETFLAGS), v32 = getflags_errno(vi, SMOKE_IOC32_GETFLAGS);
+
+		snprintf(name, sizeof(name), "ioc_flags_%s", fs);
+		check(name, s64 > -1000 && s64 == v64 && s32 == v32, "GETFLAGS errno stock %d injected %d, 32-bit stock %d injected %d",
+		      s64, v64, s32, v32);
 	}
 }
 
@@ -818,6 +844,52 @@ static void mountinfo_check(void)
 			pthread_join(t[i], NULL);
 	say("%s mountinfo_hidden bind line %d, %d threads, shown in %ld of %ld reads",
 	    !plain && n == FLOOD_THREADS && tries && !leaks ? "ok" : "bad", plain, n, leaks, tries);
+}
+
+static int map_link(void *at, char *out, size_t outsz)
+{
+	char p[96];
+	ssize_t n;
+
+	snprintf(p, sizeof(p), "/proc/self/map_files/%lx-%lx", (unsigned long)at, (unsigned long)at + 4096);
+	n = readlink(p, out, outsz - 1);
+	if (n < 0)
+		return -errno;
+	out[n] = 0;
+	return 0;
+}
+
+/* While any pathhide rule exists every map_files link goes through the redirect: a hidden
+ * mapping's reads ENOENT, any other still resolves. */
+static void map_files_check(void)
+{
+	char a[PATH_MAX] = "", b[PATH_MAX] = "";
+	void *h = MAP_FAILED, *v = MAP_FAILED;
+	int fh, fv, eh = 1, ev = 1, rc;
+
+	mkdir("/tmp/ph", 0700);
+	fh = open("/tmp/ph/hidden.bin", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	fv = open("/tmp/shown.bin", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fh >= 0 && fv >= 0 && !ftruncate(fh, 4096) && !ftruncate(fv, 4096)) {
+		h = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fh, 0);
+		v = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fv, 0);
+	}
+	rc = nm("k", "p", "+/tmp/ph/");
+	if (!rc && h != MAP_FAILED && v != MAP_FAILED) {
+		eh = map_link(h, a, sizeof(a));
+		ev = map_link(v, b, sizeof(b));
+	}
+	check("map_files_hidden", !rc && eh == -ENOENT && !ev && !strcmp(b, "/tmp/shown.bin"),
+	      "rule rc %d, hidden link %d %s, shown link %d %s", rc, eh, a, ev, b);
+	nm("k", "p", "-");
+	if (h != MAP_FAILED)
+		munmap(h, 4096);
+	if (v != MAP_FAILED)
+		munmap(v, 4096);
+	if (fh >= 0)
+		close(fh);
+	if (fv >= 0)
+		close(fv);
 }
 
 /* The ghost open guard: a spelling no rule names (`//`) still resolves to a hidden file, and
@@ -1291,6 +1363,8 @@ int main(void)
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
 	hidden_checks(builtin);
+	if (!builtin)
+		map_files_check();
 
 	rc = nm("del", "/v/etc/hosts", NULL);
 	got = slurp("/v/etc/hosts", buf, sizeof(buf));
