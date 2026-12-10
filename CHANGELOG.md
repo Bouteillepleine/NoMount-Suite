@@ -10,6 +10,16 @@
 > `[WebUI]`, and a release header names the engine build its engine lines need. The
 > WebUI header shows the build you have, e.g. `engine v36 · 1.36.3`.
 
+## v1.3.221 — engine v36 · 1.36.12 ([engine]: rebuilt kernel or the 01_ zip)
+
+- [engine] O_DIRECT and direct reads as stock (6.0+, OPlus overlays, past EOF, 6.18 erofs)
+- [engine] taken-over dirs stat as fast as stock; injected files answer ioctls as stock
+- [LKM] guards hold under thread floods; hidden names fail like absent ones on create, rename, unlink, connect
+- [LKM] mountinfo, mincore, map_files, pagemap hides hold; TracerPid 0 for hidden apps
+- [Suite] recorded binds taken over before zygote, dropped on park
+- [Suite] check: no false ghost "verified"; busybox timeout and absorbed tmpfs hide fixed
+- [WebUI] Simplified Chinese
+
 ## v1.3.220 — engine v36 · 1.36.11 ([engine]: rebuilt kernel or the 01_ zip)
 
 - [engine] openat2 RESOLVE_CACHED: hidden added names read as missing
