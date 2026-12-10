@@ -1059,6 +1059,10 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                 continue;
             }
         }
+        // Recorded during a my_hookless trial that is now off: the module's own bind serves it.
+        if crate::mount::serve_mode(target) != crate::mount::Serve::Inject {
+            continue;
+        }
         let live = live_scoped.get(target);
         if let Some((live_src, live_deny)) = live {
             if live_src.as_deref() != Some(source.as_path()) {
