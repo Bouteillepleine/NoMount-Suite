@@ -1601,7 +1601,11 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
             if ((iocb->ki_pos | iov_iter_count(to) | iov_iter_alignment(to)) & mask)
                 return -EINVAL;
         } else if (!nm_real_takes_dio(real_file)) {
-            /* Same fs, but the stock file has no direct IO: 4.19-5.10 erofs would call a NULL direct_IO. */
+            /* Same fs, but the stock file has no direct IO: 4.19-5.10 erofs would call a NULL
+             * direct_IO. A zero-length read takes none of it, so it answers 0 like the sibling
+             * branch and like a plain forward; only a real read is refused. */
+            if (!iov_iter_count(to))
+                return 0;
             return -EINVAL;
         }
     }
