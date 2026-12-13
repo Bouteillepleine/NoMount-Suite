@@ -214,8 +214,9 @@ const CORE_JARS: &[&str] = &[
     "/system/framework/services.jar",
 ];
 
-/// A jar zygote preloads or system_server loads. Made absent, zygote aborts before
-/// system_server starts, so the soft guard (keyed on its start count) never fires.
+/// A jar zygote preloads or system_server loads, or a folder holding one. Made absent,
+/// zygote aborts before system_server starts, so the soft guard (keyed on its start count)
+/// never fires.
 fn is_classpath_jar(target: &Path) -> bool {
     let env: Vec<String> = ["BOOTCLASSPATH", "SYSTEMSERVERCLASSPATH"]
         .iter()
@@ -228,7 +229,7 @@ fn is_classpath_jar_in(target: &Path, classpath: &str) -> bool {
     classpath
         .split(':')
         .chain(CORE_JARS.iter().copied())
-        .any(|j| j.starts_with('/') && Path::new(j) == target)
+        .any(|j| j.starts_with('/') && Path::new(j).starts_with(target))
 }
 
 fn is_boot_critical(target: &Path) -> bool {
@@ -3525,7 +3526,13 @@ mod tests {
         assert!(is_classpath_jar_in(Path::new("/system/framework/framework.jar"), ""));
         assert!(!is_classpath_jar_in(Path::new("/system/framework/oplus-x.jar"), cp));
         assert!(!is_classpath_jar_in(Path::new("x.jar"), cp));
-        assert!(!is_classpath_jar_in(Path::new("/system/framework"), cp));
+
+        let cp = "/system_ext/framework/oem/boot.jar";
+        assert!(is_classpath_jar_in(Path::new("/system_ext/framework/oem"), cp), "holds the jar");
+        assert!(is_classpath_jar_in(Path::new("/system_ext/framework/oem/"), cp));
+        assert!(!is_classpath_jar_in(Path::new("/system_ext/framework/oe"), cp), "not a component");
+        assert!(!is_classpath_jar_in(Path::new("/system_ext/framework/other.jar"), cp));
+        assert!(!is_classpath_jar_in(Path::new("/system_ext/framework/oem/boot.jar.bak"), cp));
     }
 
     #[test]
