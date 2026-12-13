@@ -2082,6 +2082,22 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5]) -> Check {
              it: some could not be tested, or it was served the module's own copy. Not tested.",
         );
     }
+    if served_ours > 0 {
+        return soft(
+            NAME,
+            format!(
+                "{who}: {denied} of {files} injected file(s) were hidden, but {served_ours} \
+                 opened with the bytes root sees on a non-public rule"
+            ),
+            "the per-UID decision is not reaching these files: the app you hid is served the \
+             module's copy",
+        )
+        .meaning(
+            "Most files were kept from the app you hid, but it read the module's own copy of \
+             these, the same bytes root gets. Hiding is not applying to them.",
+        )
+        .owner("the kernel engine");
+    }
     pass(
         NAME,
         format!(
@@ -2864,6 +2880,14 @@ mod tests {
         assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0]).verdict.tag(), "PASS");
         assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0]).verdict.tag(), "WARN");
         assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0]).verdict.tag(), "FAIL");
+    }
+
+    #[test]
+    fn a_hidden_app_served_the_modules_bytes_is_not_a_pass() {
+        let who = "uid 10384 (hidden)";
+        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2]);
+        assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
+        assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
     }
 
     #[test]

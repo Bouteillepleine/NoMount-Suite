@@ -37,7 +37,7 @@ fn still_covered_by(entries: &[String], installed: &[(String, u32)], id: u32) ->
     // Some(reason) means "keep this one hidden". If we cannot tell whether the DenyList is
     // followed, keeping it is the safe answer -- the alternative is un-hiding on a guess.
     if blocklist::follow_ksu_denylist().unwrap_or(true)
-        && crate::ksu::uid_should_umount(id) == Some(true)
+        && blocklist::ksu_umounts_app(id) == Some(true)
     {
         return Some("the KernelSU DenyList".to_string());
     }

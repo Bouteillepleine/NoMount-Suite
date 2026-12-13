@@ -47,6 +47,15 @@ nm_lkm_kernel_reason() {
 		tail -n 3 | sed 's/^\(\[[^]]*\] *\)*//'
 }
 
+# The guards' own failures, warn level or above (a healthy hide=1 load prints none), minus the
+# loader's refusals of candidates tried before the one that loaded.
+nm_lkm_guard_lines() {
+	command -v dmesg >/dev/null 2>&1 || return 0
+	dmesg -r 2>/dev/null | grep -E '^<[0-4]>' | sed 's/^<[0-9]*>\(\[[^]]*\] *\)*//' |
+		grep '^nomount: ' |
+		grep -vE '^nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|no symbol version)'
+}
+
 # The engine build a module file carries (NM_MODULE_VERSION is its one bare x.y.z string).
 nm_lkm_build_of() {
 	[ -f "$1" ] || return 0

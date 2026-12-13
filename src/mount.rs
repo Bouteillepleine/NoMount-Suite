@@ -1233,6 +1233,12 @@ fn prunable(
     uid == 0 && !wanted && !durable_whiteouts.contains(target) && !absorbed.contains(target)
 }
 
+/// my_* targets change only in the boot pass, the way absorb treats them: unmounting or
+/// rebinding one under a live system has rebooted a device.
+fn deferred_to_boot(target: &Path) -> bool {
+    !crate::absorb::runtime_droppable(target, &[])
+}
+
 pub fn run_reload() -> Result<()> {
     let _pass = pass_lock();
     let nm = Nm::new();
@@ -1299,6 +1305,7 @@ pub fn run_reload() -> Result<()> {
     .into_iter()
     .collect();
     let (mut added, mut changed, mut removed, mut failed) = (0u32, 0u32, 0u32, 0u32);
+    let mut deferred = 0u32;
     let mounted = crate::absorb::mounted_targets().context(
         "cannot read /proc/self/mountinfo - refusing to serve, because assuming \"nothing is mounted\" injects over live mounts and strands each one in mountinfo until reboot",
     )?;
@@ -1321,6 +1328,11 @@ pub fn run_reload() -> Result<()> {
             if e.kind == PlanKind::Inject {
                 applied_apks.push((e.target.clone(), e.source.clone()));
             }
+            continue;
+        }
+        if deferred_to_boot(t) {
+            deferred += 1;
+            keep_identity_of(&mut kept_identity, e);
             continue;
         }
         if !source_resolves(e) {
@@ -1373,6 +1385,10 @@ pub fn run_reload() -> Result<()> {
         if live_rule && !w.exists() {
             continue;
         }
+        if deferred_to_boot(w) {
+            deferred += 1;
+            continue;
+        }
         match nm.whiteout(w) {
             Ok(()) => {
                 if !live_rule {
@@ -1394,6 +1410,13 @@ pub fn run_reload() -> Result<()> {
             }
             continue;
         }
+        if deferred_to_boot(t) {
+            deferred += 1;
+            if matches!(live.get(&(t.clone(), *uid)), Some(LiveRule::Inject(_))) {
+                kept_identity.push(t.clone());
+            }
+            continue;
+        }
         if nm.del_any(t).is_ok() {
             removed += 1;
         } else {
@@ -1405,6 +1428,10 @@ pub fn run_reload() -> Result<()> {
     let (mut bind_added, mut bind_removed) = (0u32, 0u32);
     for (t, s) in &live_binds {
         if desired_bind_src.get(t.as_path()).copied() != Some(s.as_path()) {
+            if deferred_to_boot(t) {
+                deferred += 1;
+                continue;
+            }
             if crate::bind::umount_one(t) {
                 bind_removed += 1;
             } else {
@@ -1423,6 +1450,10 @@ pub fn run_reload() -> Result<()> {
     for e in plan.iter().filter(|e| e.kind == PlanKind::Bind) {
         if live_ok.contains(e.target.as_path()) {
             applied_apks.push((e.target.clone(), e.source.clone()));
+            continue;
+        }
+        if deferred_to_boot(&e.target) {
+            deferred += 1;
             continue;
         }
         match crate::bind::apply(&e.source, &e.target) {
@@ -1457,8 +1488,13 @@ pub fn run_reload() -> Result<()> {
     // signal is run_mount's warning, which this pass now prints the same way.
     println!(
         "nomount reload: +{added} ~{changed} -{removed} rules, +{bind_added} -{bind_removed} binds, \
-         {failed} failed, {skipped} blocklisted{}",
-        if foreign > 0 { format!(", {foreign} left to another writer") } else { String::new() }
+         {failed} failed, {skipped} blocklisted{}{}",
+        if foreign > 0 { format!(", {foreign} left to another writer") } else { String::new() },
+        if deferred > 0 {
+            format!(", {deferred} my_* change(s) apply at the next boot")
+        } else {
+            String::new()
+        }
     );
     if failed > 0 {
         eprintln!(
@@ -3492,6 +3528,14 @@ mod tests {
         assert!(prunable(t, 0, false, &none, &none));
         assert!(!prunable(t, 10471, false, &none, &none));
         assert!(!prunable(t, 1000, false, &none, &none));
+    }
+
+    #[test]
+    fn reload_leaves_my_partitions_to_the_boot_pass() {
+        assert!(deferred_to_boot(Path::new("/my_product/etc/app-features.xml")));
+        assert!(deferred_to_boot(Path::new("/my_bigball/priv-app/X/X.apk")));
+        assert!(!deferred_to_boot(Path::new("/system/etc/hosts")));
+        assert!(!deferred_to_boot(Path::new("/product/overlay/my.apk")));
     }
 
     #[test]

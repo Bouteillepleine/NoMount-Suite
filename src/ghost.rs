@@ -117,7 +117,7 @@ pub(crate) fn candidates(list: &str) -> Vec<PathBuf> {
 }
 
 /// Secondary users present on the device -- work profiles, clones, additional accounts.
-fn device_user_ids() -> Vec<u32> {
+pub(crate) fn device_user_ids() -> Vec<u32> {
     let mut v = vec![0u32];
     if let Ok(rd) = std::fs::read_dir("/data/system/users") {
         for e in rd.flatten() {
