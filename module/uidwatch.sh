@@ -71,10 +71,12 @@ _uw_digest() {
 # and let two `uid apply` runs write the engine's uid table at once.
 trap '[ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"' EXIT INT TERM
 
-sleep 3
+# No wait before the first pass: a new app matching the hide list must not start unhidden.
+# A burst of packages.list writes is folded into the next pass instead.
 _rounds=0
 _retry=0
 while :; do
+[ "$_rounds" -gt 0 ] && sleep 1
 # Keep the lock's mtime current so its age measures how long this round has run,
 # not how long ago the pass started.
 touch "$LOCK" 2>/dev/null

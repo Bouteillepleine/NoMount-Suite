@@ -621,21 +621,90 @@ pub fn ksu_denylist(installed: &[(String, u32)]) -> Option<Vec<(String, u32)>> {
     if !crate::ksu::available() {
         return None;
     }
+    let users = crate::ghost::device_user_ids();
+    let global = crate::ksu::global_umount_default();
     let mut out = Vec::new();
     for (pkg, uid) in installed {
         if *uid < FIRST_APP_APPID {
             continue;
         }
-        if crate::ksu::uid_should_umount(*uid)? {
+        if umount_in_any_user(*uid, &users, global, crate::ksu::uid_should_umount)? {
             out.push((format!("{KSU_KEY_PREFIX}{pkg}"), *uid));
         }
     }
     Some(out)
 }
 
+/// Whether KernelSU umounts modules for any user's copy of `uid`'s app.
+pub fn ksu_umounts_app(uid: u32) -> Option<bool> {
+    if !crate::ksu::available() {
+        return None;
+    }
+    umount_in_any_user(
+        uid,
+        &crate::ghost::device_user_ids(),
+        crate::ksu::global_umount_default(),
+        crate::ksu::uid_should_umount,
+    )
+}
+
+/// KernelSU keys a profile by the exact uid and the manager writes one per user, so umount can
+/// sit on a work-profile or clone copy alone. User 0's answer stands when it is true or when the
+/// global default is not known to be off: with it on, user 0's false is an explicit opt-out and
+/// every profile-less copy elsewhere answers true by default.
+fn umount_in_any_user(
+    uid: u32,
+    users: &[u32],
+    global_default: Option<bool>,
+    ask: impl Fn(u32) -> Option<bool>,
+) -> Option<bool> {
+    let base = appid(uid);
+    let own = ask(base)?;
+    if own || global_default != Some(false) {
+        return Some(own);
+    }
+    for u in users.iter().filter(|u| **u != 0) {
+        let Some(raw) = u.checked_mul(PER_USER_RANGE).and_then(|b| b.checked_add(base)) else {
+            continue;
+        };
+        if ask(raw)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_cache, resolve_appid_list_in, DENY_MAX};
+    use super::{parse_cache, resolve_appid_list_in, umount_in_any_user, DENY_MAX};
+
+    #[test]
+    fn a_denylist_entry_on_a_secondary_users_copy_hides_the_app() {
+        let users = [0, 10, 95];
+        let only_clone = |u: u32| Some(u == 9_510_500);
+        assert_eq!(umount_in_any_user(10500, &users, Some(false), only_clone), Some(true));
+        assert_eq!(umount_in_any_user(10500, &users, Some(false), |_| Some(false)), Some(false));
+        assert_eq!(umount_in_any_user(1_010_500, &users, Some(false), |u| Some(u == 10500)), Some(true));
+    }
+
+    #[test]
+    fn with_the_global_default_on_user_0s_opt_out_stands() {
+        let users = [0, 10];
+        let opted_out_in_0 = |u: u32| Some(u != 10500);
+        assert_eq!(umount_in_any_user(10500, &users, Some(true), opted_out_in_0), Some(false));
+        assert_eq!(umount_in_any_user(10500, &users, None, opted_out_in_0), Some(false));
+        assert_eq!(umount_in_any_user(10500, &users, Some(false), opted_out_in_0), Some(true));
+    }
+
+    #[test]
+    fn an_unanswered_question_is_unread_not_false() {
+        let users = [0, 10];
+        assert_eq!(umount_in_any_user(10500, &users, Some(false), |_| None), None);
+        assert_eq!(
+            umount_in_any_user(10500, &users, Some(false), |u| (u == 10500).then_some(false)),
+            None
+        );
+    }
 
     #[test]
     fn the_mirror_is_parsed_per_appid_and_a_bad_row_is_dropped_not_fatal() {

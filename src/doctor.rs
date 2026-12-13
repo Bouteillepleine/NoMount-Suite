@@ -1917,6 +1917,12 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         }
     }
 
+    if let (Ok(body), Ok(id)) =
+        (fs::read_to_string(LKM_GUARDS), fs::read_to_string("/proc/sys/kernel/random/boot_id"))
+    {
+        f.extend(lkm_guard_findings(&body, &id));
+    }
+
     if live_ok && engine_v >= crate::nm::caps::GHOST_CONTROL_PLANE && nm.ghost_present() != Some(false) {
         let listed = nm.ghost_list();
         if let Err(e) = &listed {
@@ -2318,10 +2324,86 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     Ok((to_checks(f), facts))
 }
 
+const LKM_GUARDS: &str = "/data/adb/nomount/lkm-guards";
+
+/// lib.sh writes LKM_GUARDS when the engine module loads: the boot id, then each guard line the
+/// kernel logged at warn or above. A clean load leaves only the id; another boot's file is stale.
+/// A whole guard off is a warning; a surface one guard cannot reach on this kernel is a note.
+fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
+    let mut lines = body.lines();
+    let id = boot_id.trim();
+    if id.is_empty() || lines.next().map(str::trim) != Some(id) {
+        return Vec::new();
+    }
+    let whole = |l: &str| {
+        l.contains(" OFF (") || l.contains("NO guard armed") || l.contains(" guards armed")
+            || l.contains(" off: ")
+    };
+    let (off, partial): (Vec<&str>, Vec<&str>) =
+        lines.map(str::trim).filter(|l| !l.is_empty()).partition(|l| whole(l));
+    let list = |v: &[&str]| {
+        let shown: Vec<&str> = v.iter().take(4).copied().collect();
+        format!("{}{}", shown.join("; "), if v.len() > shown.len() { "; ..." } else { "" })
+    };
+    let mut f = Vec::new();
+    if !off.is_empty() {
+        f.push(Finding {
+            level: Level::Warn,
+            check: "engine module guards not all armed",
+            detail: format!(
+                "the engine module loaded, but the kernel reports a guard off, so the surfaces it \
+                 closes stay open this boot: {}",
+                list(&off)
+            ),
+        });
+    }
+    if !partial.is_empty() {
+        f.push(Finding {
+            level: Level::Info,
+            check: "engine module guards partly reach this kernel",
+            detail: format!(
+                "every guard armed, but {} surface(s) are out of reach on this kernel: {}",
+                partial.len(),
+                list(&partial)
+            ),
+        });
+    }
+    f
+}
+
 #[cfg(test)]
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn lkm_guard_warnings_of_this_boot_are_reported() {
+        let id = "8a1f\n";
+        let f = lkm_guard_findings(
+            "8a1f\nnomount: guard ghost     OFF (-2)\nnomount: 5 of 6 guards armed, 0 unavailable\n",
+            id,
+        );
+        assert_eq!(f.len(), 1);
+        assert!(matches!(f[0].level, Level::Warn));
+        assert!(f[0].detail.contains("ghost"), "{}", f[0].detail);
+
+        let f = lkm_guard_findings(
+            "8a1f\nnomount: size guard: fcntl_setlk is inlined into the fcntl syscall on this kernel\n",
+            id,
+        );
+        assert_eq!(f.len(), 1);
+        assert!(matches!(f[0].level, Level::Info), "a kernel-shape gap is a note");
+
+        let f = lkm_guard_findings(
+            "8a1f\nnomount: xattr guard off: cannot probe vfs_getxattr (-2).\nnomount: ghost guard: cannot probe unix_find_other (-2).\n",
+            id,
+        );
+        assert_eq!(f.iter().map(|x| matches!(x.level, Level::Warn)).collect::<Vec<_>>(), [true, false]);
+
+        assert!(lkm_guard_findings("8a1f\n", id).is_empty(), "a clean load has only the id");
+        assert!(lkm_guard_findings("77aa\nnomount: guard ghost OFF (-2)\n", id).is_empty(), "stale");
+        assert!(lkm_guard_findings("\nnomount: guard ghost OFF (-2)\n", "").is_empty());
+    }
     use crate::nm::LiveKind;
 
     #[test]
