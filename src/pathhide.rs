@@ -82,6 +82,8 @@ impl Summary {
 /// duplicate as a no-op), then delete live rules RULES no longer names. Clearing first
 /// left the cloak empty for two round trips on every re-sync. An unreadable live table
 /// leaves stale rules in place: over-hiding until the next sync, never under-hiding.
+/// A rule refused on the first try (a table full of stale rules) is retried once the
+/// stale ones are gone.
 pub fn sync(nm: &Nm) -> Summary {
     let mut s = Summary::default();
 
@@ -97,22 +99,33 @@ pub fn sync(nm: &Nm) -> Summary {
         Some(true) => {}
     }
 
+    let mut retry = Vec::new();
     for r in RULES {
         match nm.pathhide_ctl(&format!("+{r}")) {
             Ok(()) => s.programmed += 1,
-            Err(_) => s.rejected.push((*r).to_string()),
+            Err(_) => retry.push(*r),
         }
     }
     if let Ok(live) = nm.pathhide_list() {
         for r in stale(&live) {
-            let _ = nm.pathhide_ctl(&format!("~{r}"));
+            if nm.pathhide_ctl(&format!("~{r}")).is_err() {
+                s.rejected.push(format!("~{r}"));
+            }
+        }
+    }
+    for r in retry {
+        match nm.pathhide_ctl(&format!("+{r}")) {
+            Ok(()) => s.programmed += 1,
+            Err(_) => s.rejected.push(r.to_string()),
         }
     }
     s
 }
 
+/// Live rules RULES does not name, byte for byte: the engine deletes by exact match, so a
+/// trimmed copy of a rule with a space in it would never go.
 fn stale(live: &str) -> Vec<&str> {
-    live.lines().map(str::trim).filter(|l| !l.is_empty() && !RULES.contains(l)).collect()
+    live.lines().filter(|l| !l.is_empty() && !RULES.contains(l)).collect()
 }
 
 /// Exits non-zero when the engine could not be asked or refused a rule, so the boot
@@ -155,7 +168,7 @@ mod tests {
     #[test]
     fn only_rules_outside_the_list_are_stale() {
         let live = format!("{}\n/data/adb/old/\n\n  /data/adb/other/ \n", RULES[0]);
-        assert_eq!(stale(&live), ["/data/adb/old/", "/data/adb/other/"]);
+        assert_eq!(stale(&live), ["/data/adb/old/", "  /data/adb/other/ "], "exact bytes");
         assert!(stale(&RULES.join("\n")).is_empty());
         assert!(stale("").is_empty());
     }

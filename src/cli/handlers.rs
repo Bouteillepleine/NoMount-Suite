@@ -218,6 +218,12 @@ fn mirror_feeds_desired(early: bool, list_known: bool) -> bool {
     early || !list_known
 }
 
+/// Whether this pass adds the DenyList's apps. Not with the hide list unreadable: retiring
+/// is off then, so the mirror is not rewritten and a new hide would have no record.
+fn follows_denylist(follow_ksu: bool, early: bool, list_known: bool) -> bool {
+    follow_ksu && !early && list_known
+}
+
 /// Retire one appid the hide list no longer wants hidden.
 ///
 /// The engine answers -ENOENT for an appid it is not currently hiding, which `nm` reports as a
@@ -338,8 +344,15 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     }
     let mut desired: BTreeMap<String, u32> = BTreeMap::new();
 
+    if follow_ksu && !early && !list_known {
+        eprintln!(
+            "nomount: KernelSU's DenyList is not followed this pass - with the hide list \
+             unreadable a new hide could not be recorded, so turning the setting off later \
+             could not undo it. Apps it covered before stay hidden through the mirror."
+        );
+    }
     // The early pass cannot resolve packages, so it leans on the cache for these too.
-    if follow_ksu && !early {
+    if follows_denylist(follow_ksu, early, list_known) {
         if !crate::ksu::available() {
             can_retire = false;
             eprintln!(
@@ -1097,6 +1110,9 @@ mod tests {
         assert!(may_retire(false, true, true, true, true));
         assert!(mirror_feeds_desired(false, false), "an unreadable hide list keeps the mirror");
         assert!(mirror_feeds_desired(true, true) && !mirror_feeds_desired(false, true));
+        assert!(follows_denylist(true, false, true));
+        assert!(!follows_denylist(true, false, false), "no unrecorded hides from an unread list");
+        assert!(!follows_denylist(true, true, true) && !follows_denylist(false, false, true));
 
         // Each input on its own is enough to stop it. `live` and `cache` are the two this
         // test exists for: both were defaulted to empty, so a failed read read as "the
