@@ -212,6 +212,12 @@ fn may_retire(
     !early && installed_known && conf_known && live_known && cache_known
 }
 
+/// Whether every mirrored appid joins this pass: the early pass cannot resolve packages,
+/// and an unreadable hide list leaves the mirror as the only record of what was hidden.
+fn mirror_feeds_desired(early: bool, list_known: bool) -> bool {
+    early || !list_known
+}
+
 /// Retire one appid the hide list no longer wants hidden.
 ///
 /// The engine answers -ENOENT for an appid it is not currently hiding, which `nm` reports as a
@@ -260,11 +266,18 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         Some(c) => (c, true),
         None => (BTreeMap::new(), false),
     };
-    let entries = match blocklist::read() {
-        Ok(e) => e,
-        Err(_) => {
+    // An unreadable hide list is not an empty one: the mirror still names every appid an
+    // earlier pass hid, so those stay hidden and nothing is un-hidden this pass.
+    let (entries, list_known) = match blocklist::read() {
+        Ok(e) => (e, true),
+        Err(err) => {
             rep.failed += 1;
-            return rep;
+            eprintln!(
+                "nomount: could not read the hide list ({err:#}) - the {} appid(s) in the \
+                 resolved-appid mirror stay hidden and nothing is un-hidden this pass",
+                cache.len()
+            );
+            (Vec::new(), false)
         }
     };
     // An unreadable config is NOT "stop following the DenyList". Read that way, every
@@ -295,7 +308,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     let installed_known = installed.is_some();
     let installed = installed.unwrap_or_default();
     let mut can_retire =
-        may_retire(early, installed_known, !conf_unreadable, live_known, cache_known);
+        may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known;
     if !early && !installed_known {
         rep.failed += 1;
     }
@@ -415,7 +428,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         }
     }
 
-    if early {
+    if mirror_feeds_desired(early, list_known) {
         for (pkg, uid) in &cache {
             desired.entry(pkg.clone()).or_insert(*uid);
         }
@@ -1082,6 +1095,8 @@ mod tests {
     fn an_input_that_could_not_be_read_never_retires_or_rewrites_the_mirror() {
         // The one case that may un-hide: a late pass with every input readable.
         assert!(may_retire(false, true, true, true, true));
+        assert!(mirror_feeds_desired(false, false), "an unreadable hide list keeps the mirror");
+        assert!(mirror_feeds_desired(true, true) && !mirror_feeds_desired(false, true));
 
         // Each input on its own is enough to stop it. `live` and `cache` are the two this
         // test exists for: both were defaulted to empty, so a failed read read as "the

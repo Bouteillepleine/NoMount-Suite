@@ -1265,6 +1265,10 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
     } else {
         ts
     };
+    // An empty folder would be judged as "/nm-diag-..." but created in the current one.
+    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        anyhow::bail!("export needs a folder; leave it out for /sdcard/Download");
+    }
     let base = dir.unwrap_or_else(|| "/sdcard/Download".to_string());
     let stem = format!("nm-diag-{ts}");
     let out = format!("{base}/{stem}");

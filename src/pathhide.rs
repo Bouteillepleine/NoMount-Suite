@@ -78,12 +78,10 @@ impl Summary {
     }
 }
 
-/// Replace the live rule set with [`RULES`].
-///
-/// The engine takes one rule per write, so this clears first and then adds. A
-/// failure partway leaves fewer rules than intended rather than a stale set,
-/// which is the safer direction: a missing rule leaks, a stale one could hide
-/// something the operator no longer wants hidden.
+/// Bring the live rule set to [`RULES`]: add every rule first (both engines take a
+/// duplicate as a no-op), then delete live rules RULES no longer names. Clearing first
+/// left the cloak empty for two round trips on every re-sync. An unreadable live table
+/// leaves stale rules in place: over-hiding until the next sync, never under-hiding.
 pub fn sync(nm: &Nm) -> Summary {
     let mut s = Summary::default();
 
@@ -99,25 +97,34 @@ pub fn sync(nm: &Nm) -> Summary {
         Some(true) => {}
     }
 
-    if nm.pathhide_ctl("-").is_err() {
-        s.rejected.push("clear".into());
-        return s;
-    }
-
     for r in RULES {
-        match nm.pathhide_ctl(r) {
+        match nm.pathhide_ctl(&format!("+{r}")) {
             Ok(()) => s.programmed += 1,
             Err(_) => s.rejected.push((*r).to_string()),
+        }
+    }
+    if let Ok(live) = nm.pathhide_list() {
+        for r in stale(&live) {
+            let _ = nm.pathhide_ctl(&format!("~{r}"));
         }
     }
     s
 }
 
+fn stale(live: &str) -> Vec<&str> {
+    live.lines().map(str::trim).filter(|l| !l.is_empty() && !RULES.contains(l)).collect()
+}
+
+/// Exits non-zero when the engine could not be asked or refused a rule, so the boot
+/// log's FAILED line can fire. A kernel without the cloak is not a failure.
 pub fn run_sync(print: bool) -> Result<()> {
     let nm = Nm::new();
     let s = sync(&nm);
     if print {
         println!("{}", s.line());
+    }
+    if s.cloak_unknown || !s.rejected.is_empty() {
+        anyhow::bail!("{}", s.line());
     }
     Ok(())
 }
@@ -143,6 +150,14 @@ mod tests {
                 assert!(!stock.contains(*r), "{r} would hide the stock path {stock}");
             }
         }
+    }
+
+    #[test]
+    fn only_rules_outside_the_list_are_stale() {
+        let live = format!("{}\n/data/adb/old/\n\n  /data/adb/other/ \n", RULES[0]);
+        assert_eq!(stale(&live), ["/data/adb/old/", "/data/adb/other/"]);
+        assert!(stale(&RULES.join("\n")).is_empty());
+        assert!(stale("").is_empty());
     }
 
     #[test]

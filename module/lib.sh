@@ -165,10 +165,22 @@ nm_boot_log_rotate() {
     return 0
 }
 
+# The newest tombstone written since the first boot of this guard streak, which
+# guard.since lists by name and mtime; an older one belongs to some other crash. Not by
+# timestamp: early boot can run on a 1970 clock. Without the list, the newest at all.
 nm_incident_tombstone() {
+    _since="$NMDIR/guard.since"
     # shellcheck disable=SC2010  # `ls -t` is the point: we want the newest
-    _t=$(ls -t /data/tombstones/tombstone_* 2>/dev/null | grep -v '\.pb$' | head -1)
-    [ -n "$_t" ] || return 0
+    _t=$(ls -t /data/tombstones/tombstone_* 2>/dev/null | grep -v '\.pb$' | while read -r _f; do
+        [ -f "$_since" ] && grep -qxF "$_f $(stat -c %Y "$_f" 2>/dev/null)" "$_since" && continue
+        echo "$_f"
+    done | head -1)
+    if [ -z "$_t" ]; then
+        [ -f "$_since" ] && echo "tombstone=none since the first failed boot"
+        unset _since
+        return 0
+    fi
+    unset _since
     echo "tombstone=$_t"
     echo "  $(grep -m1 '>>> ' "$_t" 2>/dev/null)"
     echo "  $(grep -m1 'Abort message' "$_t" 2>/dev/null)"
@@ -330,7 +342,24 @@ nm_mount_pass() {
         [ "$_wrc" -ne 0 ] && nmlog "⚠ whiteout apply exited $_wrc - hidden paths are still visible this boot: $(printf '%s\n' "$_wout" | tail -1)"
         unset _wout _wrc
     fi
+    # The maps cloak, armed before zygote so no app starts with an unfiltered map.
+    [ -e "$NMDIR/disabled" ] || nm_pathhide_sync 15
     return "$_mrc"
+}
+
+# $1 = timeout in seconds, $2 = quiet to log only a failure.
+nm_pathhide_sync() {
+    _ph=$(nmto "$1" "$BIN" pathhide sync 2>&1)
+    _ph_rc=$?
+    if [ "$_ph_rc" -eq 124 ]; then
+        nmlog "⚠ pathhide sync timed out after $1s - the root stack stays visible in app mapping lists until it runs again"
+    elif [ "$_ph_rc" -ne 0 ]; then
+        nmlog "⚠ pathhide sync FAILED (rc=$_ph_rc): $(printf '%s\n' "$_ph" | tail -1)"
+    elif [ -n "$_ph" ] && [ "${2:-}" != quiet ]; then
+        nmlog "$(printf '%s\n' "$_ph" | tail -1)"
+    fi
+    unset _ph _ph_rc
+    return 0
 }
 
 nm_rule_counts() {
@@ -389,6 +418,7 @@ nm_guard_arm() {
     case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
     COUNT=$((COUNT + 1))
     echo "$COUNT" > "$NMDIR/bootcount"
+    [ "$COUNT" = 1 ] && stat -c '%n %Y' /data/tombstones/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
     if [ "$(cat "$NMDIR/bootcount" 2>/dev/null)" != "$COUNT" ]; then
         nmlog "⛔ cannot write $NMDIR/bootcount - the bootloop guard cannot arm, so nothing is being injected this boot. /data being full is the usual cause; free space and reboot."
         unset _gid
