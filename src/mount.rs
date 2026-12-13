@@ -200,11 +200,36 @@ const BOOT_CRITICAL_DIRS: &[&str] = &["bin", "lib", "lib64", "framework", "etc",
 /// `bin`, `etc` and `framework` stay out deliberately. The first two are what this
 /// mechanism is for (`/system/bin/install-recovery.sh`, `/vendor/etc/foo.conf`), and
 /// `/system/framework` holds OEM jars that debloating legitimately removes -- pinned by
-/// whiteout_refuses_what_init_the_linker_and_zygote_need. Note that leaves the core jars
-/// in that directory acceptable to whiteout; refusing those needs a name list, not a
-/// subtree rule.
+/// whiteout_refuses_what_init_the_linker_and_zygote_need. Its classpath jars are refused by
+/// name instead, in is_classpath_jar.
 const BOOT_CRITICAL_SUBTREES: &[&str] = &["lib", "lib64", "apex"];
 const ZYGOTE_BINARIES: &[&str] = &["app_process", "app_process32", "app_process64"];
+
+/// Floor for the jars below when init's environment does not name them.
+const CORE_JARS: &[&str] = &[
+    "/system/framework/framework.jar",
+    "/system/framework/framework-graphics.jar",
+    "/system/framework/ext.jar",
+    "/system/framework/telephony-common.jar",
+    "/system/framework/services.jar",
+];
+
+/// A jar zygote preloads or system_server loads. Made absent, zygote aborts before
+/// system_server starts, so the soft guard (keyed on its start count) never fires.
+fn is_classpath_jar(target: &Path) -> bool {
+    let env: Vec<String> = ["BOOTCLASSPATH", "SYSTEMSERVERCLASSPATH"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    is_classpath_jar_in(target, &env.join(":"))
+}
+
+fn is_classpath_jar_in(target: &Path, classpath: &str) -> bool {
+    classpath
+        .split(':')
+        .chain(CORE_JARS.iter().copied())
+        .any(|j| j.starts_with('/') && Path::new(j) == target)
+}
 
 fn is_boot_critical(target: &Path) -> bool {
     let parts: Vec<&str> = target
@@ -277,6 +302,10 @@ pub(crate) fn can_whiteout_with(
     if std::iter::once(target).chain(folded.as_deref()).any(is_boot_critical) {
         return Err("a path init, the linker or zygote cannot start without (masking it \
                     bootloops the device)");
+    }
+    if std::iter::once(target).chain(folded.as_deref()).any(is_classpath_jar) {
+        return Err("a jar zygote or system_server loads (masking it stops the boot before \
+                    system_server starts, where the boot guard cannot see it)");
     }
     Ok(())
 }
@@ -3464,6 +3493,9 @@ mod tests {
             "/vendor_dlkm/lib/modules/modules.load",
             "/system_dlkm/lib/modules/foo.ko",
             "/odm_dlkm/lib/modules/foo.ko",
+            "/system/framework/framework.jar",
+            "/system/framework/services.jar",
+            "/system/framework/services.jar/",
         ] {
             assert!(can_whiteout(Path::new(p)).is_err(), "{p} must be refused");
             assert!(crate::whiteout::validate(p).is_err(), "{p}: whiteout add must refuse it too");
@@ -3484,6 +3516,16 @@ mod tests {
         ] {
             assert!(can_whiteout(Path::new(p)).is_ok(), "{p} is an ordinary debloat target");
         }
+    }
+
+    #[test]
+    fn classpath_jars_come_from_the_environment_with_a_floor() {
+        let cp = "/apex/com.android.art/javalib/core-oj.jar:/system/framework/oplus-framework.jar::x.jar";
+        assert!(is_classpath_jar_in(Path::new("/system/framework/oplus-framework.jar"), cp));
+        assert!(is_classpath_jar_in(Path::new("/system/framework/framework.jar"), ""));
+        assert!(!is_classpath_jar_in(Path::new("/system/framework/oplus-x.jar"), cp));
+        assert!(!is_classpath_jar_in(Path::new("x.jar"), cp));
+        assert!(!is_classpath_jar_in(Path::new("/system/framework"), cp));
     }
 
     #[test]

@@ -377,19 +377,9 @@ fi
 # (/data/adb/modules/<mod>/...), which shows up in that app's OWN mapping list.
 # A kernel without the pathhide knob answers "unknown knob" and the sync reports
 # the cloak as unavailable rather than failing the boot.
+# The mount pass already armed it before zygote; this re-sync logs only a failure.
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ]; then
-    _ph=$(nmto 60 "$BIN" pathhide sync 2>&1)
-    _ph_rc=$?
-    if [ "$_ph_rc" -eq 124 ]; then
-        nmlog "⚠ pathhide sync timed out after 60s - the root stack stays visible in app mapping lists this boot"
-    elif [ "$_ph_rc" -ne 0 ]; then
-        nmlog "⚠ pathhide sync FAILED (rc=$_ph_rc): $(printf '%s
-' "$_ph" | tail -1)"
-    elif [ -n "$_ph" ]; then
-        nmlog "$(printf '%s
-' "$_ph" | tail -1)"
-    fi
-    unset _ph _ph_rc
+    nm_pathhide_sync 60 quiet
 fi
 
 # Reset the bootloop counter HERE, not at boot_completed.

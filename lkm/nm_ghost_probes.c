@@ -945,8 +945,7 @@ static int nm_gp_dopen_pre(struct kprobe *p, struct pt_regs *regs)
 	err = nm_gp_fopen_verdict(file);
 	if (!err)
 		return 0;
-	regs->regs[0] = (unsigned long)(long)err;
-	regs->pc = regs->regs[30];
+	nm_kp_return(regs, (unsigned long)(long)err);
 	return 1;
 }
 

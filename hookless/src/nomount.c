@@ -1539,6 +1539,15 @@ static bool nm_takes_dontcache(struct file *file, struct file *real_file)
 }
 #endif
 
+static bool nm_real_takes_dio(struct file *f)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+    return !!(f->f_mode & FMODE_CAN_ODIRECT);
+#else
+    return f->f_mapping && f->f_mapping->a_ops && f->f_mapping->a_ops->direct_IO;
+#endif
+}
+
 static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
     struct file *real_file = iocb->ki_filp->private_data;
@@ -1591,6 +1600,9 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
             }
             if ((iocb->ki_pos | iov_iter_count(to) | iov_iter_alignment(to)) & mask)
                 return -EINVAL;
+        } else if (!nm_real_takes_dio(real_file)) {
+            /* Same fs, but the stock file has no direct IO: 4.19-5.10 erofs would call a NULL direct_IO. */
+            return -EINVAL;
         }
     }
     return nm_forward_iter(iocb, to, real_file, false);
@@ -1930,11 +1942,7 @@ static u16 nm_stock_caps(struct inode *ino)
  * O_DIRECT open it refuses. */
 static bool nm_setfl_takes_dio(struct file *f)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
-    if (!(f->f_mode & FMODE_CAN_ODIRECT)) return false;
-#else
-    if (!f->f_mapping || !f->f_mapping->a_ops || !f->f_mapping->a_ops->direct_IO) return false;
-#endif
+    if (!nm_real_takes_dio(f)) return false;
     return !f->f_op->check_flags || !f->f_op->check_flags(O_DIRECT);
 }
 

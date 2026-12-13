@@ -55,6 +55,10 @@ SPLAT = re.compile(
     r"Unable to handle kernel|kernel BUG|list_(add|del) corruption|refcount_t:|"
     r"soft lockup|hard LOCKUP|rcu_.* detected stalls|blocked for more than)")
 RESULT = re.compile(r"NMSMOKE (PASS|FAIL|XFAIL|XPASS) ([a-z0-9_]+)")
+# The LKM's pr_warn lines for a whole guard left off. A surface one guard cannot reach on
+# a kernel is logged quieter and does not match.
+GUARD_OFF = re.compile(r"nomount: (guard \S+ +OFF \(|NO guard armed|\d+ of \d+ guards armed, \d+ "
+                       r"unavailable - |[a-z ]+ off: )")
 
 
 class Cpio:
@@ -249,6 +253,9 @@ def verdict(args, lines, timed_out):
         for l in lines[begin:stop + 1]:
             if "NMSMOKE" not in l and SPLAT.search(l):
                 problems.append("kernel log after BEGIN: %s" % l.strip())
+    for l in lines:
+        if GUARD_OFF.search(l):
+            problems.append("guard off: %s" % l.strip())
     for l in lines:
         if "Kernel panic" in l and not any(l.strip() in p for p in problems):
             problems.append("kernel log: %s" % l.strip())

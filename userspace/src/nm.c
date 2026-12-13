@@ -63,6 +63,7 @@ void c_main(long *sp) {
     unsigned int sc_uid = 0, sc_uid_end = 0, sc_deny[NM_DENY_MAX];
     int sc_deny_n = 0;
     int scoped = 0;
+    int uid_kind = 0;
     int arg_start = 2;
 
     if (cmd == 'R') {
@@ -78,6 +79,8 @@ void c_main(long *sp) {
         if (strcmp(argv[i], "--public") == 0) {
             add_flags |= 64;
         } else if (strcmp(argv[i], "--uid") == 0 && i + 1 < argc) {
+            if (uid_kind == 2) goto uid_both;
+            uid_kind = 1;
             if (parse_u32(argv[++i], &sc_uid)) {
                 print_err("nm: --uid takes a number\n"); exit_code = 3; goto do_exit; }
             /* uid 0 with no end is the unscoped marker, the same collapse as `0-0`. */
@@ -89,6 +92,8 @@ void c_main(long *sp) {
             }
             scoped = 1;
         } else if (strcmp(argv[i], "--uid-range") == 0 && i + 1 < argc) {
+            if (uid_kind == 1) goto uid_both;
+            uid_kind = 2;
             if (parse_range(argv[++i], &sc_uid, &sc_uid_end)) {
                 print_err("nm: --uid-range takes all or A-B\n"); exit_code = 3; goto do_exit; }
             /* A range whose end is 0 cannot be put on the wire: uid_end 0 IS the
@@ -281,6 +286,10 @@ void c_main(long *sp) {
             int vrx = do_nm_cmd(fd, 1, 0, (void *)0, 0, 1, &mem);
             unsigned int *ver = (vrx >= 16) ? get_attr(mem.rx_buf, 5, 4) : (void *)0;
             if (nm_timed_out(vrx)) goto do_timeout;
+            if (vrx < 0) {
+                print_refused("the version query", vrx);
+                exit_code = 1; goto do_exit;
+            }
             if (!ver || *ver < 36) {
                 print_err("nm: this engine is too old for --uid/--uid-range/--uid-excluded "
                           "(needs 36, has ");
@@ -473,6 +482,10 @@ void c_main(long *sp) {
         goto do_exit;
 list_refused:
         exit_code = 4;
+        if (len != -22 && len != -95) {
+            print_refused("this dump", len);
+            goto do_exit;
+        }
         print_err("nm: the kernel refused this dump - unsupported command, or an engine "
                   "too old to have it\n");
         goto do_exit;
@@ -480,6 +493,10 @@ list_done:
         if (is_uids) print_str("\n]\n");
     }
     goto do_exit;
+
+uid_both:
+    print_err("nm: --uid and --uid-range cannot be combined\n");
+    exit_code = 3; goto do_exit;
 
 bad_uid:
     print_err("nm: uid must be 1-10 digits and fit in 32 bits\n");

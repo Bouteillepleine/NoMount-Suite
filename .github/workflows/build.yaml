@@ -597,7 +597,7 @@ jobs:
         run: |
           set -eu
           mkdir -p module/lkm
-          find artifacts -name 'nomount-*.ko' -exec cp {} module/lkm/ \;
+          find artifacts -path 'artifacts/ko-*/nomount-*.ko' -exec cp {} module/lkm/ \;
           n=$(find module/lkm -name 'nomount-*.ko' | wc -l)
           find module/lkm -name 'nomount-*.ko' -printf '  %f  %s bytes\n' | sort
           [ "$n" -eq 8 ] || { echo "::error::expected 8 engine modules, one per kmi-modules row, got $n"; exit 1; }
