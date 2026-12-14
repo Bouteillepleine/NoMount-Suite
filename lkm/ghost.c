@@ -151,6 +151,7 @@ bool ghost_uid_concealed(u32 uid)
 {
 	int i, n = smp_load_acquire(&ghost_ncuids);
 	u32 appid = ghost_appid(uid);
+	bool hit = false;
 
 	/* Same clamp as ghost_uid_in_table(). The count is only ever raised under
 	 * ghost_mutex behind a bound check, so this cannot fire -- it is here so
@@ -158,13 +159,13 @@ bool ghost_uid_concealed(u32 uid)
 	 */
 	if (n > GH_MAX_UIDS)
 		n = GH_MAX_UIDS;
+	/* No early return: a uid's slot in the table must not show in the time. */
 	for (i = 0; i < n; i++) {
 		u32 e = READ_ONCE(ghost_cuids[i]);
 
-		if (e == uid || e == appid)
-			return true;
+		hit |= (e == uid) | (e == appid);
 	}
-	return false;
+	return hit;
 }
 
 static bool ghost_uid_hidden(u32 uid)
@@ -204,7 +205,10 @@ static bool ghost_uid_hidden(u32 uid)
 bool ghost_uid_concealed_from(u32 uid, u32 caller)
 {
 	/* The caller's own app always owns a task, so concealing it is the tell. */
-	return ghost_uid_concealed(uid) && ghost_appid(uid) != ghost_appid(caller);
+	bool concealed = ghost_uid_concealed(uid);
+	bool other = ghost_appid(uid) != ghost_appid(caller);
+
+	return concealed & other;
 }
 
 bool ghost_uid_task_hidden(u32 uid)
