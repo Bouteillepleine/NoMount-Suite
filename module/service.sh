@@ -46,15 +46,26 @@ _soft=0
 [ "$_hookran" = 1 ] && [ "$_armed" = 1 ] && [ ! -e "$NMDIR/disabled" ] && _soft=1
 i=0
 booted=0
+_parked=""
 while [ "$i" -lt 450 ]; do
     if [ "$(getprop sys.boot_completed)" = "1" ]; then booted=1; break; fi
-    if [ "$_soft" = 1 ] && nm_guard_soft_loop "$(getprop sys.system_server.start_count)"; then
+    _ssc=$(getprop sys.system_server.start_count)
+    if [ "$_soft" = 1 ] && nm_guard_soft_loop "$_ssc"; then
         _soft=0
+        _parked=$_ssc
     fi
     sleep 2
     i=$((i + 1))
 done
-unset _soft
+# What happened once nothing was served: data for the reader, not a verdict, since the
+# module behind a crash loop often has a crash guard of its own that stops at the same time.
+if [ -n "$_parked" ]; then
+    _ssc=$(getprop sys.system_server.start_count)
+    case "$_ssc" in ''|*[!0-9]*) _ssc=$_parked ;; esac
+    echo "after_park=system_server started $((_ssc - _parked)) more time(s) after the Suite parked; boot completed: $([ "$booted" = 1 ] && echo yes || echo no)" \
+        >> "$NMDIR/incident.log" 2>/dev/null
+fi
+unset _soft _parked _ssc
 
 sleep 10
 
@@ -182,6 +193,8 @@ nm_svc_card() {
             _health="⛔ engine module did not load on this kernel - see the WebUI"
         elif [ "$(_health_get engine)" = "down" ]; then
             _health="⛔ your kernel has no NoMount driver - flash a NoMount kernel, then reboot"
+        elif [ "${_rl_rc:-0}" -eq 3 ]; then
+            _health="ℹ️ ${_rlfail:-some} rule(s) failed to apply - see the WebUI"
         elif [ "${_rl_rc:-0}" -ne 0 ]; then
             _health="ℹ️ late module content may not be served - tap Reload in the WebUI"
         elif [ "$_consbad" = 1 ]; then
@@ -259,6 +272,10 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     _rl=$(_rl_summary "$_rl_all")
     if [ "$_rl_rc" -eq 124 ]; then
         nmlog "post-boot reload timed out after 60s - late module content may be unserved"
+    elif [ "$_rl_rc" -eq 3 ]; then
+        nmlog "⚠ post-boot reload left rules unserved: $_rl"
+        nm_log_failures "$_rl_all"
+        _rlfail=$(nm_fail_count "$_rl_all")
     elif [ "$_rl_rc" -ne 0 ]; then
         nmlog "⚠ post-boot reload FAILED (exit $_rl_rc) - content written by module service.sh is not served: $_rl"
     else
@@ -297,6 +314,10 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         _rl2_rc=$?
         if [ "$_rl2_rc" -eq 124 ]; then
             nmlog "late reload pass timed out after 60s"
+        elif [ "$_rl2_rc" -eq 3 ]; then
+            nmlog "⚠ late reload pass left rules unserved: $(_rl_summary "$_rl2_all")"
+            nm_log_failures "$_rl2_all"
+            _rlfail=$(nm_fail_count "$_rl2_all")
         elif [ "$_rl2_rc" -ne 0 ]; then
             nmlog "⚠ late reload pass FAILED (exit $_rl2_rc): $(_rl_summary "$_rl2_all")"
         else

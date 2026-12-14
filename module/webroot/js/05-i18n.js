@@ -30,6 +30,9 @@
   }
 
   const ZH = {
+    "Not hiding from any app yet": "尚未对任何应用隐藏",
+    "· Choose apps": "· 选择应用",
+    "Hide list could not be checked": "无法检查隐藏列表",
     "· staged": "· 已暂存",
     "Light / dark theme": "浅色 / 深色主题",
     "Toggle theme": "切换主题",
@@ -582,6 +585,12 @@
     "已导出到 " + p + (b ? " - 请把该文件附到 issue 中" : ""));
   P(/^Could not delete the incident record; it is still there\. ?(.*)$/, (m, a) => "无法删除故障记录；它仍然存在。" + t(a));
   P(/^(.*) · tap for details$/, (m, a) => t(a) + " · 点击查看详情");
+  P(/^Hidden from (\d+) apps?$/, (m, n) => "已对 " + n + " 个应用隐藏");
+  P(/^Reloaded, but (\d+) rules? could not be applied$/, (m, n) => "已重新加载，但有 " + n + " 条规则无法应用");
+  P(/^⚠️ The Suite parked itself: (.*)$/, (m, a) => "⚠️ Suite 已自行停用：" + a);
+  P(/^(\S+) crashed in code another module loaded, not in a file the Suite serves \(the Suite loads no code\)(?:\. Likely cause, one of: (.*?))?\.?$/,
+    (m, p, a) => p + " 崩溃于另一个模块加载的代码中，而不是 Suite 提供的文件（Suite 不加载任何代码）" +
+      (a ? "。可能的原因之一：" + a : "") + "。");
   P(/^Failed: (.*)$/, (m, a) => "失败：" + t(a));
   P(/^(\d+) of (\d+) lines match$/, "$2 行中有 $1 行匹配");
   P(/^(\d+) rules$/, "$1 条规则");

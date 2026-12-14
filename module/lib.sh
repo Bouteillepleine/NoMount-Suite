@@ -136,6 +136,17 @@ nm_consume_stash() {
     return 0
 }
 
+# How many rules a partial pass (exit 3) says it could not apply.
+nm_fail_count() {
+    printf '%s\n' "$1" | sed -n 's/^nomount: WARNING \([0-9]*\) rule.*/\1/p' | head -1
+}
+
+# The rules a pass named as failed (exit 3, a partial pass), each into boot.log.
+nm_log_failures() {
+    printf '%s\n' "$1" | grep -E '^nomount: (failed|rule refused for) ' | head -25 \
+        | while IFS= read -r _l; do nmlog "  $_l"; done
+}
+
 _rl_summary() {
     _rls=$(printf '%s\n' "$1" | grep -m1 '^nomount reload:')
     [ -n "$_rls" ] || _rls=$(printf '%s\n' "$1" | tail -1)
@@ -168,23 +179,72 @@ nm_boot_log_rotate() {
 # The newest tombstone written since the first boot of this guard streak, which
 # guard.since lists by name and mtime; an older one belongs to some other crash. Not by
 # timestamp: early boot can run on a 1970 clock. Without the list, the newest at all.
-nm_incident_tombstone() {
+NM_TOMBSTONES=${NM_TOMBSTONES:-/data/tombstones}
+NM_MODULES=${NM_MODULES:-/data/adb/modules}
+
+nm_incident_newest_tombstone() {
     _since="$NMDIR/guard.since"
     # shellcheck disable=SC2010  # `ls -t` is the point: we want the newest
-    _t=$(ls -t /data/tombstones/tombstone_* 2>/dev/null | grep -v '\.pb$' | while read -r _f; do
+    ls -t "$NM_TOMBSTONES"/tombstone_* 2>/dev/null | grep -v '\.pb$' | while read -r _f; do
         [ -f "$_since" ] && grep -qxF "$_f $(stat -c %Y "$_f" 2>/dev/null)" "$_since" && continue
         echo "$_f"
-    done | head -1)
+    done | head -1
+    unset _since
+}
+
+nm_incident_tombstone() {
+    _t=$(nm_incident_newest_tombstone)
     if [ -z "$_t" ]; then
-        [ -f "$_since" ] && echo "tombstone=none since the first failed boot"
-        unset _since
+        [ -f "$NMDIR/guard.since" ] && echo "tombstone=none since the first failed boot"
         return 0
     fi
-    unset _since
     echo "tombstone=$_t"
     echo "  $(grep -m1 '>>> ' "$_t" 2>/dev/null)"
     echo "  $(grep -m1 'Abort message' "$_t" 2>/dev/null)"
+    unset _t
     return 0
+}
+
+# Enabled modules that load code into apps or system_server.
+nm_incident_zygisk() {
+    for m in "$NM_MODULES"/*/; do
+        [ -d "$m/zygisk" ] || continue
+        { [ -f "$m/disable" ] || [ -f "$m/remove" ]; } && continue
+        basename "$m"
+    done | tr '\n' ' '
+}
+
+# The first frame of the crashing thread that runs code the Suite never puts there: dex
+# loaded from memory (how Zygisk modules load Java) or anything under /data/adb.
+nm_crash_injected_frame() {
+    awk '/^backtrace:/ { b = 1; next }
+         b && /^[[:space:]]*$/ { exit }
+         b && /\[anon:dalvik-DEX data\]|\/data\/adb\// { sub(/^[[:space:]]+/, ""); print; exit }' "$1" 2>/dev/null
+}
+
+# Same question for a Java crash of system_server, which leaves no tombstone.
+nm_crash_injected_java() {
+    nmto 5 logcat -b crash -d 2>/dev/null \
+        | awk '/FATAL EXCEPTION IN SYSTEM PROCESS/ { blk = "" } { blk = blk "\n" $0 } END { print blk }' \
+        | grep -m1 -E 'LSPHooker|XposedBridge|de\.robv\.android\.xposed|EdHooker' \
+        | sed 's/^.*AndroidRuntime: *//'
+}
+
+# $1 = 1 to also read this boot's crash buffer (a crash loop inside the boot that parks).
+nm_incident_evidence() {
+    nm_incident_tombstone
+    _z=$(nm_incident_zygisk)
+    echo "zygisk_modules=$_z"
+    _f=""
+    _t=$(nm_incident_newest_tombstone)
+    [ -n "$_t" ] && _f=$(nm_crash_injected_frame "$_t")
+    [ -z "$_f" ] && [ "${1:-0}" = 1 ] && _f=$(nm_crash_injected_java)
+    if [ -n "$_f" ]; then
+        _p=$([ -n "$_t" ] && sed -n 's/.*>>> \(.*\) <<<.*/\1/p' "$_t" 2>/dev/null | head -1)
+        echo "hint=${_p:-system_server} crashed in code another module loaded, not in a file the Suite serves (the Suite loads no code)${_z:+. Likely cause, one of: $_z}"
+        echo "  $_f"
+    fi
+    unset _z _f _t _p
 }
 
 nm_set_bin() {
@@ -319,7 +379,13 @@ nm_mount_pass() {
     _mrc=$?
     _pass_ran=1
     [ -n "$_mout" ] && printf '%s\n' "$_mout"
-    if [ "$_mrc" -ne 0 ]; then
+    _mfail=$(nm_fail_count "$_mout")
+    if [ "$_mrc" -eq 3 ]; then
+        _msum=$(printf '%s\n' "$_mout" | grep -m1 '^nomount(suite):')
+        nmlog "⚠ mount pass finished with ${_mfail:-some} rule(s) unserved: $_msum"
+        nm_log_failures "$_mout"
+        unset _msum
+    elif [ "$_mrc" -ne 0 ]; then
         nmlog "⚠ mount pass exited $_mrc ($([ "$_mrc" -eq 124 ] && echo "TIMED OUT after 60s" || echo "failed")) - the injection set may be incomplete"
         _mwhy=$(printf '%s\n' "$_mout" | grep -m1 -i 'not responding\|Caused by\|^Error')
         [ -n "$_mwhy" ] && nmlog "  reason: $_mwhy"
@@ -329,7 +395,8 @@ nm_mount_pass() {
         [ -n "$_msum" ] && nmlog "$_msum"
         unset _msum
     fi
-    case "$_mout" in
+    case "$_mrc:$_mout" in
+        3:*) ;;
         *"nomount: WARNING"*)
             nmlog "$(printf '%s\n' "$_mout" | grep "nomount: WARNING" | head -1)"
             ;;
@@ -419,7 +486,7 @@ nm_guard_arm() {
     case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
     COUNT=$((COUNT + 1))
     echo "$COUNT" > "$NMDIR/bootcount"
-    [ "$COUNT" = 1 ] && stat -c '%n %Y' /data/tombstones/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
+    [ "$COUNT" = 1 ] && stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
     if [ "$(cat "$NMDIR/bootcount" 2>/dev/null)" != "$COUNT" ]; then
         nmlog "⛔ cannot write $NMDIR/bootcount - the bootloop guard cannot arm, so nothing is being injected this boot. /data being full is the usual cause; free space and reboot."
         unset _gid
@@ -447,24 +514,26 @@ nm_guard_bump() {
     fi
     [ "$COUNT" -lt "$GUARD_MAX" ] && return 0
 
-    nmlog "bootloop guard tripped (count=$COUNT) -> self-disabling"
+    nmlog "bootloop guard tripped (count=$COUNT, seen at $1) -> self-disabling"
     touch "$NMDIR/disabled" 2>/dev/null \
         || nmlog "⚠ could not create $NMDIR/disabled - the guard tripped but cannot self-disable"
     sync 2>/dev/null
+    # The first bump of a boot trips, before any rule exists, so neither the stage nor a rule
+    # count says anything about the boots that failed.
     {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
-        echo "bootcount=$COUNT guard_max=$GUARD_MAX ($1)"
+        echo "reason=the last $((COUNT - 1)) boots did not finish (boot counter $COUNT, parks at $GUARD_MAX)"
+        echo "bootcount=$COUNT guard_max=$GUARD_MAX"
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
-        echo "rules_at_trip=$(nmto 15 "$NM_BIN" list 2>/dev/null | wc -l)"
         echo "modules_enabled=$(nm_incident_modules)"
-        nm_incident_tombstone
+        nm_incident_evidence 0
     } > "$NMDIR/incident.log" 2>/dev/null
     return 2
 }
 
 nm_incident_modules() {
-    for m in /data/adb/modules/*/; do
+    for m in "$NM_MODULES"/*/; do
         [ -f "$m/disable" ] || [ -f "$m/remove" ] || [ -f "$m/skip_mount" ] && continue
         basename "$m"
     done | tr '\n' ' '
@@ -491,7 +560,7 @@ nm_guard_soft_loop() {
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "rules_at_trip=$(nmto 15 "$NM_BIN" list 2>/dev/null | wc -l)"
         echo "modules_enabled=$(nm_incident_modules)"
-        nm_incident_tombstone
+        nm_incident_evidence 1
     } > "$NMDIR/incident.log" 2>/dev/null
     nmto 15 "$NM_BIN" clear >/dev/null 2>&1 \
         || nmlog "⚠ could not clear the engine's rules - they stay served until the next boot, which comes up parked"

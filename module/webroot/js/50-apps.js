@@ -30,6 +30,8 @@
     if (r.errno !== 0) {
       const uc0 = $("uidchip");
       if (uc0) uc0.textContent = "?";
+      HIDDEN_APPS = -1;
+      paintHideLine();
       box.innerHTML = `<div class="blk-none">Unknown \u2014 the hide list could not be read.</div>`;
       return;
     }
@@ -46,6 +48,8 @@
     const uc = $("uidchip");
     if (none && uc) uc.textContent = "0";
     if (none) {
+      HIDDEN_APPS = 0;
+      paintHideLine();
       box.innerHTML = `<div class="blk-none">No per-UID hiding active. No apps hidden.</div>`;
       return;
     }
@@ -113,6 +117,8 @@
                                .map(function (x) { return x.key; })).size;
     const htmlOf = function (a) { return a.map(function (x) { return x.html; }).join(""); };
     if (uc) uc.textContent = unknown.length ? "?" : String(hiding);
+    HIDDEN_APPS = unknown.length ? -1 : hiding;
+    paintHideLine();
     box.innerHTML =
       (active.length ? `<div class="blk-head">Hidden apps · ${hiding}</div>` + htmlOf(active) : "") +
       (unknown.length ? `<div class="blk-head">Could not be checked · ${unknown.length}</div>` +
