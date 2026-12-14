@@ -75,13 +75,68 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: |
+            CHANGELOG.md
+            hookless/src/nomount.h
+            scripts/package.sh
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: nomount-release-zip
           path: dist
+
+      # Before Publish, and in a dry run too: `gh release create` makes the version public
+      # and immutable, so a check that fires after it can only ask for another bump.
+      - name: Validate the zips
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          label=$(sed -n 's/^#define NM_MODULE_VERSION "\(.*\)"/\1/p' hookless/src/nomount.h)
+          # shellcheck disable=SC2016  # the ${ is package.sh's text, matched literally
+          want_ko=$(sed -n 's/^LKM_EXPECT="${NM_LKM_EXPECT:-\([0-9]*\)}"/\1/p' scripts/package.sh)
+          if [ -z "$label" ] || [ -z "$want_ko" ]; then
+            echo "::error::could not read NM_MODULE_VERSION or package.sh's LKM_EXPECT"; exit 1
+          fi
+          raw="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main"
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          c00=""
+          c01=""
+          for flavor in 00_NoMount-Module:update.json 01_NoMount-Module-LKM:update-lkm.json; do
+            name=${flavor%%:*}
+            json=${flavor#*:}
+            z="dist/$name-$TAG.zip"
+            [ -s "$z" ] || { fail "dist/ has no $name-$TAG.zip"; continue; }
+            prop=$(unzip -p "$z" module.prop)
+            v=$(printf '%s\n' "$prop" | sed -n 's/^version=//p' | head -1)
+            [ "$v" = "$TAG" ] || fail "$z: module.prop says version '$v', not $TAG"
+            c=$(printf '%s\n' "$prop" | sed -n 's/^versionCode=//p' | head -1)
+            case "$c" in ''|*[!0-9]*) fail "$z: versionCode '$c' is not a number" ;; esac
+            case "$name" in 00_*) c00=$c ;; *) c01=$c ;; esac
+            u=$(printf '%s\n' "$prop" | sed -n 's/^updateJson=//p' | head -1)
+            [ "$u" = "$raw/$json" ] || fail "$z: updateJson is '$u', not $raw/$json"
+            sc=$(unzip -p "$z" webroot/js/00-core.js | sed -n 's/.*SUITE_COMMIT = "\([^"]*\)".*/\1/p' | head -1)
+            case "$sc" in
+              ''|*[!0-9a-f]*) fail "$z: SUITE_COMMIT is '$sc', not a clean commit" ;;
+              *) case "$GITHUB_SHA" in "$sc"*) ;; *) fail "$z: built from $sc, not $GITHUB_SHA" ;; esac ;;
+            esac
+          done
+          [ -z "$c00" ] || [ -z "$c01" ] || [ "$c00" = "$c01" ] || fail "00_ is versionCode $c00 but 01_ is $c01"
+          lz="dist/01_NoMount-Module-LKM-$TAG.zip"
+          if [ -s "$lz" ]; then
+            kos=$(unzip -Z1 "$lz" | grep -E '^lkm/nomount-[^/]*\.ko$' || true)
+            n=$(printf '%s\n' "$kos" | grep -c . || true)
+            [ "$n" = "$want_ko" ] || fail "$lz carries $n engine modules, not $want_ko"
+            for k in $kos; do
+              # -c, not -q: an early exit would SIGPIPE unzip, and pipefail reads that as a miss.
+              unzip -p "$lz" "$k" | grep -acF "$label" > /dev/null || fail "$lz: $k does not carry the engine label $label"
+            done
+          fi
+          [ "$bad" = 0 ] || exit 1
+          echo "both zips: version $TAG, versionCode $c00, their own updateJson, commit $GITHUB_SHA"
+          echo "01_: $want_ko engine modules, each labelled $label"
 
       - name: Publish
         env:

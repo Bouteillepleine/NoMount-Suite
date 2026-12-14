@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Decide whether this commit is a release
         id: gate
@@ -107,6 +107,29 @@ jobs:
             echo "::error::A published version is immutable. Bump Cargo.toml instead of moving the tag."
             exit 1
           fi
+
+          # Kernel builders and "[engine]: rebuilt kernel" users go by the heading's engine
+          # label: it must be the one this commit builds, and engine code changed since the
+          # last tag must come with a new one, or two engines share a label.
+          nmv=$(sed -n 's/^#define NOMOUNT_VERSION *\([0-9][0-9]*\)$/\1/p' hookless/src/nomount.h)
+          label=$(sed -n 's/^#define NM_MODULE_VERSION "\(.*\)"/\1/p' hookless/src/nomount.h)
+          heading=$(grep -m1 -E "^## ${esc}([[:space:]]|$)" CHANGELOG.md)
+          case "$heading" in
+            *"engine v$nmv · $label"*) ;;
+            *)
+              echo "::error::the '## $tag' heading must name the engine this commit builds: 'engine v$nmv · $label'"
+              exit 1
+              ;;
+          esac
+          prev=$(git describe --tags --abbrev=0 --match 'v*' --exclude "$tag" HEAD 2>/dev/null || true)
+          if [ -n "$prev" ] && ! git diff --quiet "$prev" HEAD -- hookless/src 'lkm/*.c' 'lkm/*.h'; then
+            plabel=$(git show "$prev:hookless/src/nomount.h" | sed -n 's/^#define NM_MODULE_VERSION "\(.*\)"/\1/p')
+            if [ "$plabel" = "$label" ]; then
+              echo "::error::engine code changed since $prev, but NM_MODULE_VERSION is still $label - bump it"
+              exit 1
+            fi
+          fi
+          echo "engine label: v$nmv · $label${prev:+ (last tag $prev)}"
 
           echo "proceed=true" >> "$GITHUB_OUTPUT"
           echo "Release $tag does not exist yet - building it."
