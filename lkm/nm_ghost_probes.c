@@ -327,65 +327,78 @@ static int nm_gp_upa_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * for it. setpriority, ioprio_get and ioprio_set answer the same question.
  *
  * In tree the syscalls skip the task walk for a concealed uid and keep the -ESRCH
- * they start with. Here a pre-handler at the arm64 wrapper (one pt_regs pointer,
- * the real arguments inside it) returns that -ESRCH before the walk, so there is
- * no kretprobe pool to drain and no walk to time. PRIO_USER is 2, IOPRIO_WHO_USER 3.
+ * they start with. Here every per-user call from a hidden app is redirected to a
+ * wrapper that runs the syscall on a copy of its arguments, with a concealed uid
+ * swapped for one no task ever runs as. A concealed uid and an idle one then take
+ * the same path to the kernel's own "no such user" answer, at the same cost; an
+ * early return here was a tick faster than that. PRIO_USER is 2, IOPRIO_WHO_USER 3.
  */
 #define NM_GP_PRIO_USER 2
 #define NM_GP_IOPRIO_WHO_USER 3
+#define NM_GP_NO_USER 0x7ffffffe
 
-static unsigned long nm_gp_iocap_fn;
-
-static bool nm_gp_prio_hidden(struct pt_regs *regs, int user)
+static bool nm_gp_prio_gate_for(struct pt_regs *regs, int user)
 {
-	struct pt_regs *args = (struct pt_regs *)regs->regs[0];
-	int who;
+	const struct pt_regs *args = (const struct pt_regs *)regs->regs[0];
 
-	if (!args || (int)args->regs[0] != user)
-		return false;
-	who = (int)args->regs[1];
-	return who && ghost_uid_task_hidden((u32)who);
+	return args && (int)args->regs[0] == user && (int)args->regs[1] &&
+	       nm_uid_blocked(from_kuid(&init_user_ns, current_uid()));
 }
 
-static int nm_gp_prio_esrch(struct pt_regs *regs)
+static bool nm_gp_prio_gate(struct pt_regs *regs)
 {
-	nm_kp_return(regs, (unsigned long)(long)-ESRCH);
-	return 1;
+	return nm_gp_prio_gate_for(regs, NM_GP_PRIO_USER);
 }
 
-static int nm_gp_prio_pre(struct kprobe *p, struct pt_regs *regs)
+static bool nm_gp_io_gate(struct pt_regs *regs)
 {
-	return nm_gp_prio_hidden(regs, NM_GP_PRIO_USER) ? nm_gp_prio_esrch(regs) : 0;
+	return nm_gp_prio_gate_for(regs, NM_GP_IOPRIO_WHO_USER);
 }
 
-static int nm_gp_ioget_pre(struct kprobe *p, struct pt_regs *regs)
+/* The gate already found the caller hidden. Asking again on a match only costs a tick
+ * a miss does not pay. ioprio_set's RT class runs on the real uid. */
+static long nm_gp_prio_through(struct nm_rd *rd, const struct pt_regs *uregs, bool keep)
 {
-	return nm_gp_prio_hidden(regs, NM_GP_IOPRIO_WHO_USER) ? nm_gp_prio_esrch(regs) : 0;
+	struct pt_regs args = *uregs;
+	u32 caller = from_kuid(&init_user_ns, current_uid());
+	long ret;
+
+	if (!keep && ghost_uid_concealed_from((u32)(int)args.regs[1], caller))
+		args.regs[1] = NM_GP_NO_USER;
+	ret = (long)nm_rd_call(rd->orig, (unsigned long)&args, 0, 0, 0, 0);
+	nm_rd_leave();
+	return ret;
 }
 
-/* ioprio_set checks the priority first; that answer stays the kernel's. Only RT asks
- * capable(), so RT is left to the syscall. */
-static int nm_gp_ioset_pre(struct kprobe *p, struct pt_regs *regs)
-{
-	int ioprio, err;
+static struct nm_rd nm_gp_prio_rd[4];
 
-	if (!nm_gp_prio_hidden(regs, NM_GP_IOPRIO_WHO_USER))
-		return 0;
-	ioprio = (int)((struct pt_regs *)regs->regs[0])->regs[2];
-	if (IOPRIO_PRIO_CLASS(ioprio) == IOPRIO_CLASS_RT)
-		return 0;
-	err = (int)nm_rd_call(nm_gp_iocap_fn, (unsigned long)(long)ioprio, 0, 0, 0, 0);
-	nm_kp_return(regs, (unsigned long)(long)(err ? err : -ESRCH));
-	return 1;
+static long nm_gp_getprio_rd(const struct pt_regs *uregs)
+{
+	return nm_gp_prio_through(&nm_gp_prio_rd[0], uregs, false);
 }
 
-static struct kprobe nm_gp_prio_kp[] = {
-	{ .symbol_name = "__arm64_sys_getpriority", .pre_handler = nm_gp_prio_pre },
-	{ .symbol_name = "__arm64_sys_setpriority", .pre_handler = nm_gp_prio_pre },
-	{ .symbol_name = "__arm64_sys_ioprio_get", .pre_handler = nm_gp_ioget_pre },
-	{ .symbol_name = "__arm64_sys_ioprio_set", .pre_handler = nm_gp_ioset_pre },
+static long nm_gp_setprio_rd(const struct pt_regs *uregs)
+{
+	return nm_gp_prio_through(&nm_gp_prio_rd[1], uregs, false);
+}
+
+static long nm_gp_ioget_rd(const struct pt_regs *uregs)
+{
+	return nm_gp_prio_through(&nm_gp_prio_rd[2], uregs, false);
+}
+
+static long nm_gp_ioset_rd(const struct pt_regs *uregs)
+{
+	return nm_gp_prio_through(&nm_gp_prio_rd[3], uregs,
+				  IOPRIO_PRIO_CLASS((int)uregs->regs[2]) == IOPRIO_CLASS_RT);
+}
+
+static struct nm_rd nm_gp_prio_rd[4] = {
+	{ .sym = "__arm64_sys_getpriority", .wrapper = nm_gp_getprio_rd, .gate = nm_gp_prio_gate },
+	{ .sym = "__arm64_sys_setpriority", .wrapper = nm_gp_setprio_rd, .gate = nm_gp_prio_gate },
+	{ .sym = "__arm64_sys_ioprio_get", .wrapper = nm_gp_ioget_rd, .gate = nm_gp_io_gate },
+	{ .sym = "__arm64_sys_ioprio_set", .wrapper = nm_gp_ioset_rd, .gate = nm_gp_io_gate },
 };
-#define NM_GP_IOSET 3
 
 static const char * const nm_gp_prio_surface[] = {
 	"a concealed uid still reports running tasks to getpriority()",
@@ -394,23 +407,17 @@ static const char * const nm_gp_prio_surface[] = {
 	"a concealed uid still reports running tasks to ioprio_set()",
 };
 
-static bool nm_gp_prio_armed[ARRAY_SIZE(nm_gp_prio_kp)];
-
 static int nm_gp_prio_init(void)
 {
 	size_t i;
-	int armed = 0;
+	int armed = 0, init = nm_rd_init();
 
-	nm_gp_iocap_fn = nm_oot_lookup_opt("ioprio_check_cap");
-	for (i = 0; i < ARRAY_SIZE(nm_gp_prio_kp); i++) {
-		int rc = -ENOENT;
+	for (i = 0; i < ARRAY_SIZE(nm_gp_prio_rd); i++) {
+		int rc = init ? init : nm_rd_arm(&nm_gp_prio_rd[i]);
 
-		if (i != NM_GP_IOSET || nm_gp_iocap_fn)
-			rc = register_kprobe(&nm_gp_prio_kp[i]);
-		nm_gp_prio_armed[i] = !rc;
 		if (rc) {
 			pr_warn("nomount: ghost guard: cannot probe %s (%d). %s.\n",
-				nm_gp_prio_kp[i].symbol_name, rc, nm_gp_prio_surface[i]);
+				nm_gp_prio_rd[i].sym, rc, nm_gp_prio_surface[i]);
 			continue;
 		}
 		armed++;
@@ -422,12 +429,8 @@ static void nm_gp_prio_exit(void)
 {
 	size_t i;
 
-	for (i = 0; i < ARRAY_SIZE(nm_gp_prio_kp); i++) {
-		if (!nm_gp_prio_armed[i])
-			continue;
-		nm_gp_prio_armed[i] = false;
-		unregister_kprobe(&nm_gp_prio_kp[i]);
-	}
+	for (i = 0; i < ARRAY_SIZE(nm_gp_prio_rd); i++)
+		nm_rd_disarm(&nm_gp_prio_rd[i]);
 }
 
 /* Invisible-character paths.
@@ -1995,7 +1998,7 @@ static void nm_gp_rd_init(enum nm_gp_open_site site, bool *open, bool *lookup, i
 
 int nm_ghost_probes_init(void)
 {
-	size_t i, total = ARRAY_SIZE(nm_gp_krp) + ARRAY_SIZE(nm_gp_prio_kp) + 1;
+	size_t i, total = ARRAY_SIZE(nm_gp_krp) + ARRAY_SIZE(nm_gp_prio_rd) + 1;
 	int armed = 0, dopen_rc = -ENOENT;
 	enum nm_gp_fopen_mode mode;
 	enum nm_gp_open_site site;
