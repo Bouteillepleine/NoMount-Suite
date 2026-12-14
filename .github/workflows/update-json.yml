@@ -1,0 +1,79 @@
+name: NoMount Suite - update.json
+
+# Every manager polls these files raw from main, so a bad edit, or a release asset deleted
+# after the fact, reaches every installed device on its next poll. Checked on each change
+# and daily.
+on:
+  push:
+    branches: [main]
+    paths: ['update.json', 'update-lkm.json', 'docs/changelog-latest.md', '.github/workflows/update-json.yml']
+  pull_request:
+    paths: ['update.json', 'update-lkm.json', 'docs/changelog-latest.md', '.github/workflows/update-json.yml']
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check update.json and update-lkm.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}"
+          raw="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main"
+          bad=0
+          fail() { echo "::error::$*"; bad=1; }
+          w=$(mktemp -d)
+          for pair in update.json:00_NoMount-Module update-lkm.json:01_NoMount-Module-LKM; do
+            f=${pair%%:*}
+            name=${pair#*:}
+            keys=$(jq -r 'keys | join(",")' "$f") || { fail "$f does not parse as a JSON object"; continue; }
+            [ "$keys" = "changelog,version,versionCode,zipUrl" ] || fail "$f has the keys $keys, not changelog,version,versionCode,zipUrl"
+            v=$(jq -r .version "$f")
+            c=$(jq -r .versionCode "$f")
+            u=$(jq -r .zipUrl "$f")
+            cl=$(jq -r .changelog "$f")
+            case "$c" in ''|*[!0-9]*) fail "$f: versionCode '$c' is not a number"; c="" ;; esac
+            [ "$u" = "$base/releases/download/$v/$name-$v.zip" ] || fail "$f: zipUrl is $u, not $base/releases/download/$v/$name-$v.zip"
+            [ "$cl" = "$raw/docs/changelog-latest.md" ] || fail "$f: changelog is $cl, not $raw/docs/changelog-latest.md"
+            rel=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$v" --jq '"\(.draft) \(.prerelease)"' 2>/dev/null || echo "not found")
+            [ "$rel" = "false false" ] || fail "$f: $v is not a published release (draft prerelease: $rel)"
+            # Fetched as a device fetches it: no token.
+            if curl -fsSL --retry 3 --retry-delay 10 -o "$w/$name.zip" "$u"; then
+              prop=$(unzip -p "$w/$name.zip" module.prop) || { fail "$f: $u has no module.prop"; continue; }
+              pv=$(printf '%s\n' "$prop" | sed -n 's/^version=//p' | head -1)
+              pc=$(printf '%s\n' "$prop" | sed -n 's/^versionCode=//p' | head -1)
+              pu=$(printf '%s\n' "$prop" | sed -n 's/^updateJson=//p' | head -1)
+              [ "$pv" = "$v" ] || fail "$f: the zip's module.prop says version $pv, not $v"
+              [ "$pc" = "$c" ] || fail "$f: the zip's module.prop says versionCode $pc, not $c"
+              [ "$pu" = "$raw/$f" ] || fail "$f: the zip's updateJson is $pu, not $raw/$f"
+            else
+              fail "$f: $u is not downloadable without a token"
+            fi
+            if [ -n "$c" ] && [ -n "${BASE:-}" ] && old=$(git show "$BASE:$f" 2>/dev/null); then
+              oc=$(printf '%s' "$old" | jq -r .versionCode 2>/dev/null || true)
+              case "$oc" in
+                ''|*[!0-9]*) ;;
+                *) [ "$c" -ge "$oc" ] || fail "$f: versionCode went down, $oc -> $c" ;;
+              esac
+            fi
+          done
+          a=$(jq -c '{version, versionCode, changelog}' update.json)
+          b=$(jq -c '{version, versionCode, changelog}' update-lkm.json)
+          [ "$a" = "$b" ] || fail "update.json and update-lkm.json disagree: $a vs $b"
+          curl -fsSIL --retry 3 -o /dev/null "$raw/docs/changelog-latest.md" || fail "$raw/docs/changelog-latest.md does not load"
+          rm -rf "$w"
+          [ "$bad" = 0 ] || exit 1
+          echo "update.json and update-lkm.json offer $(jq -r .version update.json): published, downloadable, and the zips agree"
