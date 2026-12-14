@@ -329,13 +329,14 @@ static int nm_gp_upa_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * In tree the syscalls skip the task walk for a concealed uid and keep the -ESRCH
  * they start with. Here every per-user call from a hidden app is redirected to a
  * wrapper that runs the syscall on a copy of its arguments, with a concealed uid
- * swapped for one no task ever runs as. A concealed uid and an idle one then take
- * the same path to the kernel's own "no such user" answer, at the same cost; an
- * early return here was a tick faster than that. PRIO_USER is 2, IOPRIO_WHO_USER 3.
+ * swapped for an absent one in its own uidhash bucket. A concealed uid and an
+ * idle one then take the same path to the kernel's own "no such user" answer, at
+ * the same cost; an early return here was a tick faster than that. PRIO_USER is
+ * 2, IOPRIO_WHO_USER 3.
  */
 #define NM_GP_PRIO_USER 2
 #define NM_GP_IOPRIO_WHO_USER 3
-#define NM_GP_NO_USER 0x7ffffffe
+#define NM_GP_ABSENT_BITS 0x7f000000	/* above any Android uid, clear of the bits uidhash reads */
 
 static bool nm_gp_prio_gate_for(struct pt_regs *regs, int user)
 {
@@ -363,8 +364,11 @@ static long nm_gp_prio_through(struct nm_rd *rd, const struct pt_regs *uregs, bo
 	u32 caller = from_kuid(&init_user_ns, current_uid());
 	long ret;
 
-	if (!keep && ghost_uid_concealed_from((u32)(int)args.regs[1], caller))
-		args.regs[1] = NM_GP_NO_USER;
+	if (!keep) {
+		u32 hide = ghost_uid_concealed_from((u32)(int)args.regs[1], caller);
+
+		args.regs[1] |= -hide & NM_GP_ABSENT_BITS;	/* no branch on the answer */
+	}
 	ret = (long)nm_rd_call(rd->orig, (unsigned long)&args, 0, 0, 0, 0);
 	nm_rd_leave();
 	return ret;
