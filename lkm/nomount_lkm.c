@@ -145,6 +145,7 @@ static int nm_lkm_bufs_init(void)
 									\
 		if (rc)							\
 			return rc;					\
+		nm_oot_quiet_init();					\
 		rc = fn();						\
 		if (rc) {						\
 			nm_lkm_bufs_exit();				\

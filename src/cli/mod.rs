@@ -175,8 +175,14 @@ ship it in a module, or use `nomount whiteout add` for a durable hide.")]
 Nothing is served afterwards until the rules come back. `nomount mount` rebuilds them from
 the installed modules without a reboot; a reboot does the same. Your hide list and settings
 are untouched; the durable whiteout list is kept on disk but stops being applied until the
-next `nomount mount`, so every path it hides is readable again until then.")]
-    Clear,
+next `nomount mount`, so every path it hides is readable again until then.
+my_* rules are kept until the next boot unless --force is given: dropping one under a live
+system is the change the boot pass keeps to itself.")]
+    Clear {
+        /// Also drop my_* rules now
+        #[arg(long)]
+        force: bool,
+    },
     /// Show live rules
     List,
 }
@@ -269,7 +275,11 @@ pub enum WhiteoutAction {
     /// The durable list, and whether each entry is currently applied
     List,
     /// Re-apply the whole list
-    Apply,
+    Apply {
+        /// The pre-zygote pass: may change my_* paths, which a runtime apply leaves to boot
+        #[arg(long, hide = true)]
+        early: bool,
+    },
     /// Propose paths on this device worth hiding
     Suggest,
 }
@@ -286,10 +296,10 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         Commands::Absorb { dry_run, .. } => !dry_run,
         Commands::Vfs { action } => match action {
             VfsAction::Add { .. } | VfsAction::Whiteout { .. } => true,
-            VfsAction::Del { .. } | VfsAction::Clear | VfsAction::List => false,
+            VfsAction::Del { .. } | VfsAction::Clear { .. } | VfsAction::List => false,
         },
         Commands::Whiteout { action } => match action {
-            WhiteoutAction::Add { .. } | WhiteoutAction::Apply => true,
+            WhiteoutAction::Add { .. } | WhiteoutAction::Apply { .. } => true,
             WhiteoutAction::Remove { .. } | WhiteoutAction::List | WhiteoutAction::Suggest => false,
         },
         // Diagnosis, removal and the hide list must stay reachable on a parked device: that
@@ -320,11 +330,11 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
             VfsAction::Add { .. }
             | VfsAction::Del { .. }
             | VfsAction::Whiteout { .. }
-            | VfsAction::Clear => true,
+            | VfsAction::Clear { .. } => true,
             VfsAction::List => false,
         },
         Commands::Whiteout { action } => match action {
-            WhiteoutAction::Add { .. } | WhiteoutAction::Remove { .. } | WhiteoutAction::Apply => {
+            WhiteoutAction::Add { .. } | WhiteoutAction::Remove { .. } | WhiteoutAction::Apply { .. } => {
                 true
             }
             WhiteoutAction::List | WhiteoutAction::Suggest => false,
@@ -369,7 +379,7 @@ mod tests {
             },
             Commands::Vfs { action: VfsAction::Whiteout { path: "/a".into() } },
             Commands::Whiteout { action: WhiteoutAction::Add { path: "/a".into(), force: false } },
-            Commands::Whiteout { action: WhiteoutAction::Apply },
+            Commands::Whiteout { action: WhiteoutAction::Apply { early: false } },
         ] {
             assert!(serves_injections(&c), "a serving verb must be refused on a parked device");
         }
@@ -385,7 +395,7 @@ mod tests {
             Commands::Snapshot,
             Commands::Verify,
             Commands::Vfs { action: VfsAction::Del { virtual_path: "/a".into() } },
-            Commands::Vfs { action: VfsAction::Clear },
+            Commands::Vfs { action: VfsAction::Clear { force: false } },
             Commands::Vfs { action: VfsAction::List },
             Commands::Whiteout { action: WhiteoutAction::Remove { path: "/a".into() } },
             Commands::Whiteout { action: WhiteoutAction::List },
@@ -436,10 +446,10 @@ mod tests {
             },
             Commands::Vfs { action: VfsAction::Del { virtual_path: "/a".into() } },
             Commands::Vfs { action: VfsAction::Whiteout { path: "/a".into() } },
-            Commands::Vfs { action: VfsAction::Clear },
+            Commands::Vfs { action: VfsAction::Clear { force: false } },
             Commands::Whiteout { action: WhiteoutAction::Add { path: "/a".into(), force: false } },
             Commands::Whiteout { action: WhiteoutAction::Remove { path: "/a".into() } },
-            Commands::Whiteout { action: WhiteoutAction::Apply },
+            Commands::Whiteout { action: WhiteoutAction::Apply { early: false } },
             Commands::Absorb { dry_run: false, include_dirs: false, early: false },
         ] {
             assert!(changes_ghost_inputs(&c), "a mutating verb must re-derive the _ghost tables");

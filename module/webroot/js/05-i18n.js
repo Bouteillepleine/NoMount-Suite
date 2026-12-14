@@ -157,6 +157,7 @@
     "Engine too old": "引擎版本过旧",
     "the engine refused the rule-list request, so it predates this Suite. Flash a kernel built from a current NoMount ref.":
       "引擎拒绝了规则列表请求，说明它比这个 Suite 旧。请刷入用当前 NoMount 源码构建的内核。",
+    "Engine refused the rule list": "引擎拒绝了规则列表请求",
     "No root manager": "没有 root 管理器",
     "this page only works inside a root manager's WebUI, which runs its commands.":
       "此页面只能在 root 管理器的 WebUI 中使用，由它来执行命令。",
@@ -295,8 +296,8 @@
     "Incident copied.": "故障记录已复制。",
     "Clipboard unavailable. Long-press the text in the card to select it.": "剪贴板不可用。请长按卡片中的文字来选择。",
     "Delete the incident record?": "删除故障记录？",
-    "The saved record of the failed boot is removed for good. It is the only copy, and it usually names the file that caused the failure. Copy incident keeps a copy first.":
-      "这次失败开机的记录将被永久删除。这是唯一的副本，通常会写明导致失败的文件。可先用“复制故障记录”保留一份。",
+    "The saved record of the failed boot is removed for good. It is the only copy of what the Suite saved about that boot. Copy incident keeps a copy first.":
+      "这次失败开机的记录将被永久删除。这是 Suite 关于那次开机所保存内容的唯一副本。可先用“复制故障记录”保留一份。",
     "Delete": "删除",
     "Incident record cleared": "故障记录已清除",
     "the delete was refused": "删除被拒绝",
@@ -317,6 +318,10 @@
     "Has a disable / remove / skip_mount marker, so the Suite leaves it alone.": "带有 disable / remove / skip_mount 标记，所以 Suite 不处理它。",
     "The plan could not be read, so what this module contributes is unknown.": "无法读取计划，所以不清楚此模块提供了什么。",
     "Planned, but the engine holds no rule from it. Press Reload on Status.": "已计划，但引擎中没有来自它的规则。请在状态页按重新加载。",
+    "Planned, but the engine holds no rule from it. Its files are on my_* partitions, which change only at boot: reboot.":
+      "已计划，但引擎中没有来自它的规则。它的文件位于 my_* 分区，这些分区只在开机时变更：请重启。",
+    "Planned, but the engine holds no rule from it. Press Reload on Status; its my_* files wait for the next boot.":
+      "已计划，但引擎中没有来自它的规则。请在状态页按重新加载；它的 my_* 文件要等到下次开机。",
     "The engine's rule list could not be read, so whether it is served is unknown.": "无法读取引擎的规则列表，所以不清楚它是否已提供。",
     "Served by a real bind mount, not an injection: a my_* target is bound unless the my_hookless trial is on.":
       "由真实 bind 挂载提供，而不是注入：除非开启 my_hookless 试验，否则 my_* 目标会被 bind 挂载。",
@@ -334,6 +339,10 @@
     "Nothing hidden.": "没有隐藏任何内容。",
     "saved, not live yet": "已保存，尚未生效",
     "the engine is not serving it": "引擎没有提供它",
+    "saved": "已保存",
+    "my_* paths change only at boot, so reboot to hide it": "my_* 路径只在开机时变更，所以重启后才会隐藏",
+    "reboot": "重启",
+    "refused": "已拒绝",
     "this ROM has no such path": "此 ROM 没有这个路径",
     "nothing to hide": "无需隐藏",
     "not applied": "未应用",
@@ -342,6 +351,8 @@
     "An absolute path, on one line": "绝对路径，单行",
     "That path becomes visible again to every app the moment it next looks, and the entry is removed from your list. A module that hid it will hide it again on the next boot; one you added by hand will not come back.":
       "该路径会在下次被查看时重新对所有应用可见，并从你的列表中移除。由模块隐藏的路径会在下次开机时再次被隐藏；你手动添加的则不会恢复。",
+    "my_* paths change only at boot, so it stays hidden until the next boot and is visible to every app after that, unless a module still hides it. The entry is removed from your list.":
+      "my_* 路径只在开机时变更，所以它会保持隐藏到下次开机，之后对所有应用可见，除非仍有模块隐藏它。该条目会从你的列表中移除。",
     "No longer hidden": "已不再隐藏",
     "Unknown: the absorbed list could not be read.": "未知：无法读取已吸收列表。",
     "absorbed": "已吸收",
@@ -384,8 +395,8 @@
     "⚠️ A system APK changed.": "⚠️ 有系统 APK 发生了变化。",
     ". Until then, apps over those APKs can force-close.": "。在此之前，基于这些 APK 的应用可能会强制关闭。",
     "Clear every injection rule?": "清除所有注入规则？",
-    "Every file your modules add disappears straight away; apps go back to seeing the stock ROM, and anything relying on an injected file may misbehave until you put them back. Nothing is uninstalled: a reboot restores all of it. Reload restores your modules' files; absorbed rules come back at the next Absorb or reboot.":
-      "你的模块添加的所有文件会立即消失；应用将恢复看到原厂 ROM，任何依赖注入文件的东西在恢复前都可能异常。不会卸载任何东西：重启即可全部恢复。重新加载会恢复模块的文件；已吸收的规则会在下次吸收或重启时恢复。",
+    "Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at the next Absorb, and a reboot restores all of it.":
+      "你的模块在 my_* 分区之外添加的所有文件会立即消失，应用在这些位置将看到原厂 ROM；任何依赖注入文件的东西在恢复前都可能异常。my_* 规则会保留到下次开机，因为这些路径只在开机时变更。不会卸载任何东西：重新加载会恢复其余文件，已吸收的规则会在下次吸收时恢复，重启即可全部恢复。",
     "Rules cleared": "规则已清除",
     "Rules cleared, but the hide list could not be re-applied: those apps are not hidden": "规则已清除，但无法重新应用隐藏列表：这些应用没有被隐藏",
     "Re-arm the bootloop guard?": "重新启用开机循环保护？",
@@ -424,6 +435,10 @@
     "Package list unreadable, coverage unknown.": "无法读取包列表，覆盖范围未知。",
     "Follow anyway?": "仍然跟随？",
     "Follow anyway (hides from every app)": "仍然跟随（对所有应用隐藏）",
+    "Stop following the KernelSU DenyList?": "停止跟随 KernelSU DenyList？",
+    "Stop following": "停止跟随",
+    "Isolated services your hidden apps run there see your injected files again the moment they next look. Detectors often run as one.":
+      "你隐藏的应用在那里运行的隔离服务，下次查看时会重新看到你注入的文件。检测器常以这种方式运行。",
     "Updated": "已更新",
     "known detector": "已知检测器",
     "looks for root": "检测 root",
@@ -525,6 +540,9 @@
     "无法运行 nomount 程序" + (e ? "：" + e.slice(2) : "") + "。请重新刷入 Suite zip。");
   P(/^modules injected · (.+)$/, (m, a) => "模块已注入 · " + a.split(" · ").map(t).join(" · "));
   P(/^(\d+) planned files? not served yet\. Press Reload$/, "$1 个计划文件尚未提供。请按重新加载");
+  P(/^(\d+) my_\* files? not served until the next boot\. Reboot$/, "$1 个 my_* 文件要到下次开机才会提供。请重启");
+  P(/^the engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
+    "引擎在运行，但拒绝了规则列表请求（errno $1），所以不清楚它正在提供什么。请按刷新重试；boot.log 或 dmesg 可能会说明原因。");
   P(/^(\d+) findings? · see Checks$/, "$1 项发现 · 查看检查");
   P(/^(\d+) findings? · open Check$/, "$1 项发现 · 打开检查");
   P(/^no rules: (\d+) planned file\(s\) unserved, re-apply$/, "没有规则：$1 个计划文件未提供，请重新应用");
@@ -578,7 +596,15 @@
   P(/^other \((\d+) modules?\)$/, "其他（$1 个模块）");
   P(/^(other|\(other\)): (\d+)$/, (m, a, n) => (a === "other" ? "其他" : "（其他）") + "：" + n);
   P(/^Nothing saved by you\. The Suite hid (\d+) ROM paths? in place of a module's tmpfs:$/, "你没有保存任何条目。Suite 隐藏了 $1 个 ROM 路径，以代替模块的 tmpfs：");
+  P(/^Stop hiding from the (app-zygote and platform pools|app-zygote pool|platform pool)\?$/, (m, a) =>
+    "停止对" + { "app-zygote and platform pools": " app-zygote 和平台进程池",
+                 "app-zygote pool": " app-zygote 进程池", "platform pool": "平台进程池" }[a] + "隐藏？");
   P(/^Stop hiding (.+)\?$/, "停止隐藏 $1？");
+  P(/^safety check: (.*)$/, (m, a) => "安全检查：" + a);
+  P(/^(?:It covers (\d+) apps? right now\. )?Every app it covers that is not also on your own hide list sees your injected files again the moment it next looks\.$/,
+    (m, n) => (n ? "它当前覆盖 " + n + " 个应用。" : "") + "它覆盖的每个应用，只要不在你自己的隐藏列表中，下次查看时都会重新看到你注入的文件。");
+  P(/^Rules cleared \(kept (\d+) my_\* rule\(s\) until the next boot\), but the hide list could not be re-applied: those apps are not hidden$/,
+    "规则已清除（保留 $1 条 my_* 规则到下次开机），但无法重新应用隐藏列表：这些应用没有被隐藏");
   P(/^Already absorbed · (\d+)$/, "已吸收 · $1");
   P(/^(\d+) absorbed$/, "已吸收 $1");
   P(/^(\d+) unserved$/, "未提供 $1");

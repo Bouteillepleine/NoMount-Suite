@@ -337,9 +337,10 @@ nm_mount_pass() {
     case "$_mout" in *"engine not responding"*) _driver_ok=0 ;; esac
     unset _mout
     if _has_entries "$NMDIR/whiteouts.txt"; then
-        _wout=$(nmto 30 "$BIN" whiteout apply 2>&1)
+        _wout=$(nmto 30 "$BIN" whiteout apply --early 2>&1)
         _wrc=$?
         [ "$_wrc" -ne 0 ] && nmlog "⚠ whiteout apply exited $_wrc - hidden paths are still visible this boot: $(printf '%s\n' "$_wout" | tail -1)"
+        printf '%s\n' "$_wout" | grep '^nomount: not hiding ' | while IFS= read -r _l; do nmlog "⚠ $_l"; done
         unset _wout _wrc
     fi
     # The maps cloak, armed before zygote so no app starts with an unfiltered map.

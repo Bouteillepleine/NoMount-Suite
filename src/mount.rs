@@ -212,6 +212,8 @@ const CORE_JARS: &[&str] = &[
     "/system/framework/ext.jar",
     "/system/framework/telephony-common.jar",
     "/system/framework/services.jar",
+    // Not a jar, but zygote's preload throws without it the same way.
+    "/system/framework/framework-res.apk",
 ];
 
 /// A jar zygote preloads or system_server loads, or a folder holding one. Made absent,
@@ -305,7 +307,7 @@ pub(crate) fn can_whiteout_with(
                     bootloops the device)");
     }
     if std::iter::once(target).chain(folded.as_deref()).any(is_classpath_jar) {
-        return Err("a jar zygote or system_server loads (masking it stops the boot before \
+        return Err("a framework file zygote or system_server loads (masking it stops the boot before \
                     system_server starts, where the boot guard cannot see it)");
     }
     Ok(())
@@ -1265,7 +1267,7 @@ fn prunable(
 
 /// my_* targets change only in the boot pass, the way absorb treats them: unmounting or
 /// rebinding one under a live system has rebooted a device.
-fn deferred_to_boot(target: &Path) -> bool {
+pub(crate) fn deferred_to_boot(target: &Path) -> bool {
     !crate::absorb::runtime_droppable(target, &[])
 }
 
@@ -1335,7 +1337,7 @@ pub fn run_reload() -> Result<()> {
     .into_iter()
     .collect();
     let (mut added, mut changed, mut removed, mut failed) = (0u32, 0u32, 0u32, 0u32);
-    let mut deferred = 0u32;
+    let (mut deferred, mut refused) = (0u32, 0u32);
     let mounted = crate::absorb::mounted_targets().context(
         "cannot read /proc/self/mountinfo - refusing to serve, because assuming \"nothing is mounted\" injects over live mounts and strands each one in mountinfo until reboot",
     )?;
@@ -1402,13 +1404,9 @@ pub fn run_reload() -> Result<()> {
         }
     }
     for w in &durable_whiteouts {
-        if crate::whiteout::validate(&w.to_string_lossy()).is_err() {
-            eprintln!("nomount: skipping invalid whiteout entry {}", w.display());
-            failed += 1;
-            continue;
-        }
-        if !unmount_before_serving(&mounted, w) {
-            failed += 1;
+        if let Err(why) = crate::whiteout::validate(&w.to_string_lossy()) {
+            eprintln!("nomount: durable whiteout skipped - {why:#}");
+            refused += 1;
             continue;
         }
         let live_rule = live.contains_key(&(w.clone(), 0));
@@ -1417,6 +1415,10 @@ pub fn run_reload() -> Result<()> {
         }
         if deferred_to_boot(w) {
             deferred += 1;
+            continue;
+        }
+        if !unmount_before_serving(&mounted, w) {
+            failed += 1;
             continue;
         }
         match nm.whiteout(w) {
@@ -1518,10 +1520,15 @@ pub fn run_reload() -> Result<()> {
     // signal is run_mount's warning, which this pass now prints the same way.
     println!(
         "nomount reload: +{added} ~{changed} -{removed} rules, +{bind_added} -{bind_removed} binds, \
-         {failed} failed, {skipped} blocklisted{}{}",
+         {failed} failed, {skipped} blocklisted{}{}{}",
         if foreign > 0 { format!(", {foreign} left to another writer") } else { String::new() },
         if deferred > 0 {
             format!(", {deferred} my_* change(s) apply at the next boot")
+        } else {
+            String::new()
+        },
+        if refused > 0 {
+            format!(", {refused} saved whiteout(s) refused by the safety check")
         } else {
             String::new()
         }
@@ -3524,6 +3531,7 @@ mod tests {
         let cp = "/apex/com.android.art/javalib/core-oj.jar:/system/framework/oplus-framework.jar::x.jar";
         assert!(is_classpath_jar_in(Path::new("/system/framework/oplus-framework.jar"), cp));
         assert!(is_classpath_jar_in(Path::new("/system/framework/framework.jar"), ""));
+        assert!(is_classpath_jar_in(Path::new("/system/framework/framework-res.apk"), ""));
         assert!(!is_classpath_jar_in(Path::new("/system/framework/oplus-x.jar"), cp));
         assert!(!is_classpath_jar_in(Path::new("x.jar"), cp));
 
@@ -3585,6 +3593,28 @@ mod tests {
         assert!(deferred_to_boot(Path::new("/my_bigball/priv-app/X/X.apk")));
         assert!(!deferred_to_boot(Path::new("/system/etc/hosts")));
         assert!(!deferred_to_boot(Path::new("/product/overlay/my.apk")));
+        assert!(!deferred_to_boot(Path::new("/product/overlay/my_rro.apk")));
+        assert!(!deferred_to_boot(Path::new("/system/etc/permissions/my_feature.xml")));
+        assert!(deferred_to_boot(Path::new("/mnt/vendor/my_stock/app/X/X.apk")));
+    }
+
+    #[test]
+    fn reload_asks_deferred_to_boot_before_it_unmounts_or_writes() {
+        let src = include_str!("mount.rs");
+        let body = &src[src.find("pub fn run_reload()").unwrap()..];
+        let body = &body[..body.find("\npub fn ").unwrap()];
+        assert!(body.matches("deferred_to_boot(").count() >= 5, "a reload loop lost its my_* gate");
+        for (lp, gate, act) in [
+            ("for e in apply_order(&plan)", "deferred_to_boot(t)", "unmount_before_serving(&mounted, &e.target)"),
+            ("for w in &durable_whiteouts", "deferred_to_boot(w)", "unmount_before_serving(&mounted, w)"),
+            ("for (t, uid) in prune_order(&live)", "deferred_to_boot(t)", "nm.del_any(t)"),
+            ("for (t, s) in &live_binds", "deferred_to_boot(t)", "crate::bind::umount_one(t)"),
+            ("e.kind == PlanKind::Bind)", "deferred_to_boot(&e.target)", "crate::bind::apply("),
+        ] {
+            let l = &body[body.find(lp).unwrap_or_else(|| panic!("{lp}"))..];
+            let (g, a) = (l.find(gate).expect(gate), l.find(act).expect(act));
+            assert!(g < a, "{lp}: {act} comes before the my_* gate");
+        }
     }
 
     #[test]
@@ -3685,6 +3715,20 @@ mod tests {
         assert!(
             !is_rro_apk(Path::new("/product/overlay/Foo/lib/libx.so")),
             "a non-APK under overlay/ is still a file redirect"
+        );
+    }
+
+    #[test]
+    fn the_webui_reads_a_refused_dump_in_nm_s_own_words() {
+        const NM_H: &str = include_str!("../userspace/src/nm.h");
+        const NM_C: &str = include_str!("../userspace/src/nm.c");
+        const STATUS: &str = include_str!("../module/webroot/js/10-status.js");
+        assert!(NM_H.contains("print_err(\"nm: the kernel refused \");") && NM_H.contains("print_err(\" (errno \");"));
+        assert!(NM_C.contains("print_refused(\"this dump\", len);"));
+        assert!(
+            STATUS.matches(r"/refused this dump \(errno \d+\)/").count() == 1
+                && STATUS.matches(r"/refused this dump \(errno (\d+)\)/").count() == 1,
+            "10-status.js no longer matches nm's \"refused this dump (errno N)\""
         );
     }
 }

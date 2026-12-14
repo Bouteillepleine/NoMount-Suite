@@ -1276,12 +1276,18 @@ pub(crate) fn servable(target: &Path, aliases: &[(PathBuf, PathBuf)]) -> PathBuf
     target.to_path_buf()
 }
 
-pub(crate) fn runtime_droppable(target: &Path, aliases: &[(PathBuf, PathBuf)]) -> bool {
-    fn touches_my_partition(p: &Path) -> bool {
-        p.components()
-            .any(|c| c.as_os_str().to_str().is_some_and(|s| s.starts_with("my_")))
+/// On a my_* partition: /my_* or its /mnt/vendor/my_* mount, not any name starting `my_`.
+pub(crate) fn on_my_partition(p: &Path) -> bool {
+    let mut c = p.components().skip(1).map(|c| c.as_os_str().to_str().unwrap_or(""));
+    match c.next() {
+        Some(s) if s.starts_with("my_") => true,
+        Some("mnt") => c.next() == Some("vendor") && c.next().is_some_and(|s| s.starts_with("my_")),
+        _ => false,
     }
-    !touches_my_partition(target) && !touches_my_partition(&servable(target, aliases))
+}
+
+pub(crate) fn runtime_droppable(target: &Path, aliases: &[(PathBuf, PathBuf)]) -> bool {
+    !on_my_partition(target) && !on_my_partition(&servable(target, aliases))
 }
 
 pub(crate) fn umount_detach(p: &Path) -> bool {
@@ -4017,6 +4023,10 @@ mod tests {
         ));
         assert!(runtime_droppable(Path::new("/system/etc/f"), &aliases));
         assert!(runtime_droppable(Path::new("/product/media/x.zip"), &[]));
+        assert!(runtime_droppable(Path::new("/system/etc/permissions/my_feature.xml"), &[]));
+        assert!(runtime_droppable(Path::new("/product/overlay/my_rro.apk"), &[]));
+        assert!(runtime_droppable(Path::new("/mnt/my_x/f"), &[]));
+        assert!(!runtime_droppable(Path::new("/mnt/vendor/my_stock/app/X.apk"), &[]));
     }
 
     #[test]

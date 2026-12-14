@@ -3,6 +3,9 @@
 #include <linux/kprobes.h>
 #include <linux/kallsyms.h>
 #include <linux/version.h>
+#include <linux/err.h>
+#include <linux/fs.h>
+#include <linux/file.h>
 #include "nm_oot.h"
 
 #ifndef __nocfi
@@ -67,3 +70,77 @@ unsigned long nm_oot_lookup(const char *name)
                "needs it will say what it is giving up.\n", name);
     return addr;
 }
+
+#ifdef FMODE_FSNOTIFY_MASK
+static unsigned long nm_dont_fn, nm_alloc_fn, nm_vopen_fn;
+
+/* Not exported, so no indirect caller is promised: take a target only with a landing pad
+ * (bti c / bti jc / paciasp / pacibsp). */
+static unsigned long nm_oot_callable(const char *name)
+{
+    unsigned long fn = nm_oot_lookup_opt(name);
+#ifdef CONFIG_ARM64_BTI_KERNEL
+    if (fn) {
+        u32 insn = *(u32 *)fn;
+
+        if (insn != 0xd503245f && insn != 0xd50324df &&
+            insn != 0xd503233f && insn != 0xd503237f)
+            fn = 0;
+    }
+#endif
+    return fn;
+}
+
+void nm_oot_quiet_init(void)
+{
+    nm_dont_fn = nm_oot_callable("dentry_open_nonotify");
+    if (nm_dont_fn)
+        return;
+    /* Its one caller is fanotify, so an LTO build can inline it away; its body is these two. */
+    nm_alloc_fn = nm_oot_callable("alloc_empty_file");
+    nm_vopen_fn = nm_oot_callable("vfs_open");
+    if (!nm_alloc_fn || !nm_vopen_fn)
+        pr_warn("nomount: open guard: no dentry_open_nonotify, alloc_empty_file or vfs_open in "
+                "kallsyms - the engine's own stock opens are staying visible to inotify\n");
+}
+
+noinline __nocfi struct file *nm_oot_open_quiet(const struct path *p, int flags,
+                                                const struct cred *cred)
+{
+    struct file *f;
+    int err;
+
+    if (nm_dont_fn)
+        return ((struct file *(*)(const struct path *, int, const struct cred *))nm_dont_fn)(
+            p, flags, cred);
+    if (nm_alloc_fn && nm_vopen_fn) {
+        f = ((struct file *(*)(int, const struct cred *))nm_alloc_fn)(flags, cred);
+        if (IS_ERR(f))
+            return f;
+        file_set_fsnotify_mode(f, FMODE_NONOTIFY);
+        err = ((int (*)(const struct path *, struct file *))nm_vopen_fn)(p, f);
+        if (err) {
+            fput(f);
+            return ERR_PTR(err);
+        }
+        return f;
+    }
+    /* A failed open still has its close reported, with no open before it: ask the O_DIRECT
+     * question of a plain open instead. */
+    if (flags & O_DIRECT) {
+        f = dentry_open(p, flags & ~O_DIRECT, cred);
+        if (IS_ERR(f))
+            return f;
+        file_set_fsnotify_mode(f, FMODE_NONOTIFY);
+        if (!(f->f_mode & FMODE_CAN_ODIRECT)) {
+            fput(f);
+            return ERR_PTR(-EINVAL);
+        }
+        fput(f);
+    }
+    f = dentry_open(p, flags, cred);
+    if (!IS_ERR(f))
+        file_set_fsnotify_mode(f, FMODE_NONOTIFY);
+    return f;
+}
+#endif

@@ -12,6 +12,7 @@
 #include "nm_hide.h"
 #include "nm_maps_spoof.h"
 #include "nm_engine.h"
+#include "nm_ghost_probes.h"
 
 /* What is parked between the two probes is the ANSWER, not a pointer to the
  * inode it came from.
@@ -309,6 +310,18 @@ static bool nm_maps_armed;
 int nm_maps_spoof_init(void)
 {
 	int rc;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
+	static const char * const callee[] = { "show_vma_header_prefix" };
+	unsigned long at, m = nm_gp_calls("show_map_vma", callee, 1, &at);
+
+	/* Inlined into show_map_vma (OnePlus 6.1.157): the second probe only ever sees
+	 * smaps_rollup, so say so at load, where lkm-guards and the doctor read it. */
+	if (at && !(m & 1)) {
+		pr_warn("nomount: maps spoof off: show_vma_header_prefix is inlined into "
+			"show_map_vma. Shadowed mappings will report the shadow inode's dev/ino.\n");
+		return -ENOENT;
+	}
+#endif
 
 	rc = register_kprobe(&nm_kp_a);
 	if (rc) {

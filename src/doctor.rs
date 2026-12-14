@@ -16,6 +16,7 @@ const ZYGOTE_FD_ALLOWLISTED: &[&str] = &[
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
     Error,
+    Reboot,
     Unmeasured,
     Warn,
     NotApplicable,
@@ -31,6 +32,7 @@ struct Finding {
 fn verdict_of(level: &Level) -> Verdict {
     match level {
         Level::Error => Verdict::Fail,
+        Level::Reboot => Verdict::Reboot,
         Level::Unmeasured => Verdict::Unmeasured,
         Level::Warn => Verdict::Warn,
         Level::NotApplicable => Verdict::NotApplicable,
@@ -458,7 +460,25 @@ fn reconcile_plan_and_live(
 
     let mut missing: Vec<String> = Vec::new();
     let mut wrong: Vec<String> = Vec::new();
+    // Reload leaves these to the boot pass, so "run reload" would be the wrong advice.
+    let mut at_boot: Vec<String> = Vec::new();
     for (t, e) in &planned {
+        if crate::mount::deferred_to_boot(t) {
+            let up = match global.get(t) {
+                Some(r) => match (e.kind, r.kind) {
+                    (PlanKind::Inject, crate::nm::LiveKind::Inject) => {
+                        r.source.as_deref() == Some(e.source.as_path())
+                    }
+                    (PlanKind::Whiteout, crate::nm::LiveKind::Whiteout) => true,
+                    _ => false,
+                },
+                None => false,
+            };
+            if !up {
+                at_boot.push(format!("{} (from {})", t.display(), e.module));
+            }
+            continue;
+        }
         match global.get(t) {
             None => missing.push(format!("{} (from {})", t.display(), e.module)),
             Some(r) => {
@@ -494,6 +514,13 @@ fn reconcile_plan_and_live(
                 .iter()
                 .filter(|(t, _)| {
                     !planned.contains_key(*t) && !d.contains(**t) && !a.contains(**t)
+                })
+                .filter(|(t, _)| {
+                    if crate::mount::deferred_to_boot(t) {
+                        at_boot.push(format!("{} (no longer planned)", t.display()));
+                        return false;
+                    }
+                    true
                 })
                 .map(|(t, r)| match (&r.kind, &r.source) {
                     (crate::nm::LiveKind::Inject, Some(s)) => {
@@ -540,6 +567,19 @@ fn reconcile_plan_and_live(
                  implies. Run `nomount reload`. {}",
                 wrong.len(),
                 name(&wrong)
+            ),
+        });
+    }
+    if !at_boot.is_empty() {
+        at_boot.sort();
+        out.push(Finding {
+            level: Level::Reboot,
+            check: "my_* changes wait for the next boot",
+            detail: format!(
+                "{} my_* rule(s) differ from the plan. Reload leaves my_* paths to the boot \
+                 pass, so they change at the next reboot. {}",
+                at_boot.len(),
+                name(&at_boot)
             ),
         });
     }
@@ -3127,6 +3167,27 @@ uid=10123
         assert!(checks.contains(&"planned rule not live"), "{checks:?}");
         assert!(checks.contains(&"live rule the plan cannot account for"), "{checks:?}");
         assert!(!checks.contains(&"live rule disagrees with the plan"), "{checks:?}");
+    }
+
+    #[test]
+    fn my_partition_drift_is_a_reboot_not_a_reload() {
+        let plan = vec![
+            inj("m", "/my_product/etc/x.xml", "/data/adb/modules/m/my_product/etc/x.xml"),
+            inj("m", "/system/etc/my_feature.xml", "/data/adb/modules/m/system/etc/my_feature.xml"),
+        ];
+        let live = crate::nm::parse_list(
+            "/my_stock/app/Gone (whiteout)
+",
+        );
+        let empty = HashSet::new();
+        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty));
+        let boot = f.iter().find(|x| x.check == "my_* changes wait for the next boot").expect("reboot row");
+        assert!(matches!(boot.level, Level::Reboot));
+        assert!(boot.detail.contains("/my_product/etc/x.xml") && boot.detail.contains("/my_stock/app/Gone"));
+        let missing = f.iter().find(|x| x.check == "planned rule not live").expect("reload row");
+        assert!(missing.detail.contains("/system/etc/my_feature.xml"), "{}", missing.detail);
+        assert!(!missing.detail.contains("/my_product/"), "{}", missing.detail);
+        assert!(f.iter().all(|x| x.check != "live rule the plan cannot account for"));
     }
 
     #[test]

@@ -62,8 +62,12 @@
       else if (!plan) { label = "?"; cls = "off"; tip = "The plan could not be read, so what this module contributes is unknown."; }
       else if ((plan.overlay || plan.vfs) && !isLive(id)) {
         label = "not live"; cls = "info"; showCnt = true; planned++;
-        tip = dump.ok ? "Planned, but the engine holds no rule from it. Press Reload on Status."
-                      : "The engine's rule list could not be read, so whether it is served is unknown.";
+        tip = !dump.ok ? "The engine's rule list could not be read, so whether it is served is unknown."
+          : plan.my > 0 && plan.my === plan.want
+            ? "Planned, but the engine holds no rule from it. Its files are on my_* partitions, which change only at boot: reboot."
+          : plan.my > 0
+            ? "Planned, but the engine holds no rule from it. Press Reload on Status; its my_* files wait for the next boot."
+            : "Planned, but the engine holds no rule from it. Press Reload on Status.";
       }
       else if (plan.overlay && plan.vfs) { label = "vfs + overlay"; cls = "ov"; served++; planned++; showCnt = true; }
       else if (plan.overlay) { label = "overlay"; cls = "ov"; served++; planned++; showCnt = true; }
@@ -242,9 +246,14 @@
       const st = (l.split("\t")[1] || "").trim();
       const cls = /^hidden/.test(st) ? "vfs"
         : /^not applied \(and no such path/.test(st) ? "off" : "info";
-      const reload = /^not applied - run/.test(st) || /^applied, but still visible/.test(st);
+      // Reload leaves my_* paths alone, so the button would do nothing for one.
+      const reload = !MY_PART_RE.test(path) &&
+        (/^not applied - run/.test(st) || /^applied, but still visible/.test(st));
       const hint = /^not applied - run/.test(st) ? "saved, not live yet"
-                 : /^applied, but still visible/.test(st) ? "the engine is not serving it"
+                 : /^not applied - my_\*/.test(st) ? "saved · my_* paths change only at boot, so reboot to hide it"
+                 : /^refused - /.test(st) ? "safety check: " + st.slice(10)
+                 : /^applied, but still visible/.test(st)
+                   ? (MY_PART_RE.test(path) ? "the engine is not serving it · reboot" : "the engine is not serving it")
                  : /^not applied \(and no such path/.test(st) ? "this ROM has no such path · nothing to hide"
                  : "";
       const tag = /^not applied \(/.test(st) ? "not applied" : st.split(" - ")[0];
@@ -267,24 +276,34 @@
     PLAN_BY_MODULE = null;
     done(); refreshWhiteouts(); refreshStatus();
   }
+  // The result line, then any notes; a my_* add or remove says it waits for the next boot.
+  function woSaid(r) {
+    const out = (r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "");
+    return [out].concat((r.stderr || "").trim().split("\n")).filter(Boolean).join("\n");
+  }
   async function woApply(path) {
     const r = await nm(`whiteout add ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
-    toast(r.errno === 0 ? (txt.split("\n").pop() || "Hidden") : failText(r, txt),
+    toast(r.errno === 0 ? (woSaid(r) || "Hidden") : failText(r, txt),
           r.errno === 0 ? "ok" : "bad");
     return r;
   }
   async function woRemove(path, btn) {
     if (!(await confirmAction(
       "Stop hiding " + path + "?",
-      "That path becomes visible again to every app the moment it next looks, and the entry " +
-      "is removed from your list. A module that hid it will hide it again on the next boot; " +
-      "one you added by hand will not come back.",
+      MY_PART_RE.test(path)
+        ? "my_* paths change only at boot, so it stays hidden until the next boot and is visible " +
+          "to every app after that, unless a module still hides it. The entry is removed from your list."
+        : "That path becomes visible again to every app the moment it next looks, and the entry " +
+          "is removed from your list. A module that hid it will hide it again on the next boot; " +
+          "one you added by hand will not come back.",
       "Stop hiding"))) return;
     const done = busy(btn);
     const r = await nm(`whiteout remove ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
-    toast(r.errno === 0 ? "No longer hidden" : "Failed: " + (txt || "error"),
+    const said = woSaid(r);
+    toast(r.errno !== 0 ? "Failed: " + (txt || "error")
+          : !said || / no longer hidden$/.test(said) ? "No longer hidden" : said,
           r.errno === 0 ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
@@ -643,16 +662,19 @@
   async function clearRules(btn) {
     if (!(await confirmAction(
       "Clear every injection rule?",
-      "Every file your modules add disappears straight away; apps go back to seeing the stock " +
-      "ROM, and anything relying on an injected file may misbehave until you put them back. " +
-      "Nothing is uninstalled: a reboot restores all of it. Reload restores your modules' " +
-      "files; absorbed rules come back at the next Absorb or reboot.",
+      "Every file your modules add outside my_* partitions disappears straight away and apps " +
+      "see the stock ROM there; anything relying on an injected file may misbehave until you " +
+      "put them back. my_* rules stay until the next boot, because those paths change only at " +
+      "boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at " +
+      "the next Absorb, and a reboot restores all of it.",
       "Clear rules"))) return;
     const done = busy(btn, "Clearing...");
     const r = await nm("vfs clear");
+    const kept = ((r.stdout || "").match(/kept \d+ my_\* rule\(s\) until the next boot/) || [""])[0];
     if (r.errno === 0) toast((r.stdout || "").replace(/^ok\b\s*/, "Rules cleared ").trim() || "Rules cleared", "ok");
     else toast(/could not be re-applied/.test(r.stderr || "")
-                 ? "Rules cleared, but the hide list could not be re-applied: those apps are not hidden"
+                 ? "Rules cleared" + (kept ? " (" + kept + ")" : "") +
+                   ", but the hide list could not be re-applied: those apps are not hidden"
                  : failText(r), "bad");
     RULES = null;
     PLAN_BY_MODULE = null;

@@ -131,6 +131,10 @@ if [ -x "$_nm" ]; then
         nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
         if [ "$_lrc" = 0 ] || [ "$_lrc" = 2 ]; then
             nm_lkm_prune "$MODPATH/lkm"
+            # What the boot path records, so this boot's check sees a guard that did not arm.
+            mkdir -p /data/adb/nomount
+            (umask 077; { cat /proc/sys/kernel/random/boot_id 2>/dev/null; nm_lkm_guard_lines; } \
+                > /data/adb/nomount/lkm-guards 2>/dev/null)
             _evl=$("$_nm" v 2>/dev/null | head -n 1)
             _ev=$(printf '%s' "${_evl%% *}" | tr -dc '0-9')
         fi

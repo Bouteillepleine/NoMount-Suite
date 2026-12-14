@@ -64,6 +64,11 @@ pub(crate) struct NmErr {
 }
 
 impl Nm {
+    #[cfg(test)]
+    pub(crate) fn with_bin(bin: &std::path::Path) -> Self {
+        Self { bin: bin.to_string_lossy().into_owned() }
+    }
+
     pub fn new() -> Self {
         let bin = std::env::var("NM_BIN").ok().unwrap_or_else(|| {
             std::env::current_exe()
@@ -278,6 +283,32 @@ impl Nm {
             bail!("no rule to delete at {}", virtual_path.display());
         }
         self.del_scoped(virtual_path, &deny)
+    }
+
+    /// Remove this exact live rule: the delete key is its whole scope (uid, range, exclusions).
+    pub fn del_rule(&self, r: &LiveRule) -> Result<()> {
+        let path = path_str(&r.target)?;
+        if r.uid == 0 && r.uid_end == 0 && r.deny.is_empty() {
+            return self.run(&["del", path]).map(drop);
+        }
+        let uid = r.uid.to_string();
+        let range = if r.uid == 0 && r.uid_end == u32::MAX {
+            "all".to_string()
+        } else {
+            format!("{}-{}", r.uid, r.uid_end)
+        };
+        let deny = r.deny.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let mut args = vec!["rule", "del"];
+        if r.uid_end != 0 {
+            args.extend(["--uid-range", range.as_str()]);
+        } else if r.uid != 0 {
+            args.extend(["--uid", uid.as_str()]);
+        }
+        if !r.deny.is_empty() {
+            args.extend(["--uid-excluded", deny.as_str()]);
+        }
+        args.push(path);
+        self.run(&args).map(drop)
     }
 
     pub fn del_scoped(&self, virtual_path: &Path, deny: &[u32]) -> Result<()> {
@@ -1173,5 +1204,35 @@ mod tests {
         // anything at all -- the version reply's own fields, which must not be mistaken
         // for knobs.
         assert_eq!(parse_knobs("3 1.3.208\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_rule_is_deleted_with_its_whole_scope() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("calls");
+        let f = d.path().join("nm");
+        std::fs::write(&f, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = Nm::with_bin(&f);
+        let rules = parse_list(
+            "/system/etc/a -> /data/adb/m/a
+             /system/etc/b -> /data/adb/m/b [UID: 10123]
+             /system/etc/c -> /data/adb/m/c [SCOPE: 0-4294967295] [DENY: 10123,10456]
+             /system/etc/d -> /data/adb/m/d [UID: 10000] [SCOPE: 10000-19999]
+",
+        );
+        assert_eq!(rules.len(), 4);
+        for r in &rules {
+            nm.del_rule(r).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "del /system/etc/a\n\
+             rule del --uid 10123 /system/etc/b\n\
+             rule del --uid-range all --uid-excluded 10123,10456 /system/etc/c\n\
+             rule del --uid-range 10000-19999 /system/etc/d\n"
+        );
     }
 }

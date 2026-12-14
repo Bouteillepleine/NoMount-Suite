@@ -210,9 +210,13 @@
     platform:  "Hiding covers the platform pool (99000-99999) only.",
     off:       "Isolated processes are not hidden from.",
   };
+  // Pool bits, as `nomount uid isolated` numbers them.
+  const ISO_POOLS = { both: 3, appzygote: 1, platform: 2, off: 0 };
+  let ISO_MODE = null;
   function isoPaint(mode, note, bad) {
     const seg = $("isoSeg"), st = $("isoState");
     const known = Object.prototype.hasOwnProperty.call(ISO_MODES, mode);
+    ISO_MODE = known ? mode : null;
     seg.classList.toggle("unknown", !known);
     seg.querySelectorAll(".seg-b").forEach(function (b) {
       const on = known && b.dataset.v === mode;
@@ -233,6 +237,14 @@
     else isoPaint(null, "Could not read the saved policy.", true);
   }
   async function setIsolated(mode) {
+    // Unknown counts as the default, so any narrowing asks.
+    const dropped = ISO_POOLS[ISO_MODE || "both"] & ~(ISO_POOLS[mode] || 0);
+    if (dropped && !(await confirmAction(
+      "Stop hiding from the " + (dropped === 3 ? "app-zygote and platform pools"
+        : dropped === 1 ? "app-zygote pool" : "platform pool") + "?",
+      "Isolated services your hidden apps run there see your injected files again the moment " +
+      "they next look. Detectors often run as one.",
+      "Stop hiding"))) return;
     const seg = $("isoSeg");
     const btns = Array.prototype.slice.call(seg.querySelectorAll(".seg-b"));
     btns.forEach(function (b) { b.disabled = true; });
@@ -250,9 +262,11 @@
     }
   }
 
+  let KSU_STATE = null, KSU_COVERS = null;
   function ksuPaint(state, note, bad) {
     const seg = $("ksuSeg"), st = $("ksuState");
     const known = state === "on" || state === "off";
+    KSU_STATE = known ? state : null;
     seg.classList.toggle("unknown", !known);
     seg.querySelectorAll(".seg-b").forEach(function (b) {
       const on = known && b.dataset.v === state;
@@ -263,6 +277,7 @@
     st.classList.toggle("bad", !!bad);
   }
   async function refreshKsuSource() {
+    KSU_COVERS = null;
     const r = await nm("uid ksu");
     if (r.errno !== 0) {
       ksuPaint(null, "Could not read the saved setting.", true);
@@ -287,6 +302,7 @@
     const dflt = /umount modules by default"?\s+ON/.test(out);
     let note = "";
     if (cov) {
+      KSU_COVERS = parseInt(cov[1], 10);
       // Membership is not hiding: count the apps the CLI reports live.
       const live = (out.match(/· live\b/g) || []).length;
       note = !on
@@ -301,6 +317,15 @@
     ksuPaint(on ? "on" : "off", note.trim(), on && dflt);
   }
   async function setKsuSource(state) {
+    // Unknown counts as following: Ignore stays clickable before the first read lands.
+    if (state === "off" && KSU_STATE !== "off" && KSU_COVERS !== 0 && !(await confirmAction(
+      "Stop following the KernelSU DenyList?",
+      (KSU_COVERS !== null
+        ? "It covers " + KSU_COVERS + " app" + (KSU_COVERS === 1 ? "" : "s") + " right now. "
+        : "") +
+      "Every app it covers that is not also on your own hide list sees your injected files " +
+      "again the moment it next looks.",
+      "Stop following"))) return;
     const seg = $("ksuSeg");
     const btns = Array.prototype.slice.call(seg.querySelectorAll(".seg-b"));
     btns.forEach(function (b) { b.disabled = true; });

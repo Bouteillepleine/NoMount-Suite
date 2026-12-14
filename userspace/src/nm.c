@@ -277,6 +277,10 @@ void c_main(long *sp) {
          */
         int want = (cmd == 'A') ? 2 : 1;
         if (p_count < want) { print_err("nm: missing operand\n"); exit_code = 3; goto do_exit; }
+        if (p_count > want) {
+            print_err("nm: rule add|del take one rule at a time\n");
+            exit_code = 3; goto do_exit;
+        }
 
         if (scoped) {
             /* An engine older than 35 silently ignores the scope attributes and

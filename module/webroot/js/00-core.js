@@ -69,6 +69,8 @@
     return /^\d+$/.test(t[0]) ? { proto: t[0], build: t[1] || "" } : null;
   }
 
+  // my_* partitions change only at boot: reload and vfs clear leave them alone.
+  const MY_PART_RE = /^\/(?:mnt\/vendor\/)?my_[^/]+\//;
   let PLAN_BY_MODULE = null;
   function planByModule(force) {
     if (PLAN_BY_MODULE && !force) return PLAN_BY_MODULE;
@@ -83,8 +85,11 @@
         const m = /^(inject|whiteout|bind)\s+(.*) <- (.*) \[([^\]]*)\]/.exec(l);
         if (!m) return;
         const kind = m[1], target = m[2], id = m[4];
-        if (kind !== "bind" && l.indexOf("<< UNSERVABLE") < 0) { expectLive++; planned.add(target); }
-        const e = modules[id] || (modules[id] = { files: 0, overlay: false, vfs: false, bind: false });
+        const serves = kind !== "bind" && l.indexOf("<< UNSERVABLE") < 0;
+        if (serves) { expectLive++; planned.add(target); }
+        const e = modules[id] ||
+          (modules[id] = { files: 0, overlay: false, vfs: false, bind: false, want: 0, my: 0 });
+        if (serves) { e.want++; if (MY_PART_RE.test(target)) e.my++; }
         e.files++;
         total++;
         if (kind === "bind") e.bind = true;
@@ -193,7 +198,8 @@
   let RULES = null;
   let ENGINE_LIVE = null;
   // Why this page's own rule read failed, from nm's stderr: "live", "absent" (no engine in
-  // the kernel), "denied" (SELinux), "unreachable", or "error" (the page could not ask).
+  // the kernel), "denied" (SELinux), "unreachable", "refused" (the engine answered with an
+  // errno), or "error" (the page could not ask).
   let ENGINE_STATE = null;
   let ZIP_VARIANT = null;
   // The LKM zip points its updateJson at update-lkm.json; the lite zip does not.

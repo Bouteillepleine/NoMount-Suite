@@ -12,6 +12,17 @@ unsigned long nm_oot_lookup(const char *name);
  * Two callers -- pagemap_pte_hole and __arm64_sys_statmount, both NULL-guarded. */
 unsigned long nm_oot_lookup_opt(const char *name);
 
+#include <linux/fs.h>
+
+#ifdef FMODE_FSNOTIFY_MASK
+/* dentry_open_nonotify(), or its body from alloc_empty_file() + vfs_open(), where kallsyms
+ * has them; else dentry_open() with fsnotify turned off after it, which reports the open. */
+void nm_oot_quiet_init(void);
+struct file *nm_oot_open_quiet(const struct path *p, int flags, const struct cred *cred);
+#else
+static inline void nm_oot_quiet_init(void) { }
+#endif
+
 /* Two declarations used to live here that nothing used.
  *
  *   nm_oot_resolve_all()  -- named as if it resolved a set of symbols at init. It only

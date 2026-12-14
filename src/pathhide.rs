@@ -165,6 +165,53 @@ mod tests {
         }
     }
 
+    /// An nm that logs each call, refuses the first `+` add, lists one stale rule and answers
+    /// `~` with `del_rc`.
+    #[cfg(unix)]
+    fn fake_nm(d: &std::path::Path, del_rc: u8) -> (Nm, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = d.join("calls");
+        let once = d.join("refused");
+        let f = d.join("nm");
+        let body = format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n\
+             'k p') exit 0 ;;\n\
+             'k p +'*) [ -e '{once}' ] && exit 0; : > '{once}'; exit 1 ;;\n\
+             'k p ~'*) exit {del_rc} ;;\n\
+             'l p') printf '%s\\n' '{rule}' '/data/adb/old/'; exit 0 ;;\n\
+             esac\nexit 9\n",
+            log = log.display(),
+            once = once.display(),
+            rule = RULES[0],
+        );
+        std::fs::write(&f, body).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (Nm::with_bin(&f), log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_adds_before_it_prunes_and_retries_a_refused_add() {
+        let d = tempfile::tempdir().unwrap();
+        let (nm, log) = fake_nm(d.path(), 0);
+        let s = sync(&nm);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let want = format!("k p\nk p +{r}\nl p\nk p ~/data/adb/old/\nk p +{r}\n", r = RULES[0]);
+        assert_eq!(calls, want);
+        assert_eq!(s.programmed, 1);
+        assert!(s.rejected.is_empty(), "{:?}", s.rejected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_rule_the_engine_keeps_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let (nm, _) = fake_nm(d.path(), 1);
+        let s = sync(&nm);
+        assert_eq!(s.rejected, ["~/data/adb/old/"]);
+        assert!(s.line().contains("refused"), "{}", s.line());
+    }
+
     #[test]
     fn only_rules_outside_the_list_are_stale() {
         let live = format!("{}\n/data/adb/old/\n\n  /data/adb/other/ \n", RULES[0]);

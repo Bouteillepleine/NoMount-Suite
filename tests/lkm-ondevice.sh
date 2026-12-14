@@ -12,10 +12,8 @@
 #   adb push pathhide-probe /data/local/tmp/
 #   adb shell su -c 'sh /data/local/tmp/lkm-ondevice.sh'
 #
-# One thing here is deliberately reported rather than asserted: a kretprobe's
-# nmissed counter is only legible through /sys/kernel/debug/kprobes/list, which
-# is usually not mounted. Where it is, the numbers are printed; where it is not,
-# this says "unmeasured" rather than implying zero.
+# HIDE=0 in the environment for the rmmod-able hide=0 build; the default is the shipped
+# hide=1 build, whose invisibility is asserted.
 
 PROBE=${1:-/data/local/tmp/pathhide-probe}
 BIN=${2:-/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount}
@@ -30,26 +28,18 @@ bad()  { echo "FAIL $*"; fail=1; }
 [ "$(id -u)" = 0 ] || { echo "fatal: needs root"; exit 1; }
 
 echo "== variant =="
-# There are THREE states here and the kallsyms test alone separates only two:
-#
-#   hidden LKM  not in kallsyms      not in /proc/modules
-#   hide=0 LKM  IS in kallsyms       IS in /proc/modules
-#   in-tree     IS in kallsyms       not in /proc/modules
-#
-# Keying on kallsyms alone put the hide=0 build in the in-tree bucket -- and that is
-# precisely the build these tests get run against, because it is the only one you can
-# rmmod. The run then printed SKIP and exited 0, which reads as a pass for a run that
-# tested nothing. Ask whether the module is LOADED first; that answer is unambiguous.
-VARIANT=hide1
-if grep -q '^nomount ' /proc/modules 2>/dev/null || [ -d /sys/module/nomount ]; then
-	echo "variant: LKM (hide=0 - the module is listed, so its symbols are visible)"
-	VARIANT=hide0
-elif grep -qE ' (vfs_map_meta_override|nm_uid_blocked)$' /proc/kallsyms 2>/dev/null; then
+# The build is the operator's to say. Read off /proc/modules, a hide=1 module that failed
+# to hide looked exactly like a hide=0 build, and the run passed.
+HIDE=${HIDE:-1}
+VARIANT=hide$HIDE
+if [ "$HIDE" = 1 ] && [ ! -d /sys/module/nomount ] && ! grep -q '^nomount ' /proc/modules 2>/dev/null &&
+	grep -qE ' (vfs_map_meta_override|nm_uid_blocked)$' /proc/kallsyms 2>/dev/null; then
 	echo "SKIP: this kernel has NoMount built in, so the LKM's guards are not"
 	echo "      present and nothing below can be observed. Boot a stock GKI"
 	echo "      kernel and run this there."
 	exit 0
 fi
+echo "variant: LKM, hide=$HIDE"
 [ -n "$("$NMC" v 2>/dev/null | tr -dc 0-9)" ] || {
 	echo "fatal: the engine does not answer - the module is not loaded"; exit 1; }
 ok "engine answers and is not in kallsyms: this is the LKM build"
@@ -59,10 +49,13 @@ echo "== is the module actually hidden? =="
 # build this is, and then this block asserted invisibility unconditionally -- so on a
 # hide=0 build, which is the only one you can rmmod and therefore the one these tests are
 # usually run against, it reported three failures for behaviour that is working as built.
-for probe in "grep -c '^nomount' /proc/modules" "ls -d /sys/module/nomount" \
-             "grep -c 'nomount' /proc/kallsyms"; do
-	n=$(eval "$probe" 2>/dev/null | tr -dc 0-9)
-	[ -z "$n" ] && n=0
+for probe in /proc/modules /sys/module/nomount /proc/kallsyms; do
+	case $probe in
+	/proc/modules)  n=$(grep -c '^nomount ' "$probe" 2>/dev/null) ;;
+	/proc/kallsyms) n=$(grep -c '\[nomount\]' "$probe" 2>/dev/null) ;;
+	*)              n=0; [ -d "$probe" ] && n=1 ;;
+	esac
+	n=${n:-0}
 	if [ "$VARIANT" = hide0 ]; then
 		note "$probe -> $n (hide=0 build: invisibility is not asserted)"
 	elif [ "$n" = 0 ]; then
@@ -93,8 +86,11 @@ echo "== does it name itself in the ring buffer? =="
 # spell out (armed|OFF); when NM_GUARD grew a third state the unmatched line would have
 # been counted as a leak and failed this section on every pre-5.10 build. A per-guard
 # line is a per-guard line whatever it ends with.
+# The per-probe warnings (a surface one guard cannot reach) are deliberate too: they are what
+# lkm-guards keeps for check. Same patterns as tests/qemu/smoke.py's PROBE_OFF.
 k=$(dmesg 2>/dev/null | grep 'nomount:' \
 	| grep -vE 'nomount: guard [a-z_]+ |[0-9]+ of [0-9]+ guards armed' \
+	| grep -vE 'nomount: .*(cannot (probe|redirect)|staying visible|is inlined into|not inside nm_rd_call)' \
 	| grep -c .)
 if [ -e /data/adb/nomount/kmsg ]; then
 	note "kmsg opt-in marker present, so $k line(s) is expected"
@@ -156,23 +152,32 @@ else
 	fi
 fi
 
-echo "== kretprobe misses (a miss is a guard that silently failed open) =="
+echo "== guard probes still live (a [GONE] or [DISABLED] one has failed open) =="
+# kprobes/list has no nmissed column, so a live-or-not flag is all it can show.
 KP=/sys/kernel/debug/kprobes/list
+HOT='user_path_at|do_filp_open|vfs_getattr|vfs_getxattr|security_inode_getattr|getpriority|setpriority|ioprio_'
 if [ -r "$KP" ]; then
-	hot=$(grep -cE 'user_path_at|do_filp_open|vfs_getattr|vfs_getxattr|security_inode_getattr' "$KP" 2>/dev/null)
-	ok "kprobes/list readable: $hot handler(s) on the hot symbols"
-	note "per-probe nmissed is in $KP; any non-zero means a guard failed open"
-	grep -E 'user_path_at|do_filp_open|vfs_getattr|vfs_getxattr' "$KP" 2>/dev/null | head -6 | sed 's/^/     /'
+	hot=$(grep -cE "$HOT" "$KP" 2>/dev/null)
+	dead=$(grep -E "$HOT" "$KP" 2>/dev/null | grep -cE '\[(GONE|DISABLED)\]')
+	if [ "${hot:-0}" = 0 ]; then
+		bad "no probe on the hot symbols in $KP"
+	elif [ "${dead:-0}" -gt 0 ]; then
+		bad "$dead of $hot hot probe(s) GONE or DISABLED"
+		grep -E "$HOT" "$KP" | grep -E '\[(GONE|DISABLED)\]' | head -4 | sed 's/^/     /'
+	else
+		ok "$hot probe(s) on the hot symbols, none GONE or DISABLED"
+	fi
 else
-	note "$KP not readable (debugfs not mounted) - nmissed UNMEASURED."
-	note "mount -t debugfs none /sys/kernel/debug to read it."
+	um "$KP not readable (mount -t debugfs none /sys/kernel/debug)"
 fi
 
 echo "== maps spoof: an injected file must not report its backing dev:ino =="
 # Read as root, a caller the rule IS served to: a hidden uid gets the stock file, whose
-# maps row is stock without any spoof. The stock invariant is that maps agrees with stat
-# on the same path; the defect is maps naming the backing file under /data/adb.
-RULE=$("$NMC" list 2>/dev/null | grep -E '\.apk -> ' | grep -v '(whiteout)' | head -1)
+# maps row is stock without any spoof. The defect is maps naming the backing file under
+# /data/adb. Stock overlayfs maps a file by its lower inode's dev while stat shows the
+# overlay's, so the dev to expect is the maps row of a stock sibling on the same st_dev.
+LIST=$("$NMC" list 2>/dev/null)
+RULE=$(printf '%s\n' "$LIST" | grep -E '\.apk -> ' | grep -v '(whiteout)' | head -1)
 APK=$(printf '%s\n' "$RULE" | sed 's/ -> .*//')
 SRC=$(printf '%s\n' "$RULE" | sed 's/.* -> //; s/ (public)$//; s/ \[.*//')
 if [ -z "$APK" ] || [ ! -r "$APK" ] || [ ! -x "$PROBE" ]; then
@@ -194,17 +199,29 @@ else
 	*[!0-9a-f:]* | '' | :* | *: | *:*:*) mmaj=x; mmin=x ;;
 	*) mmaj=$((0x${mdev%%:*})); mmin=$((0x${mdev##*:})) ;;
 	esac
-	note "$APK: maps rows=$mrows dev=$mdev ino=$mino | stat dev=$smaj:$smin ino=$sino | backing ino=${bino:-?}"
+	CTL=
+	for c in "$(dirname "$APK")"/*.apk "$(dirname "$(dirname "$APK")")"/*/*.apk; do
+		[ -f "$c" ] && [ "$c" != "$APK" ] && [ "$(stat -c %d "$c" 2>/dev/null)" = "$sdev" ] || continue
+		printf '%s\n' "$LIST" | grep -qF "$c -> " && continue
+		CTL=$c; break
+	done
+	cdev=
+	[ -n "$CTL" ] && cdev=$("$PROBE" "$CTL" "$(basename "$CTL")" 2>/dev/null | sed -n 's/^mapsdev  *//p')
+	case "$cdev" in
+	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=$smaj; cmin=$smin; cwhat="stat" ;;
+	*) cmaj=$((0x${cdev%%:*})); cmin=$((0x${cdev##*:})); cwhat="stock sibling $CTL" ;;
+	esac
+	note "$APK: maps rows=$mrows dev=$mdev ino=$mino | stat dev=$smaj:$smin ino=$sino | backing ino=${bino:-?} | expected dev $cmaj:$cmin from $cwhat"
 	if [ "${mrows:-0}" = 0 ] || [ "${mino:-0}" = 0 ]; then
 		um "the probe found no maps row for the mapping"
 	elif [ "$mino" != "$sino" ] || [ "$mino" != "$fino" ]; then
 		bad "maps reports ino $mino, stat says $sino (fstat $fino): the two views disagree"
-	elif [ "$mmaj:$mmin" != "$smaj:$smin" ]; then
-		bad "maps reports dev $mmaj:$mmin, stat says $smaj:$smin"
+	elif [ "$mmaj:$mmin" != "$cmaj:$cmin" ]; then
+		bad "maps reports dev $mmaj:$mmin, $cwhat says $cmaj:$cmin"
 	elif [ -n "$bino" ] && [ "$mino" = "$bino" ]; then
 		bad "maps and stat both report the backing file's ino $bino"
 	else
-		ok "maps agrees with stat ($smaj:$smin ino $sino) and does not name the backing ino"
+		ok "maps reports dev $mmaj:$mmin as $cwhat does, stat's ino $sino, not the backing ino"
 	fi
 fi
 
