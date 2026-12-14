@@ -44,11 +44,13 @@
 #   clang --target=aarch64-linux-android31 -O2 -static \
 #         tests/pathhide-probe.c -o pathhide-probe
 #
-# Run as:  sh lkm-pathhide.sh /data/local/tmp/pathhide-probe
+# Run as:  sh lkm-pathhide.sh /data/local/tmp/pathhide-probe [nomount-bin] [reader-uid]
+# Root readers are exempt from pathhide, so the probe reads as uid 2000 by default.
 
 PROBE=${1:-/data/local/tmp/pathhide-probe}
 BIN=${2:-/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount}
 CTL=/data/local/tmp/ph-control.bin
+READER=${3:-2000}
 # Exits 0 PASS, 1 FAIL, 2 UNMEASURED (nothing programmed, or the list could not be read).
 SUBJ=/data/adb/ph-subject.bin
 fail=0
@@ -102,8 +104,8 @@ cp "$CTL" "$SUBJ" 2>/dev/null || { echo "fatal: cannot write $SUBJ"; exit 1; }
 
 field() { echo "$1" | sed -n "s/^$2  *//p"; }
 
-ctl=$("$PROBE" "$CTL" ph-control.bin)
-subj=$("$PROBE" "$SUBJ" ph-subject.bin)
+ctl=$("$PROBE" -u "$READER" "$CTL" ph-control.bin)
+subj=$("$PROBE" -u "$READER" "$SUBJ" ph-subject.bin)
 echo "-- control (no rule covers it) --"; echo "$ctl"
 echo "-- subject (under /data/adb) --"; echo "$subj"
 
@@ -205,7 +207,7 @@ fi
 # whichever mapping runs first in a process pays one-time first-touch costs that
 # swallow a 16 kB answer. -c mode runs a discarded warm-up pass first.
 echo "-- surfaces the source gate asserts and this gate did not measure --"
-both=$("$PROBE" -c "$CTL" "$SUBJ" ph-subject.bin)
+both=$("$PROBE" -u "$READER" -c "$CTL" "$SUBJ" ph-subject.bin)
 vrow() { echo "$1" | sed -n "s/^v:$2  *\([A-Za-z]*\).*/\1/p"; }
 echo "$both" | sed -n '/^v:/p'
 
