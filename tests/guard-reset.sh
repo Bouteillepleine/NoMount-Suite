@@ -174,9 +174,13 @@ else
 	printf 'id=meta-nomount\ndescription=old\n' > "$MODDIR/module.prop"
 	BIN=/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount
 	( APATCH=""; nm_card "⛔ disabled - bootloop guard tripped, see the WebUI" )
-	check "names a command Magisk's root shell can run" \
+	check "points Magisk at the action button" \
 		"$(sed -n 's/^description=//p' "$MODDIR/module.prop")" \
-		"⛔ disabled - bootloop guard tripped, run $BIN check"
+		"⛔ disabled - bootloop guard tripped, tap the action button"
+	( APATCH=""; nm_card "ℹ️ 3 rules - late module content may not be served - tap Reload in the WebUI" )
+	check "  and Reload at a command its root shell can run" \
+		"$(sed -n 's/^description=//p' "$MODDIR/module.prop")" \
+		"ℹ️ 3 rules - late module content may not be served - run $BIN reload"
 	echo 'version=vtest' > "$MODDIR/module.prop"
 fi
 echo

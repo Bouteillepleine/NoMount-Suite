@@ -17,22 +17,23 @@
 
 ## 安装
 
-每个 [Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 提供两个 ZIP，按内核选择**其一**：
+1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 中选择**一个** ZIP：
 
-| ZIP | 适用于 |
+| 你的内核 | ZIP |
 | :--- | :--- |
-| `00_NoMount-Module` | 已内置引擎的内核：一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核 |
-| `01_NoMount-Module-LKM` | 原厂 GKI 内核：开机时以内核模块加载引擎（android12-5.10 至 android17-6.18） |
+| 一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) _NMS 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核 | `00_NoMount-Module` |
+| 其他内核，或不确定 | `01_NoMount-Module-LKM`：开机时以内核模块加载引擎（android12-5.10 至 android17-6.18）；内核自带引擎时直接使用内核的 |
 
-1. 在管理器中刷入 ZIP。如已安装其他元模块，请先删除并重启：同一时间只能启用一个。
-2. 重启后在 root shell 中检查：
+   `01_` ZIP 需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
+3. 在管理器中刷入，查看安装日志的最后几行，然后重启。重启后在 root shell 中检查：
 
 ```sh
 alias nomount=/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount
 nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 ```
 
-需要 arm64，以及 KernelSU（或其分支）或 Magisk。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI，请在 root shell 中使用命令。
+需要 arm64，以及 KernelSU（或其分支）或 Magisk。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
 
 ### 支持的内核
 
@@ -51,18 +52,31 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 `00_` ZIP 不含模块。将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
 
-## 防卡开机
+## 对应用隐藏
 
-连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次，即重启三次）也会立即停用。在 Recovery 中手动停用：
+模块文件以注入方式提供，不是挂载（一加 `my_*` 分区除外）。隐藏列表中的应用还会看到原厂文件。`my_*` 是真实挂载，隐藏列表不覆盖；在 KernelSU 上，由其 DenyList 按应用卸载。
+
+- WebUI → **Hiding**：添加包名、通配符（`*.duckdetector`），或用 **Add detector globs** 添加 5 个检测器通配符。`nomount uid preset detectors` 会再加上 43 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
+- 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需选择 **Hiding → KernelSU DenyList → Follow**（`nomount uid ksu on`）。
+- Suite 只隐藏它自己提供的内容。root 管理器、Zygisk/LSPosed、属性和 SUSFS 层面的痕迹需要其他工具处理。
+
+## 卡开机时
+
+1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。使用 `01_` ZIP 时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。
+2. 如果 adb 可用且有 root，手动停用：
+
+   ```sh
+   adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
+   ```
+
+3. 在能读取 /data 的 Recovery（TWRP、OrangeFox）终端中执行同样的 `mkdir` 和 `touch`。一加原厂 Recovery 无法读取 /data。
+
+### 自动停用之后
+
+重新启用前不会注入任何内容。`nomount guard status` 显示停用原因，完整记录在 `/data/adb/nomount/incident.log`（WebUI：**Checks → Copy incident**），请先复制保存。然后在 **Checks → Bootloop guard** 重新启用，或使用操作按钮（Magisk：点一次查看原因，15 秒内再点一次重新启用），或在 root shell 中执行以下命令，然后重启：
 
 ```sh
-mkdir -p /data/adb/nomount && touch /data/adb/nomount/disabled
-```
-
-停用原因记录在 `/data/adb/nomount/incident.log`（WebUI：**Checks → Copy incident**），请先复制保存。然后在 **Checks → Bootloop guard** 重新启用，或执行以下命令后重启：
-
-```sh
-rm /data/adb/nomount/disabled /data/adb/nomount/bootcount
+nomount guard rearm
 ```
 
 ## 常用命令
