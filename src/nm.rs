@@ -64,6 +64,11 @@ pub(crate) struct NmErr {
 }
 
 impl Nm {
+    #[cfg(test)]
+    pub(crate) fn with_bin(bin: &std::path::Path) -> Self {
+        Self { bin: bin.to_string_lossy().into_owned() }
+    }
+
     pub fn new() -> Self {
         let bin = std::env::var("NM_BIN").ok().unwrap_or_else(|| {
             std::env::current_exe()

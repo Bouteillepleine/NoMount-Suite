@@ -172,6 +172,22 @@ check "a guessed KMI IS strict - the kernel's vermagic check is all that is left
 	"$(echo "$STRICT_OF" | tr ' ' '\n' | grep '^nomount-android15-6.12.ko=' | head -1)" \
 	"nomount-android15-6.12.ko=strict"
 
+lkm_ko() { printf 'nomount_variant=lkm\000vermagic=%s SMP\000' "$2" > "$1"; }
+setup "nomount.ko nomount-android16-6.12.ko"
+lkm_ko "$WORK/dev/nomount.ko" "0.0.0-another-kernel"; mk "$WORK/lkm/nomount-android16-6.12.ko"
+nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "a hand-placed module built for another kernel yields to the bundled set" "$NM_LKM_SOURCE" "bundled"
+setup "nomount.ko"
+lkm_ko "$WORK/dev/nomount.ko" "0.0.0-another-kernel"; mk "$WORK/lkm/nomount-android16-6.12.ko"
+nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "  and is tried strict, after it" "$(echo "$STRICT_OF" | tr ' ' '\n' | grep '^nomount' | tr '\n' ' ')" \
+	"nomount-android16-6.12.ko=no nomount.ko=strict "
+setup "nomount.ko"
+lkm_ko "$WORK/dev/nomount.ko" "$(uname -r)"; mk "$WORK/lkm/nomount-android16-6.12.ko"
+nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "one built for this kernel is still kernel-supplied, first and not strict" \
+	"$NM_LKM_SOURCE $(echo "$STRICT_OF" | tr ' ' '\n' | grep -m1 '^nomount')" "device nomount.ko=no"
+
 setup "" ""
 mk "$WORK/dev/nomount.ko"; mk "$WORK/lkm/nomount.ko"
 nm_lkm_load_best "$WORK/lkm" >/dev/null
@@ -542,7 +558,17 @@ boot_load() {
 		NM_LKM_DEVICE_KO="$NMDIR/nomount.ko"
 		getprop() { echo arm64-v8a; }
 		uname() { if [ "${1:-}" = -r ]; then echo 6.12.69-android16-6-gdevice-4k; else echo Linux; fi; }
-		dmesg() { printf '[    7.980145][   T62] nomount: disagrees about version of symbol module_layout\n'; }
+		dmesg() {
+			if [ "${1:-}" = -r ]; then
+				printf '<3>[    7.980145][   T62] nomount: disagrees about version of symbol module_layout\n'
+				printf '<4>[    8.100000][    T1] nomount: guard ghost     OFF (-2)\n'
+				printf '<4>[    8.100001][    T1] nomount: ghost guard: cannot probe __arm64_sys_ioprio_set (-2)\n'
+				printf '<6>[    8.100002][    T1] nomount: guard maps      armed\n'
+				printf '<12>[    8.100003] nomount: written from userspace\n'
+			else
+				printf '[    7.980145][   T62] nomount: disagrees about version of symbol module_layout\n'
+			fi
+		}
 		PATH="$WORK/b/bin:$_op"
 		nm_lkm_boot_load
 	)
@@ -574,6 +600,10 @@ boot_load
 check "boot: a load of the copy kept before the update is a warning, naming both builds" \
 	"$(blog '⚠ engine module loaded from the copy kept before this update (engine 36 1.36.2), not this zip.s (1.36.7)')" "1"
 check "  not the line a normal load logs" "$(blog 'engine module loaded from previous')" "0"
+check "boot: lkm-guards holds this boot's id and the kernel's warn lines, nothing else" \
+	"$(tr '\n' '|' < "$WORK/b/nm/lkm-guards")" \
+	"boot-$$|nomount: guard ghost     OFF (-2)|nomount: ghost guard: cannot probe __arm64_sys_ioprio_set (-2)|"
+check "  and boot.log names the guard that is off" "$(blog '⚠ engine module loaded with a guard off: nomount: guard ghost')" "1"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

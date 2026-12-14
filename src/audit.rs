@@ -1669,6 +1669,36 @@ fn size_and_ends(mut f: fs::File) -> Option<(u64, Vec<u8>)> {
     Some((len, bytes))
 }
 
+/// Length plus a hash of the bytes: all of them up to 8 MiB, else 4 KiB at 256 even offsets
+/// and the tail. Ends alone pass a same-size patch in the middle of a .so as identical.
+fn fingerprint(mut f: fs::File) -> Option<(u64, u64)> {
+    use std::hash::Hasher;
+    use std::io::{Read, Seek, SeekFrom};
+    const WHOLE: u64 = 8 << 20;
+    const CHUNK: u64 = 4096;
+    let len = f.metadata().ok()?.len();
+    let mut h = std::hash::DefaultHasher::new();
+    let mut buf = vec![0u8; 64 << 10];
+    if len <= WHOLE {
+        loop {
+            let n = f.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            h.write(&buf[..n]);
+        }
+    } else {
+        let offs = (0..256u64).map(|i| i * (len / 256)).chain(std::iter::once(len - CHUNK));
+        for off in offs {
+            f.seek(SeekFrom::Start(off)).ok()?;
+            let mut part = Vec::with_capacity(CHUNK as usize);
+            (&mut f).take(CHUNK).read_to_end(&mut part).ok()?;
+            h.write(&part);
+        }
+    }
+    Some((len, h.finish()))
+}
+
 fn check_pm_apks_open_when_hidden(
     targets: &[PathBuf],
     sources: &std::collections::HashMap<PathBuf, PathBuf>,
@@ -1959,7 +1989,7 @@ fn check_xattr_agrees_when_hidden(
     // being served the module's file, so hiding is not reaching it.
     let files: Vec<_> = targets
         .iter()
-        .filter_map(|t| fs::File::open(t).ok().map(|f| (t, size_and_ends(f))))
+        .filter_map(|t| fs::File::open(t).ok().map(|f| (t, fingerprint(f))))
         .collect();
     if files.is_empty() {
         return unmeasured(NAME, "no rule target opens as root".into())
@@ -1969,12 +1999,13 @@ fn check_xattr_agrees_when_hidden(
     let counts = probe_as_uid(appid, || {
         let (mut leaked, mut inverse, mut denied) = (0u32, 0u32, 0u32);
         let (mut other, mut served_ours) = (0u32, 0u32);
-        for (p, root_view) in &files {
+        let mut same = [0u32; 3];
+        for (i, (p, root_view)) in files.iter().enumerate() {
             let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else {
                 continue;
             };
             let (open_err, theirs) = match fs::File::open(p.as_path()) {
-                Ok(f) => (None, size_and_ends(f)),
+                Ok(f) => (None, fingerprint(f)),
                 Err(e) => (Some(e.raw_os_error().unwrap_or(0)), None),
             };
             let opened = open_err.is_none();
@@ -1999,23 +2030,31 @@ fn check_xattr_agrees_when_hidden(
             } else if theirs.is_none() {
                 other += 1;
             } else if !public.contains(*p) && theirs == *root_view {
+                if let Some(slot) = same.get_mut(served_ours as usize) {
+                    *slot = i as u32 + 1;
+                }
                 served_ours += 1;
             }
         }
-        [leaked, inverse, denied, other, served_ours]
+        [leaked, inverse, denied, other, served_ours, same[0], same[1], same[2]]
     });
-    let [leaked, inverse, denied, other, served_ours] = match counts {
+    let [leaked, inverse, denied, other, served_ours, s0, s1, s2] = match counts {
         Ok(c) => c,
         Err(e) => return e.into_check(NAME),
     };
+    let same: Vec<String> = [s0, s1, s2]
+        .iter()
+        .filter_map(|i| i.checked_sub(1).and_then(|i| files.get(i as usize)))
+        .map(|(p, _)| p.display().to_string())
+        .collect();
     let who = hidden_uid_label(appid, crate::blocklist::redact_hide_list());
-    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours])
+    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours], &same)
 }
 
 /// `n` = [leaked, inverse, denied, other, served_ours]: hidden files that answered xattr,
 /// opened files that refused it, files hidden (ENOENT), files that failed some other way,
 /// and files that opened with root's bytes on a non-public rule.
-fn xattr_verdict(who: &str, files: usize, n: [u32; 5]) -> Check {
+fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check {
     let [leaked, inverse, denied, other, served_ours] = n;
     const NAME: &str = N_XATTR_HIDDEN;
     if leaked > 0 {
@@ -2083,20 +2122,29 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5]) -> Check {
         );
     }
     if served_ours > 0 {
+        let more = served_ours as usize - same.len().min(served_ours as usize);
+        let named = if same.is_empty() {
+            String::new()
+        } else if more > 0 {
+            format!(": {} and {more} more", same.join(", "))
+        } else {
+            format!(": {}", same.join(", "))
+        };
         return soft(
             NAME,
             format!(
                 "{who}: {denied} of {files} injected file(s) were hidden, but {served_ours} \
-                 opened with the bytes root sees on a non-public rule"
+                 opened with the bytes root sees on a non-public rule{named}"
             ),
-            "the per-UID decision is not reaching these files: the app you hid is served the \
-             module's copy",
+            "either the module ships these files byte for byte as stock has them, or the \
+             per-UID decision is not reaching them and the app you hid reads the module's copy",
         )
         .meaning(
-            "Most files were kept from the app you hid, but it read the module's own copy of \
-             these, the same bytes root gets. Hiding is not applying to them.",
+            "The app you hid read exactly what root reads for these files. That is harmless \
+             when the module's copy is identical to stock (a hosts file not yet edited, a \
+             folder copied whole). If the module changed them, hiding is not applying to them.",
         )
-        .owner("the kernel engine");
+        .owner("the module, or the kernel engine");
     }
     pass(
         NAME,
@@ -2873,31 +2921,47 @@ mod tests {
     #[test]
     fn a_measured_xattr_disagreement_is_reported_even_when_nothing_was_hidden() {
         let who = "uid 10384 (hidden)";
-        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0]);
+        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0], &[]);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("3 of 40"), "{}", c.evidence);
 
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0]).verdict.tag(), "PASS");
-        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0]).verdict.tag(), "WARN");
-        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0]).verdict.tag(), "FAIL");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0], &[]).verdict.tag(), "PASS");
+        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0], &[]).verdict.tag(), "WARN");
+        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0], &[]).verdict.tag(), "FAIL");
     }
 
     #[test]
     fn a_hidden_app_served_the_modules_bytes_is_not_a_pass() {
         let who = "uid 10384 (hidden)";
-        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2]);
+        let same = ["/system/etc/hosts".to_string()];
+        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2], &same);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
+        assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn a_same_size_patch_in_the_middle_is_not_the_same_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        let mut bytes = vec![7u8; 64 << 10];
+        std::fs::write(&a, &bytes).unwrap();
+        bytes[32 << 10] ^= 1;
+        std::fs::write(&b, &bytes).unwrap();
+        let fp = |p: &Path| fingerprint(std::fs::File::open(p).unwrap()).unwrap();
+        assert_ne!(fp(&a), fp(&b));
+        assert_eq!(size_and_ends(std::fs::File::open(&a).unwrap()), size_and_ends(std::fs::File::open(&b).unwrap()));
+        assert_eq!(fp(&a), fp(&a));
     }
 
     #[test]
     fn nothing_hidden_from_the_app_reads_na_only_when_every_file_opened_as_stock() {
         let who = "uid 10384 (hidden)";
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0]).verdict.tag(), "N/A");
-        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0]);
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0], &[]).verdict.tag(), "N/A");
+        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0], &[]);
         assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
         assert!(c.evidence.contains("2 failed to open"), "{}", c.evidence);
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1]).verdict.tag(), "UNMEASURED");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], &[]).verdict.tag(), "UNMEASURED");
     }
 
     #[test]

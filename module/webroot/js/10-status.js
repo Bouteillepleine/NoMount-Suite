@@ -43,6 +43,7 @@
       : /socket was denied/.test(e0) ? "denied"
       : /no NoMount engine/.test(e0) ? "absent"
       : /cannot open the NoMount netlink socket/.test(e0) ? "unreachable"
+      : /refused this dump \(errno \d+\)/.test(e0) ? "refused"
       : "error";
     paintHealthLine(CHECK);
     if (wasLive !== d.ok) {
@@ -54,6 +55,7 @@
       // worst one -- "no kernel driver" -- over an SELinux denial on the netlink socket,
       // where the engine is usually live and injecting.
       const e = d.err || "";
+      const refusedErrno = e.match(/refused this dump \(errno (\d+)\)/);
       if (/socket was denied/.test(e)) {
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
@@ -90,6 +92,11 @@
         $("substate").textContent =
           "the engine refused the rule-list request, so it predates this Suite. Flash a " +
           "kernel built from a current NoMount ref.";
+      } else if (refusedErrno) {
+        $("state").textContent = "Engine refused the rule list";
+        $("substate").textContent =
+          "the engine is up but refused the rule list (errno " + refusedErrno[1] + "), so " +
+          "what it serves is unknown. Press refresh to ask again; boot.log or dmesg may say why.";
       } else if (/no webui env/.test(e)) {
         $("state").textContent = "No root manager";
         $("substate").textContent =
@@ -121,14 +128,17 @@
     $("state").textContent = "Active";
     if (d.rules > 0) {
       // -1 until the plan is read: green needs the plan-versus-live comparison to have run.
-      let pending = -1;
+      let pending = -1, pendingMy = 0;
       try {
         // As sets: absorbed rules and durable whiteouts are live but not planned, and a
         // count comparison let them hide the same number of unserved planned files.
         const p = await planByModule();
         if (p) {
           const live = new Set(d.lines.map(vpath));
-          pending = [...p.planned].filter(function (t) { return !live.has(t); }).length;
+          const unserved = [...p.planned].filter(function (t) { return !live.has(t); });
+          pending = unserved.length;
+          // Reload skips my_* targets, so only a reboot serves these.
+          pendingMy = unserved.filter(function (t) { return MY_PART_RE.test(t); }).length;
         }
       } catch (e) {  }
       if (gen !== STATUS_GEN) return d.rules;
@@ -138,7 +148,11 @@
       const attn = checkAttention();
       const bits = [];
       if (pending > 0) {
-        bits.push(`${pending} planned file${pending > 1 ? "s" : ""} not served yet. Press Reload`);
+        const now = pending - pendingMy;
+        if (now > 0) bits.push(`${now} planned file${now > 1 ? "s" : ""} not served yet. Press Reload`);
+        if (pendingMy > 0) {
+          bits.push(`${pendingMy} my_* file${pendingMy > 1 ? "s" : ""} not served until the next boot. Reboot`);
+        }
       } else if (pending < 0) {
         bits.push("plan unreadable, so whether every planned file is served is unknown");
       }

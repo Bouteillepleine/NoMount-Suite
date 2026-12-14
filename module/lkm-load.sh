@@ -220,7 +220,18 @@ nm_lkm_load_best() {
 				$NM_LKM_SAY "  trying $NM_LKM_DEVICE_KO (kept from an earlier install)"
 			fi
 		else
-			$NM_LKM_SAY "  trying $NM_LKM_DEVICE_KO (kernel-supplied)"
+			# Hand-placed for one kernel and still here after a flash: the bundled set first,
+			# then this one strict, the way the update path treats it.
+			_vm=""
+			tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -aqx 'nomount_variant=lkm' &&
+				_vm=$(tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -a -m1 '^vermagic=' | cut -d= -f2 | cut -d' ' -f1)
+			if [ -n "$_vm" ] && [ "$_vm" != "$(uname -r)" ]; then
+				_kept=stale
+				$NM_LKM_SAY "  $NM_LKM_DEVICE_KO was built for $_vm: trying the bundled set first"
+			else
+				$NM_LKM_SAY "  trying $NM_LKM_DEVICE_KO (kernel-supplied)"
+			fi
+			unset _vm
 		fi
 		if [ "$_kept" != stale ]; then
 			nm_lkm_insert "$NM_LKM_DEVICE_KO" $_kstrict; _rc=$?

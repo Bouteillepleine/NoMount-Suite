@@ -71,7 +71,7 @@
     const paintVersions = function () {
       const eng = ev ? "engine v" + ev.proto
         : ENGINE_STATE === "absent" ? "engine offline"
-        : ENGINE_STATE === "live" ? "engine version unreadable"
+        : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
         : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
       const engFull = ev && ev.build ? eng + " (" + ev.build + ")" : eng;
       // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.

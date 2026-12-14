@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
@@ -150,12 +150,33 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             nm.whiteout(p)?;
             println!("ok");
         }
-        VfsAction::Clear => {
+        VfsAction::Clear { force } => {
             let _pass = pass_guard();
-            nm.clear()?;
+            let live = if force { Vec::new() } else { crate::nm::parse_list(&nm.list()?) };
+            let (kept, drop) = clear_split(&live);
+            if kept == 0 {
+                nm.clear()?;
+            } else {
+                let mut failed = 0u32;
+                for t in &drop {
+                    if nm.del_any(t).is_err() {
+                        failed += 1;
+                    }
+                }
+                if failed > 0 {
+                    bail!("{failed} of {} rule(s) could not be dropped", drop.len());
+                }
+            }
             let re = reapply_blocklist(&nm, false);
+            let kept_note = if kept > 0 {
+                format!(", kept {kept} my_* rule(s) until the next boot")
+            } else {
+                String::new()
+            };
             if re.hidden > 0 || re.failed > 0 {
-                println!("ok (re-hid {} app(s){})", re.hidden, re.fail_note());
+                println!("ok (re-hid {} app(s){}{kept_note})", re.hidden, re.fail_note());
+            } else if kept > 0 {
+                println!("ok ({})", kept_note.trim_start_matches(", "));
             } else {
                 println!("ok");
             }
@@ -174,6 +195,22 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What `vfs clear` keeps (my_* rules, boot-only) and drops, children before parents.
+fn clear_split(live: &[crate::nm::LiveRule]) -> (usize, Vec<PathBuf>) {
+    let mut kept: Vec<&Path> =
+        live.iter().map(|r| r.target.as_path()).filter(|t| crate::mount::deferred_to_boot(t)).collect();
+    kept.sort();
+    kept.dedup();
+    let mut drop: Vec<PathBuf> = live
+        .iter()
+        .map(|r| r.target.clone())
+        .filter(|t| !crate::mount::deferred_to_boot(t))
+        .collect();
+    drop.sort_by_key(|t| (std::cmp::Reverse(t.components().count()), t.clone()));
+    drop.dedup();
+    (kept.len(), drop)
 }
 
 pub struct ApplyReport {
@@ -218,10 +255,22 @@ fn mirror_feeds_desired(early: bool, list_known: bool) -> bool {
     early || !list_known
 }
 
-/// Whether this pass adds the DenyList's apps. Not with the hide list unreadable: retiring
-/// is off then, so the mirror is not rewritten and a new hide would have no record.
-fn follows_denylist(follow_ksu: bool, early: bool, list_known: bool) -> bool {
-    follow_ksu && !early && list_known
+/// Whether this pass adds the DenyList's apps. With the hide list unreadable they are still
+/// added, and recorded through mirror_merged so a later pass can un-hide them.
+fn follows_denylist(follow_ksu: bool, early: bool) -> bool {
+    follow_ksu && !early
+}
+
+/// The mirror plus this pass's new keys, none removed; None when nothing is new.
+fn mirror_merged(
+    cache: &BTreeMap<String, u32>,
+    desired: &BTreeMap<String, u32>,
+) -> Option<BTreeMap<String, u32>> {
+    let mut m = cache.clone();
+    for (k, v) in desired {
+        m.entry(k.clone()).or_insert(*v);
+    }
+    (m.len() > cache.len()).then_some(m)
 }
 
 /// Retire one appid the hide list no longer wants hidden.
@@ -344,15 +393,8 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     }
     let mut desired: BTreeMap<String, u32> = BTreeMap::new();
 
-    if follow_ksu && !early && !list_known {
-        eprintln!(
-            "nomount: KernelSU's DenyList is not followed this pass - with the hide list \
-             unreadable a new hide could not be recorded, so turning the setting off later \
-             could not undo it. Apps it covered before stay hidden through the mirror."
-        );
-    }
     // The early pass cannot resolve packages, so it leans on the cache for these too.
-    if follows_denylist(follow_ksu, early, list_known) {
+    if follows_denylist(follow_ksu, early) {
         if !crate::ksu::available() {
             can_retire = false;
             eprintln!(
@@ -469,6 +511,17 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             rep.hidden += 1;
         } else {
             rep.failed += 1;
+        }
+    }
+
+    if !list_known && cache_known {
+        if let Some(merged) = mirror_merged(&cache, &desired) {
+            eprintln!(
+                "nomount: the hide list is unreadable - {} new DenyList app(s) hidden and added \
+                 to the resolved-appid mirror, so a later pass can still un-hide them",
+                merged.len() - cache.len()
+            );
+            blocklist::cache_replace(&merged);
         }
     }
 
@@ -1105,14 +1158,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clear_keeps_my_partition_rules_and_drops_children_first() {
+        let live = crate::nm::parse_list(
+            "/system/etc/a -> /data/adb/modules/m/system/etc/a
+             /system/etc (virtual dir)
+             /my_stock/app/X (whiteout)
+             /system/etc/my_x.xml -> /data/adb/modules/m/system/etc/my_x.xml
+",
+        );
+        let (kept, drop) = clear_split(&live);
+        assert_eq!(kept, 1);
+        assert_eq!(drop.last().map(PathBuf::as_path), Some(Path::new("/system/etc")));
+        assert!(drop.iter().any(|t| t == Path::new("/system/etc/my_x.xml")));
+        assert!(!drop.iter().any(|t| t.starts_with("/my_stock")));
+    }
+
+    #[test]
+    fn an_unreadable_hide_list_is_wired_to_keep_and_extend_the_mirror() {
+        let src = include_str!("handlers.rs");
+        let body = &src[src.find("pub fn reapply_blocklist(").unwrap()..];
+        let body = &body[..body.find("\nfn report_ksu_source").unwrap()];
+        for needle in [
+            "may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known",
+            "if follows_denylist(follow_ksu, early) {",
+            "if mirror_feeds_desired(early, list_known) {",
+            "if !list_known && cache_known {",
+        ] {
+            assert!(body.contains(needle), "reapply_blocklist lost: {needle}");
+        }
+    }
+
+    #[test]
     fn an_input_that_could_not_be_read_never_retires_or_rewrites_the_mirror() {
         // The one case that may un-hide: a late pass with every input readable.
         assert!(may_retire(false, true, true, true, true));
         assert!(mirror_feeds_desired(false, false), "an unreadable hide list keeps the mirror");
         assert!(mirror_feeds_desired(true, true) && !mirror_feeds_desired(false, true));
-        assert!(follows_denylist(true, false, true));
-        assert!(!follows_denylist(true, false, false), "no unrecorded hides from an unread list");
-        assert!(!follows_denylist(true, true, true) && !follows_denylist(false, false, true));
+        assert!(follows_denylist(true, false), "an unread hide list still follows the DenyList");
+        assert!(!follows_denylist(true, true) && !follows_denylist(false, false));
+        let cache: BTreeMap<String, u32> = [("a".to_string(), 10100)].into();
+        let mut desired = cache.clone();
+        assert!(mirror_merged(&cache, &desired).is_none());
+        desired.insert("b".to_string(), 10200);
+        let m = mirror_merged(&cache, &desired).expect("a new DenyList hit is recorded");
+        assert_eq!(m.get("a"), Some(&10100));
+        assert_eq!(m.get("b"), Some(&10200));
+        let only_new: BTreeMap<String, u32> = [("b".to_string(), 10200)].into();
+        assert_eq!(mirror_merged(&cache, &only_new).unwrap().len(), 2, "nothing is removed");
 
         // Each input on its own is enough to stop it. `live` and `cache` are the two this
         // test exists for: both were defaulted to empty, so a failed read read as "the

@@ -15,6 +15,7 @@
 #include <linux/loop.h>
 #include <linux/netlink.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/inotify.h>
 #include <sys/reboot.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -37,6 +39,7 @@
 
 #define HIDDEN_UID 10123
 #define CONCEALED_UID 10777
+#define IDLE_UID 10778 /* no task ever runs as it */
 
 static char mode[32] = "builtin";
 static char xfails[256];
@@ -1018,10 +1021,76 @@ static void cached_open_check(const char *check_name, const char *hidden, const 
 	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
 }
 
+#define SMOKE_IOPRIO_WHO_USER	3
+#define SMOKE_IOPRIO_BE4	(2 << 13 | 4) /* IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 4) */
+
+static long root_prio = -ESRCH, root_ioprio = -ESRCH; /* root's view of CONCEALED_UID */
+
+static long sysret(long r)
+{
+	return r < 0 ? -errno : r;
+}
+
+/* A task of CONCEALED_UID's for the priority syscalls to find; returns once it runs as that uid. */
+static pid_t conceal_sleeper(void)
+{
+	pid_t pid;
+	int p[2];
+	char c;
+
+	if (pipe(p))
+		return -1;
+	pid = fork();
+	if (pid == 0) {
+		close(p[0]);
+		if (!setresgid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) &&
+		    !setresuid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) && write(p[1], "s", 1) == 1)
+			for (;;)
+				pause();
+		_exit(1);
+	}
+	close(p[1]);
+	if (pid > 0 && read(p[0], &c, 1) != 1) {
+		waitpid(pid, NULL, 0);
+		pid = -1;
+	}
+	close(p[0]);
+	return pid;
+}
+
+/* The four priority syscalls on uid, raw: each answer is the value or -errno. */
+static void prio_answers(int uid, long *out)
+{
+	out[0] = sysret(syscall(SYS_getpriority, PRIO_USER, uid));
+	out[1] = sysret(syscall(SYS_setpriority, PRIO_USER, uid, getpriority(PRIO_PROCESS, 0)));
+	out[2] = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, uid));
+	out[3] = sysret(syscall(SYS_ioprio_set, SMOKE_IOPRIO_WHO_USER, uid, SMOKE_IOPRIO_BE4));
+}
+
+/* The uid sweep: a concealed uid that runs a task answers what one no task runs as does,
+ * while root still finds the task. IOPRIO_CLASS_RT stays the kernel's and is not asked. */
+static void prio_conceal_check(void)
+{
+	static const char *const what[] = { "getpriority", "setpriority", "ioprio_get", "ioprio_set" };
+	char got[256];
+	long c[4], n[4];
+	size_t o = 0;
+	int i, bad = 0;
+
+	prio_answers(CONCEALED_UID, c);
+	prio_answers(IDLE_UID, n);
+	for (i = 0; i < 4; i++) {
+		bad += c[i] != -ESRCH || n[i] != -ESRCH;
+		o += snprintf(got + o, sizeof(got) - o, " %s %ld/%ld", what[i], c[i], n[i]);
+	}
+	say("%s prio_conceal_hidden root sees uid %d: getpriority %ld, ioprio_get %ld; concealed/idle (stock -ESRCH):%s",
+	    !bad && root_prio > 0 && root_ioprio >= 0 ? "ok" : "bad", CONCEALED_UID, root_prio, root_ioprio, got);
+}
+
 static void hidden_checks(int builtin)
 {
 	int p[2], st, fd, warm, i;
-	pid_t pid;
+	pid_t pid, sleeper = -1;
 	char res[8192];
 	size_t got = 0;
 
@@ -1083,6 +1152,9 @@ static void hidden_checks(int builtin)
 		nm("k", "g", "p+/tmp/q/y");
 		nm("k", "g", "p+/x/etc/fstab.stub");
 		nm("k", "g", "c+10777");
+		sleeper = conceal_sleeper();
+		root_prio = sysret(syscall(SYS_getpriority, PRIO_USER, CONCEALED_UID));
+		root_ioprio = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, CONCEALED_UID));
 	}
 	if (pipe(p))
 		return;
@@ -1193,8 +1265,10 @@ static void hidden_checks(int builtin)
 			close(fd);
 		}
 		hidden_pool_checks(builtin);
-		if (!builtin)
+		if (!builtin) {
+			prio_conceal_check();
 			hidden_ghost_checks();
+		}
 		_exit(0);
 	}
 	close(p[1]);
@@ -1208,6 +1282,10 @@ static void hidden_checks(int builtin)
 	res[got] = 0;
 	close(p[0]);
 	waitpid(pid, &st, 0);
+	if (sleeper > 0) {
+		kill(sleeper, SIGKILL);
+		waitpid(sleeper, NULL, 0);
+	}
 	{
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected",
 					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
@@ -1222,7 +1300,8 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "ghost_unsearchable_hidden",
 					builtin ? NULL : "ghost_rows_hidden",
 					builtin ? NULL : "flood_hidden",
-					builtin ? NULL : "mountinfo_hidden" };
+					builtin ? NULL : "mountinfo_hidden",
+					builtin ? NULL : "prio_conceal_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -1300,6 +1379,45 @@ static void uevent_check(int s)
 	close(s);
 }
 
+/* Lines in path, and how many start with (bol) or contain needle; -errno if it cannot be read. */
+static long count_lines(const char *path, const char *needle, int bol, long *hits)
+{
+	FILE *f = fopen(path, "re");
+	size_t cap = 0, len = strlen(needle);
+	char *l = NULL;
+	long n = 0;
+
+	*hits = 0;
+	if (!f)
+		return -errno;
+	while (getline(&l, &cap, f) >= 0) {
+		n++;
+		if (bol ? !strncmp(l, needle, len) : strstr(l, needle) != NULL)
+			(*hits)++;
+	}
+	if (ferror(f))
+		n = -EIO;
+	free(l);
+	fclose(f);
+	return n;
+}
+
+/* The loader's default hide=1: none of the three places that list a module names it. */
+static void module_hidden_check(int loaded)
+{
+	struct stat s;
+	long ml, mh, kl, kh;
+	int sn, sh, se;
+
+	ml = count_lines("/proc/modules", "nomount ", 1, &mh);
+	sn = count_entries("/sys/module", "nomount", &sh);
+	se = stat("/sys/module/nomount", &s) ? errno : 0;
+	kl = count_lines("/proc/kallsyms", "[nomount]", 0, &kh);
+	check("module_hidden", loaded && ml >= 0 && !mh && sn > 0 && !sh && se == ENOENT && kl > 0 && !kh,
+	      "loaded %d; /proc/modules %ld lines, %ld nomount; /sys/module %d entries, nomount %d, stat errno %d; "
+	      "/proc/kallsyms %ld lines, %ld [nomount]", loaded, ml, mh, sn, sh, se, kl, kh);
+}
+
 static int load_module(void)
 {
 	char *argv[] = { "/bin/loader", "/nomount.ko", NULL };
@@ -1343,6 +1461,7 @@ int main(void)
 		rc = load_module();
 		check("module_loaded", rc == 0, "ko-loader exited %d", rc);
 		uevent_check(ue);
+		module_hidden_check(rc == 0);
 	}
 	rc = run(vargv, ver, sizeof(ver));
 	check("engine_answers", rc == 0 && atoi(ver) >= 36, "nm v rc %d: %s", rc, ver);

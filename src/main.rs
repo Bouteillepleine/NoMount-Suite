@@ -60,7 +60,7 @@ fn main() -> Result<()> {
             cli::WhiteoutAction::Add { path, force } => whiteout::add(&path, force),
             cli::WhiteoutAction::Remove { path } => whiteout::remove(&path),
             cli::WhiteoutAction::List => whiteout::list(),
-            cli::WhiteoutAction::Apply => whiteout::apply(),
+            cli::WhiteoutAction::Apply { early } => whiteout::apply(early),
             cli::WhiteoutAction::Suggest => whiteout::suggest(),
         },
         Commands::Snapshot => health::run_snapshot(),

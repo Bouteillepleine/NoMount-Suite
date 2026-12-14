@@ -7,7 +7,8 @@
 The initramfs holds tests/qemu/smoke-init.c as /init, the nm client, an erofs and an ext4
 victim image and a module tree. Every check the mode expects must report PASS (or XFAIL, for
 a name in tests/qemu/xfail); a missing check, a FAIL, an XPASS, no END line, a qemu that does
-not power off, or a kernel splat after BEGIN all fail the run.
+not power off, a kernel splat after BEGIN, or an LKM line saying a guard or one of its probes is
+off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail).
 """
 import argparse
 import gzip
@@ -39,7 +40,8 @@ COMMON = [
 ]
 EXPECTED = {
     "builtin": COMMON,
-    "lkm": ["module_loaded", "uevent_quiet", "fifo_pool_hidden", "open_guard_quiet_hidden",
+    "lkm": ["module_loaded", "uevent_quiet", "module_hidden", "prio_conceal_hidden",
+            "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
             "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc", "map_files_hidden"] + COMMON,
@@ -55,10 +57,14 @@ SPLAT = re.compile(
     r"Unable to handle kernel|kernel BUG|list_(add|del) corruption|refcount_t:|"
     r"soft lockup|hard LOCKUP|rcu_.* detected stalls|blocked for more than)")
 RESULT = re.compile(r"NMSMOKE (PASS|FAIL|XFAIL|XPASS) ([a-z0-9_]+)")
-# The LKM's pr_warn lines for a whole guard left off. A surface one guard cannot reach on
-# a kernel is logged quieter and does not match.
+# The LKM's pr_warn lines for a whole guard left off.
 GUARD_OFF = re.compile(r"nomount: (guard \S+ +OFF \(|NO guard armed|\d+ of \d+ guards armed, \d+ "
                        r"unavailable - |[a-z ]+ off: )")
+# And for one probe of a guard that still counts as armed: one surface left open.
+PROBE_OFF = re.compile(r"(^|\] ?)nomount: .*(cannot (probe|redirect)|staying visible|is inlined into|"
+                       r"not inside nm_rd_call)")
+# An xfail line `warn:<text> [kmi ...]` excuses the PROBE_OFF lines that contain <text>.
+WARN = "warn:"
 
 
 class Cpio:
@@ -253,9 +259,19 @@ def verdict(args, lines, timed_out):
         for l in lines[begin:stop + 1]:
             if "NMSMOKE" not in l and SPLAT.search(l):
                 problems.append("kernel log after BEGIN: %s" % l.strip())
+    printed = set()
     for l in lines:
         if GUARD_OFF.search(l):
             problems.append("guard off: %s" % l.strip())
+        elif PROBE_OFF.search(l):
+            known = [w for w in args.xwarn if w in l]
+            printed.update(known)
+            if not known:
+                problems.append("probe off: %s" % l.strip())
+    for w in args.xwarn:
+        if w not in printed:
+            problems.append("tests/qemu/xfail excuses %s%s, which this run did not print - drop the line"
+                            % (WARN, w))
     for l in lines:
         if "Kernel panic" in l and not any(l.strip() in p for p in problems):
             problems.append("kernel log: %s" % l.strip())
@@ -265,7 +281,8 @@ def verdict(args, lines, timed_out):
 
 
 def known_issues(path, kmi=None):
-    """Lines are `check [kmi ...]  # why`; a check that names KMIs is known only on those."""
+    """Lines are `check [kmi ...]  # why` or `warn:<text> [kmi ...]  # why`; one that names KMIs
+    is known only on those."""
     names = []
     with open(path) as f:
         for l in f:
@@ -292,8 +309,10 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--log", default="smoke-console.log")
     args = ap.parse_args()
+    known = known_issues(os.path.join(HERE, "xfail"), args.kmi)
     if args.xfail is None:
-        args.xfail = ",".join(known_issues(os.path.join(HERE, "xfail"), args.kmi))
+        args.xfail = ",".join(n for n in known if not n.startswith(WARN))
+    args.xwarn = [n[len(WARN):] for n in known if n.startswith(WARN) and n != WARN and args.mode == "lkm"]
     if args.mode == "lkm" and not (args.ko and args.loader):
         ap.error("--mode lkm needs --ko and --loader")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):

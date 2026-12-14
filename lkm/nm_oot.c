@@ -3,6 +3,8 @@
 #include <linux/kprobes.h>
 #include <linux/kallsyms.h>
 #include <linux/version.h>
+#include <linux/err.h>
+#include <linux/fs.h>
 #include "nm_oot.h"
 
 #ifndef __nocfi
@@ -67,3 +69,38 @@ unsigned long nm_oot_lookup(const char *name)
                "needs it will say what it is giving up.\n", name);
     return addr;
 }
+
+#ifdef FMODE_FSNOTIFY_MASK
+static unsigned long nm_dont_fn;
+
+void nm_oot_quiet_init(void)
+{
+    unsigned long fn = nm_oot_lookup_opt("dentry_open_nonotify");
+#ifdef CONFIG_ARM64_BTI_KERNEL
+    /* Not exported, so no indirect caller is promised: take it only with a landing pad
+     * (bti c / bti jc / paciasp / pacibsp). */
+    if (fn) {
+        u32 insn = *(u32 *)fn;
+
+        if (insn != 0xd503245f && insn != 0xd50324df &&
+            insn != 0xd503233f && insn != 0xd503237f)
+            fn = 0;
+    }
+#endif
+    nm_dont_fn = fn;
+}
+
+noinline __nocfi struct file *nm_oot_open_quiet(const struct path *p, int flags,
+                                                const struct cred *cred)
+{
+    struct file *f;
+
+    if (nm_dont_fn)
+        return ((struct file *(*)(const struct path *, int, const struct cred *))nm_dont_fn)(
+            p, flags, cred);
+    f = dentry_open(p, flags, cred);
+    if (!IS_ERR(f))
+        file_set_fsnotify_mode(f, FMODE_NONOTIFY);
+    return f;
+}
+#endif

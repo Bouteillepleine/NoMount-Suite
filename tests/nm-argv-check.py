@@ -71,7 +71,7 @@ class Engine:
         self.sent = []
 
     def answer(self, cmd, flags, attrs):
-        if cmd == GET_VERSION:
+        if cmd == GET_VERSION and cmd not in self.refuse:
             return [msg(BASE + GET_VERSION, [(A_VERSION, u32(self.version)),
                                              (A_MODVER, b"1.36.3\0"),
                                              (8, u32(0))])]
@@ -179,6 +179,28 @@ def main(nm):
     e = Engine(refuse={ADD_RULE: -22})
     rc, _, err = run(nm, ["rule", "add", "--uid-range", "all", "--uid-excluded", "1000-1000", V, R], e)
     check("engine refusal reported", rc == 1 and "errno 22" in err, repr((rc, err)))
+
+    # Extra operands, and both scope forms at once, are refused before anything is sent.
+    for name, argv in [
+        ("rule add two rules", ["rule", "add", "--uid-range", "all", "--uid-excluded", "1000-1000", V, R, V, R]),
+        ("rule del two rules", ["rule", "del", "--uid-range", "all", "--uid-excluded", "1000-1000", V, V]),
+        ("--uid with --uid-range", ["rule", "add", "--uid", "5", "--uid-range", "1-9", V, R]),
+        ("--uid-range with --uid", ["rule", "add", "--uid-range", "1-9", "--uid", "5", V, R]),
+    ]:
+        e = Engine()
+        rc, _, err = run(nm, argv, e)
+        check(name, rc == 3 and cmds(e) == [], repr((rc, err, cmds(e))))
+
+    # A refused version query is not an engine without one; a refused dump names its errno.
+    e = Engine(refuse={GET_VERSION: -13})
+    rc, _, err = run(nm, ["version"], e)
+    check("version refused", rc == 1 and "the version query" in err and "errno 13" in err, repr((rc, err)))
+    e = Engine(refuse={GET_LIST: -1})
+    rc, _, err = run(nm, ["rule", "list"], e)
+    check("dump refused errno", rc == 4 and "refused this dump (errno 1)" in err, repr((rc, err)))
+    e = Engine(refuse={GET_LIST: -22})
+    rc, _, err = run(nm, ["rule", "list"], e)
+    check("dump refused unsupported", rc == 4 and "refused this dump - unsupported" in err, repr((rc, err)))
 
     # The other command and knob numbers nm hardcodes.
     for argv, want_cmd, want_attrs in [

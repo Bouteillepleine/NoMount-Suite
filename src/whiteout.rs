@@ -156,6 +156,17 @@ pub fn add(target: &str, force: bool) -> Result<()> {
     let t = norm(target.trim());
     validate(&t)?;
     let p = Path::new(&t);
+    if crate::mount::deferred_to_boot(p) {
+        let mut list = read()?;
+        if list.contains(&t) {
+            println!("already listed: {t}");
+            return Ok(());
+        }
+        list.push(t.clone());
+        write(&list)?;
+        println!("ok: {t} saved - my_* paths change only at boot, so it is hidden from the next boot");
+        return Ok(());
+    }
     // The same two refusals `apply` makes, for the same reasons. `add` went straight to the
     // engine and made neither, so it could replace what a module is injecting, and it could
     // hide a live mount -- the incident behind unmount_before_serving was `whiteout add
@@ -270,6 +281,10 @@ pub(crate) fn remove_locked(target: &str) -> Result<()> {
         return Ok(());
     }
     write(&list)?;
+    if crate::mount::deferred_to_boot(Path::new(t)) {
+        println!("ok: {t} removed - my_* paths change only at boot, so it stays hidden until the next boot");
+        return Ok(());
+    }
     match Nm::new().del(Path::new(t)) {
         Ok(()) => {
             println!("ok: {t} no longer hidden");
@@ -311,6 +326,10 @@ pub fn list() -> Result<()> {
     for e in &entries {
         let applied = live.contains(e);
         let present = Path::new(e).exists();
+        if let Err(why) = validate(e) {
+            println!("{e}\trefused - {}", refusal(&why));
+            continue;
+        }
         let state = if !engine_up {
             "not applied - the engine did not answer"
         } else {
@@ -318,6 +337,9 @@ pub fn list() -> Result<()> {
                 (true, false) => "hidden",
                 (true, true) => "applied, but still visible - the engine is not serving it",
                 (false, false) => "not applied (and no such path on this ROM)",
+                (false, true) if crate::mount::deferred_to_boot(Path::new(e)) => {
+                    "not applied - my_* paths change at the next boot"
+                }
                 (false, true) => "not applied - run `nomount whiteout apply`",
             }
         };
@@ -335,7 +357,16 @@ fn served_targets(list: &str, binds: &[(PathBuf, PathBuf)]) -> std::collections:
         .collect()
 }
 
-pub fn apply() -> Result<()> {
+/// The reason a stored entry is refused, without the "refusing <path>: " lead.
+fn refusal(why: &anyhow::Error) -> String {
+    let w = format!("{why:#}");
+    match w.split_once(": ") {
+        Some((lead, rest)) if lead.starts_with("refusing ") => rest.to_string(),
+        _ => w,
+    }
+}
+
+pub fn apply(early: bool) -> Result<()> {
     let _pass = crate::mount::pass_lock();
     let nm = Nm::new();
     let entries = read()?;
@@ -347,26 +378,38 @@ pub fn apply() -> Result<()> {
         "cannot read binds.list - refusing to hide, because a my_* bind the Suite serves would \
          be unmounted and hidden instead of left to the module",
     )?;
-    let served = served_targets(
-        &nm.list().context(
-            "cannot read the engine's rule set - refusing to hide, because a path a module \
-             injects would be replaced by its whiteout",
-        )?,
-        &binds,
-    );
+    let live_txt = nm.list().context(
+        "cannot read the engine's rule set - refusing to hide, because a path a module \
+         injects would be replaced by its whiteout",
+    )?;
+    let served = served_targets(&live_txt, &binds);
+    let live: std::collections::HashSet<PathBuf> = crate::nm::parse_list(&live_txt)
+        .into_iter()
+        .filter(|r| r.kind == crate::nm::LiveKind::Whiteout && r.uid == 0)
+        .map(|r| r.target)
+        .collect();
     let mounted = crate::absorb::mounted_targets().context(
         "cannot read /proc/self/mountinfo - refusing to hide, because assuming \"nothing is \
          mounted\" hides live mounts and strands each one in mountinfo until reboot",
     )?;
     let (mut ok, mut failed, mut yielded) = (0u32, 0u32, 0u32);
+    let (mut deferred, mut refused) = (0u32, 0u32);
     for e in entries {
-        if validate(&e).is_err() {
-            eprintln!("nomount: skipping invalid whiteout entry {e:?}");
-            failed += 1;
+        if let Err(why) = validate(&e) {
+            eprintln!("nomount: not hiding {e} - {}", refusal(&why));
+            refused += 1;
             continue;
         }
         if served.contains(Path::new(&e)) {
             yielded += 1;
+            continue;
+        }
+        if !early && crate::mount::deferred_to_boot(Path::new(&e)) {
+            if live.contains(Path::new(&e)) {
+                ok += 1;
+            } else {
+                deferred += 1;
+            }
             continue;
         }
         if !crate::mount::unmount_before_serving(&mounted, Path::new(&e)) {
@@ -387,14 +430,17 @@ pub fn apply() -> Result<()> {
             }
         }
     }
+    let mut line = format!("nomount whiteout: applied {ok}, failed {failed}");
     if yielded > 0 {
-        println!(
-            "nomount whiteout: applied {ok}, failed {failed}, {yielded} left to the module \
-             serving the same path"
-        );
-    } else {
-        println!("nomount whiteout: applied {ok}, failed {failed}");
+        line += &format!(", {yielded} left to the module serving the same path");
     }
+    if deferred > 0 {
+        line += &format!(", {deferred} my_* left to the next boot");
+    }
+    if refused > 0 {
+        line += &format!(", {refused} refused by the safety check");
+    }
+    println!("{line}");
     if failed > 0 {
         anyhow::bail!("{failed} of {} whiteout(s) could not be applied (applied {ok})", ok + failed);
     }
@@ -527,6 +573,14 @@ pub fn suggest() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_entry_reads_as_the_reason_alone() {
+        let e = validate("/system/framework/framework.jar").expect_err("a classpath jar");
+        let r = refusal(&e);
+        assert!(r.starts_with("a framework file zygote"), "{r}");
+        assert!(!r.contains("refusing"), "{r}");
+    }
 
     #[test]
     fn apply_leaves_a_path_to_the_injection_or_bind_serving_it() {

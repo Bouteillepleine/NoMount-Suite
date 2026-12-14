@@ -51,7 +51,7 @@
   // cached report that once said engine: null.
   function engineDown(r) {
     if (ENGINE_STATE === "absent" || ENGINE_STATE === "unreachable") return true;
-    if (ENGINE_STATE === "live") return false;
+    if (ENGINE_STATE === "live" || ENGINE_STATE === "refused") return false;
     return !!r && ranSection(r, "device") && r.engine === null;
   }
   function guardTripped(r) {
@@ -660,8 +660,9 @@
   async function clearIncident(btn) {
     if (!(await confirmAction(
       "Delete the incident record?",
-      "The saved record of the failed boot is removed for good. It is the only copy, and it " +
-      "usually names the file that caused the failure. Copy incident keeps a copy first.",
+      "The saved record of the failed boot is removed for good. It is the only copy: it lists " +
+      "the modules that were on, and names a crash tombstone if one appeared after the first " +
+      "failed boot. Copy incident keeps a copy first.",
       "Delete"))) return;
     btn.disabled = true;
     // The banner used to be hidden BEFORE the delete and the result discarded, so a

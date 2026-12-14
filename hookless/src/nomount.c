@@ -1241,6 +1241,21 @@ static const struct file_operations *nm_nodio_fops(const struct file_operations 
     return NULL;
 }
 
+/* The engine's own opens of a stock path are no app's: with fsnotify on, a watcher of the
+ * directory counts a close (6.6+: an open too) that no syscall made (engine-tells-r2-1). */
+static struct file *nm_open_quiet(const struct path *p, int flags, const struct cred *cred)
+{
+#ifdef FMODE_FSNOTIFY_MASK
+#ifdef NM_OOT_COMPANION_STUBS
+    return nm_oot_open_quiet(p, flags, cred);
+#else
+    return dentry_open_nonotify(p, flags, cred);
+#endif
+#else
+    return dentry_open(p, flags | __FMODE_NONOTIFY, cred);
+#endif
+}
+
 static int nm_open(struct inode *inode, struct file *file)
 {
     struct nm_inode_info *info = inode->i_private;
@@ -1251,7 +1266,7 @@ static int nm_open(struct inode *inode, struct file *file)
     {
         struct path *stock = nm_stock_for_caller(info);
         if (unlikely(stock)) {
-            real_file = dentry_open(stock, file->f_flags, current_cred());
+            real_file = nm_open_quiet(stock, file->f_flags, current_cred());
             if (IS_ERR(real_file)) return PTR_ERR(real_file);
             file->private_data = real_file;
             /* overlayfs maps through its real file, and its own aops cannot read a page:
@@ -1363,7 +1378,7 @@ static struct file *nm_alt_for_caller(struct file *file, bool may_open)
     a = kmalloc(sizeof(*a), GFP_KERNEL);
     if (!a)
         return ERR_PTR(-ENOMEM);
-    alt = dentry_open(stock, O_RDONLY | O_LARGEFILE, file->f_cred);
+    alt = nm_open_quiet(stock, O_RDONLY | O_LARGEFILE, file->f_cred);
     if (IS_ERR(alt)) {
         kfree(a);
         return alt;
@@ -1803,7 +1818,7 @@ static long nm_ioctl_as_stock(struct file *file, unsigned int cmd, unsigned long
             return -ENOTTY;
     }
 
-    sf = dentry_open(src, O_RDONLY | O_LARGEFILE, current_cred());
+    sf = nm_open_quiet(src, O_RDONLY | O_LARGEFILE, current_cred());
     if (IS_ERR(sf))
         return -ENOTTY;
 
@@ -1962,7 +1977,11 @@ static ssize_t nm_dio_probe(struct file *f, loff_t pos, size_t len)
     kv.iov_base = kmalloc(512, GFP_KERNEL);
     if (!kv.iov_base) return -ENOMEM;
     kv.iov_len = len;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
+    iov_iter_kvec(&iter, READ | ITER_KVEC, &kv, 1, kv.iov_len);
+#else
     iov_iter_kvec(&iter, READ, &kv, 1, kv.iov_len);
+#endif
     init_sync_kiocb(&kiocb, f);
     kiocb.ki_pos = pos;
     r = f->f_op->read_iter(&kiocb, &iter);
@@ -1977,11 +1996,11 @@ static u16 nm_stock_open_caps(struct path *p)
     u16 cap = 0;
 
     if (!p || !p->dentry) return 0;
-    f = dentry_open(p, O_RDONLY | O_DIRECT | O_LARGEFILE, current_cred());
+    f = nm_open_quiet(p, O_RDONLY | O_DIRECT | O_LARGEFILE, current_cred());
     if (!IS_ERR(f))
         cap |= NM_CAP_ODIRECT;
     else if (d_is_reg(p->dentry))
-        f = dentry_open(p, O_RDONLY | O_LARGEFILE, current_cred());
+        f = nm_open_quiet(p, O_RDONLY | O_LARGEFILE, current_cred());
     if (IS_ERR(f)) return cap;
     if (nm_setfl_takes_dio(f))
         cap |= NM_CAP_SETFL_DIO;
@@ -2490,7 +2509,7 @@ static void nm_rlist_prime(struct nomount_dir_node *d, const struct path *p, str
     if (!orig_fop)
         return;
     old = override_creds(nm_root_cred);
-    f = dentry_open(p, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
+    f = nm_open_quiet(p, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
     if (!IS_ERR(f)) {
         inode_lock_shared(dir);
         nm_rlist_get(d, f, orig_fop);
@@ -5962,10 +5981,10 @@ struct nm_ino_scan {
 
 static struct file *nm_open_dir(struct path *p, const struct cred *caller)
 {
-    struct file *f = dentry_open(p, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
+    struct file *f = nm_open_quiet(p, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
 
     if (IS_ERR(f) && caller && caller != nm_root_cred)
-        f = dentry_open(p, O_RDONLY | O_DIRECTORY | O_NOATIME, caller);
+        f = nm_open_quiet(p, O_RDONLY | O_DIRECTORY | O_NOATIME, caller);
     return f;
 }
 
@@ -7461,7 +7480,7 @@ static int nm_iter_dotdot(const char *dirpath, struct nm_dotdot_scan *sc)
         return -ENOENT;
     *((filldir_t *)&sc->ctx.actor) = nm_dotdot_actor;
     old = override_creds(nm_root_cred);
-    dir = dentry_open(&dp, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
+    dir = nm_open_quiet(&dp, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
     path_put(&dp);
     if (IS_ERR(dir)) { revert_creds(old); return -EACCES; }
     iterate_dir(dir, &sc->ctx);
@@ -7508,7 +7527,7 @@ static void nm_ioc_sample_path(const struct path *p, struct nm_fa_sample *s)
     if (!ino || !(S_ISREG(ino->i_mode) || S_ISDIR(ino->i_mode)) ||
         ino->i_op == &nm_file_iops || ino->i_op == &nm_dir_iops)
         return;
-    f = dentry_open(p, O_RDONLY | O_LARGEFILE, current_cred());
+    f = nm_open_quiet(p, O_RDONLY | O_LARGEFILE, current_cred());
     if (IS_ERR(f))
         return;
     for (k = 0; k < ARRAY_SIZE(cmds); k++) {
@@ -7591,7 +7610,7 @@ static int nm_scan_dir_for_file(const char *dirpath, struct kstat *out,
         sc->dir_dev = dkst.dev;
 
     old = override_creds(nm_root_cred);
-    dir = dentry_open(&dp, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
+    dir = nm_open_quiet(&dp, O_RDONLY | O_DIRECTORY | O_NOATIME, nm_root_cred);
     path_put(&dp);
     if (!IS_ERR(dir)) {
         iterate_dir(dir, &sc->ctx);
