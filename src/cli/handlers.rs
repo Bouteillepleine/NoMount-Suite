@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
@@ -157,14 +157,17 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             if kept == 0 {
                 nm.clear()?;
             } else {
-                let mut failed = 0u32;
-                for t in &drop {
-                    if nm.del_any(t).is_err() {
-                        failed += 1;
-                    }
+                for r in &drop {
+                    let _ = nm.del_rule(r);
                 }
-                if failed > 0 {
-                    bail!("{failed} of {} rule(s) could not be dropped", drop.len());
+                // Judged by what is left, not by each delete: an emptied synthetic parent
+                // goes with its last child, and its own delete would then fail.
+                let left = crate::nm::parse_list(&nm.list()?)
+                    .iter()
+                    .filter(|r| !crate::mount::deferred_to_boot(&r.target))
+                    .count();
+                if left > 0 {
+                    bail!("{left} rule(s) outside my_* could not be dropped");
                 }
             }
             let re = reapply_blocklist(&nm, false);
@@ -198,18 +201,16 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
 }
 
 /// What `vfs clear` keeps (my_* rules, boot-only) and drops, children before parents.
-fn clear_split(live: &[crate::nm::LiveRule]) -> (usize, Vec<PathBuf>) {
+fn clear_split(live: &[crate::nm::LiveRule]) -> (usize, Vec<&crate::nm::LiveRule>) {
     let mut kept: Vec<&Path> =
         live.iter().map(|r| r.target.as_path()).filter(|t| crate::mount::deferred_to_boot(t)).collect();
     kept.sort();
     kept.dedup();
-    let mut drop: Vec<PathBuf> = live
+    let mut drop: Vec<&crate::nm::LiveRule> = live
         .iter()
-        .map(|r| r.target.clone())
-        .filter(|t| !crate::mount::deferred_to_boot(t))
+        .filter(|r| !crate::mount::deferred_to_boot(&r.target) && r.kind != crate::nm::LiveKind::VirtualDir)
         .collect();
-    drop.sort_by_key(|t| (std::cmp::Reverse(t.components().count()), t.clone()));
-    drop.dedup();
+    drop.sort_by_key(|r| (std::cmp::Reverse(r.target.components().count()), r.target.clone()));
     (kept.len(), drop)
 }
 
@@ -1168,9 +1169,10 @@ mod tests {
         );
         let (kept, drop) = clear_split(&live);
         assert_eq!(kept, 1);
-        assert_eq!(drop.last().map(PathBuf::as_path), Some(Path::new("/system/etc")));
-        assert!(drop.iter().any(|t| t == Path::new("/system/etc/my_x.xml")));
-        assert!(!drop.iter().any(|t| t.starts_with("/my_stock")));
+        let t: Vec<&Path> = drop.iter().map(|r| r.target.as_path()).collect();
+        assert!(t.contains(&Path::new("/system/etc/my_x.xml")) && t.contains(&Path::new("/system/etc/a")));
+        assert!(!t.contains(&Path::new("/system/etc")), "a synthetic parent goes with its last child");
+        assert!(!t.iter().any(|t| t.starts_with("/my_stock")));
     }
 
     #[test]

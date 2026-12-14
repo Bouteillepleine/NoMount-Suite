@@ -36,7 +36,7 @@
     const d = await ruleDump();
     if (gen !== STATUS_GEN) return d.rules;
     const dot = $("dot");
-    const wasLive = ENGINE_LIVE;
+    const wasLive = ENGINE_LIVE, wasState = ENGINE_STATE;
     ENGINE_LIVE = d.ok;
     const e0 = d.err || "";
     ENGINE_STATE = d.ok ? "live"
@@ -46,7 +46,7 @@
       : /refused this dump \(errno \d+\)/.test(e0) ? "refused"
       : "error";
     paintHealthLine(CHECK);
-    if (wasLive !== d.ok) {
+    if (wasLive !== d.ok || wasState !== ENGINE_STATE) {
       if (!CHECK_RUNNING) renderCheck(CHECK);
       refreshStealth();
     }

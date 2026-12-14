@@ -317,7 +317,8 @@
     ksuPaint(on ? "on" : "off", note.trim(), on && dflt);
   }
   async function setKsuSource(state) {
-    if (state === "off" && KSU_STATE === "on" && KSU_COVERS !== 0 && !(await confirmAction(
+    // Unknown counts as following: Ignore stays clickable before the first read lands.
+    if (state === "off" && KSU_STATE !== "off" && KSU_COVERS !== 0 && !(await confirmAction(
       "Stop following the KernelSU DenyList?",
       (KSU_COVERS !== null
         ? "It covers " + KSU_COVERS + " app" + (KSU_COVERS === 1 ? "" : "s") + " right now. "

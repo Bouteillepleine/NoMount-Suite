@@ -293,7 +293,7 @@
       "Stop hiding " + path + "?",
       MY_PART_RE.test(path)
         ? "my_* paths change only at boot, so it stays hidden until the next boot and is visible " +
-          "to every app after that. The entry is removed from your list."
+          "to every app after that, unless a module still hides it. The entry is removed from your list."
         : "That path becomes visible again to every app the moment it next looks, and the entry " +
           "is removed from your list. A module that hid it will hide it again on the next boot; " +
           "one you added by hand will not come back.",

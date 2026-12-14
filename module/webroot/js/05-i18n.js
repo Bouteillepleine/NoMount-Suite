@@ -296,8 +296,8 @@
     "Incident copied.": "故障记录已复制。",
     "Clipboard unavailable. Long-press the text in the card to select it.": "剪贴板不可用。请长按卡片中的文字来选择。",
     "Delete the incident record?": "删除故障记录？",
-    "The saved record of the failed boot is removed for good. It is the only copy: it lists the modules that were on, and names a crash tombstone if one appeared after the first failed boot. Copy incident keeps a copy first.":
-      "这次失败开机的记录将被永久删除。这是唯一的副本：它列出了当时启用的模块，如果第一次开机失败之后出现过崩溃 tombstone，也会写明它。可先用“复制故障记录”保留一份。",
+    "The saved record of the failed boot is removed for good. It is the only copy of what the Suite saved about that boot. Copy incident keeps a copy first.":
+      "这次失败开机的记录将被永久删除。这是 Suite 关于那次开机所保存内容的唯一副本。可先用“复制故障记录”保留一份。",
     "Delete": "删除",
     "Incident record cleared": "故障记录已清除",
     "the delete was refused": "删除被拒绝",
@@ -351,8 +351,8 @@
     "An absolute path, on one line": "绝对路径，单行",
     "That path becomes visible again to every app the moment it next looks, and the entry is removed from your list. A module that hid it will hide it again on the next boot; one you added by hand will not come back.":
       "该路径会在下次被查看时重新对所有应用可见，并从你的列表中移除。由模块隐藏的路径会在下次开机时再次被隐藏；你手动添加的则不会恢复。",
-    "my_* paths change only at boot, so it stays hidden until the next boot and is visible to every app after that. The entry is removed from your list.":
-      "my_* 路径只在开机时变更，所以它会保持隐藏到下次开机，之后对所有应用可见。该条目会从你的列表中移除。",
+    "my_* paths change only at boot, so it stays hidden until the next boot and is visible to every app after that, unless a module still hides it. The entry is removed from your list.":
+      "my_* 路径只在开机时变更，所以它会保持隐藏到下次开机，之后对所有应用可见，除非仍有模块隐藏它。该条目会从你的列表中移除。",
     "No longer hidden": "已不再隐藏",
     "Unknown: the absorbed list could not be read.": "未知：无法读取已吸收列表。",
     "absorbed": "已吸收",

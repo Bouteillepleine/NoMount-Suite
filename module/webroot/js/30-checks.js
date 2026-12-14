@@ -660,9 +660,8 @@
   async function clearIncident(btn) {
     if (!(await confirmAction(
       "Delete the incident record?",
-      "The saved record of the failed boot is removed for good. It is the only copy: it lists " +
-      "the modules that were on, and names a crash tombstone if one appeared after the first " +
-      "failed boot. Copy incident keeps a copy first.",
+      "The saved record of the failed boot is removed for good. It is the only copy of what " +
+      "the Suite saved about that boot. Copy incident keeps a copy first.",
       "Delete"))) return;
     btn.disabled = true;
     // The banner used to be hidden BEFORE the delete and the result discarded, so a

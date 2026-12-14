@@ -15,8 +15,8 @@ unsigned long nm_oot_lookup_opt(const char *name);
 #include <linux/fs.h>
 
 #ifdef FMODE_FSNOTIFY_MASK
-/* dentry_open_nonotify() where kallsyms has a callable one, else dentry_open() with
- * fsnotify turned off after it: the close is silent either way, the open only with it. */
+/* dentry_open_nonotify(), or its body from alloc_empty_file() + vfs_open(), where kallsyms
+ * has them; else dentry_open() with fsnotify turned off after it, which reports the open. */
 void nm_oot_quiet_init(void);
 struct file *nm_oot_open_quiet(const struct path *p, int flags, const struct cred *cred);
 #else

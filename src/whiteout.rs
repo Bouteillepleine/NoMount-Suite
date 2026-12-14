@@ -88,17 +88,13 @@ pub fn read() -> Result<Vec<String>> {
 }
 
 fn norm(p: &str) -> String {
-    let mut out = String::with_capacity(p.len());
-    for c in p.chars() {
-        if c == '/' && out.ends_with('/') {
-            continue;
-        }
-        out.push(c);
+    if !p.starts_with('/') {
+        return p.to_string();
     }
-    while out.len() > 1 && out.ends_with('/') {
-        out.pop();
-    }
-    out
+    // `.` dropped too: on_my_partition reads components, which skip it, so a saved
+    // `/./my_product/x` would be my_* to the CLI and not to the WebUI.
+    let out: String = p.split('/').filter(|s| !s.is_empty() && *s != ".").flat_map(|s| ["/", s]).collect();
+    if out.is_empty() { "/".to_string() } else { out }
 }
 
 fn parse(raw: &str) -> Vec<String> {
@@ -773,6 +769,9 @@ mod tests {
         assert_eq!(norm("/"), "/");
         assert_eq!(norm(""), "");
         assert_eq!(norm("/product/app/Foo (2)/x.apk"), "/product/app/Foo (2)/x.apk");
+        assert_eq!(norm("/./my_product//etc/./x.xml/."), "/my_product/etc/x.xml");
+        assert_eq!(norm("/system/etc/.x/..."), "/system/etc/.x/...");
+        assert!(crate::mount::deferred_to_boot(Path::new(&norm("/./my_product/etc/x.xml"))));
     }
 
     #[test]

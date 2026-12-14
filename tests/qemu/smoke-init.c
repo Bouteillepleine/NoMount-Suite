@@ -1156,9 +1156,15 @@ static void hidden_checks(int builtin)
 		root_prio = sysret(syscall(SYS_getpriority, PRIO_USER, CONCEALED_UID));
 		root_ioprio = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, CONCEALED_UID));
 	}
-	if (pipe(p))
+	if (pipe(p) || (pid = fork()) < 0) {
+		/* The missing rows fail the run; the sleeper must not outlive this or init waits on it. */
+		say("NMSMOKE INFO hidden checker did not start: %s", strerror(errno));
+		if (sleeper > 0) {
+			kill(sleeper, SIGKILL);
+			waitpid(sleeper, NULL, 0);
+		}
 		return;
-	pid = fork();
+	}
 	if (pid == 0) {
 		char buf[512];
 		struct stat s;

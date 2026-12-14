@@ -1673,28 +1673,16 @@ fn size_and_ends(mut f: fs::File) -> Option<(u64, Vec<u8>)> {
 /// and the tail. Ends alone pass a same-size patch in the middle of a .so as identical.
 fn fingerprint(mut f: fs::File) -> Option<(u64, u64)> {
     use std::hash::Hasher;
-    use std::io::{Read, Seek, SeekFrom};
-    const WHOLE: u64 = 8 << 20;
-    const CHUNK: u64 = 4096;
+    use std::io::Read;
     let len = f.metadata().ok()?.len();
     let mut h = std::hash::DefaultHasher::new();
     let mut buf = vec![0u8; 64 << 10];
-    if len <= WHOLE {
-        loop {
-            let n = f.read(&mut buf).ok()?;
-            if n == 0 {
-                break;
-            }
-            h.write(&buf[..n]);
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
         }
-    } else {
-        let offs = (0..256u64).map(|i| i * (len / 256)).chain(std::iter::once(len - CHUNK));
-        for off in offs {
-            f.seek(SeekFrom::Start(off)).ok()?;
-            let mut part = Vec::with_capacity(CHUNK as usize);
-            (&mut f).take(CHUNK).read_to_end(&mut part).ok()?;
-            h.write(&part);
-        }
+        h.write(&buf[..n]);
     }
     Some((len, h.finish()))
 }
@@ -2107,29 +2095,30 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
              to appear. Not a gap.",
         );
     }
+    let more = served_ours as usize - same.len().min(served_ours as usize);
+    let named = if same.is_empty() {
+        String::new()
+    } else if more > 0 {
+        format!(" ({} and {more} more)", same.join(", "))
+    } else {
+        format!(" ({})", same.join(", "))
+    };
     if denied == 0 {
         return unmeasured(
             NAME,
             format!(
                 "{who}: no injected file was hidden from this app across {files} sampled; \
                  {other} failed to open for a reason other than ENOENT, {served_ours} opened \
-                 with the bytes root sees on a non-public rule"
+                 with the bytes root sees on a non-public rule{named}"
             ),
         )
         .meaning(
             "Nothing was hidden from the app you hid, but not because every file is stock to \
-             it: some could not be tested, or it was served the module's own copy. Not tested.",
+             it: some could not be tested, or it read what root reads. That is harmless when \
+             the module's copy is identical to stock. Not tested.",
         );
     }
     if served_ours > 0 {
-        let more = served_ours as usize - same.len().min(served_ours as usize);
-        let named = if same.is_empty() {
-            String::new()
-        } else if more > 0 {
-            format!(": {} and {more} more", same.join(", "))
-        } else {
-            format!(": {}", same.join(", "))
-        };
         return soft(
             NAME,
             format!(
