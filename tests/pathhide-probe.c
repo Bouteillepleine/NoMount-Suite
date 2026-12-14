@@ -716,7 +716,17 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (!strcmp(argv[i], "-u") && i + 1 < argc) {
-			reader_uid = atoi(argv[i + 1]);
+			const char *s = argv[i + 1];
+			char *end;
+			unsigned long v;
+
+			errno = 0;
+			v = strtoul(s, &end, 10);
+			if (*s < '0' || *s > '9' || *end || errno || v > INT_MAX) {
+				fprintf(stderr, "-u takes a uid, got '%s'\n", s);
+				return 2;
+			}
+			reader_uid = (int)v;
 			i += 2;
 			continue;
 		}
