@@ -647,6 +647,15 @@
     const out = (r.stdout || "").trim();
     if (r.errno === 0) {
       toast((out.split("\n")[0] || "").replace(/^nomount reload:\s*/, "") || "Reloaded", "ok");
+    } else if (r.errno === 3) {
+      // A partial reload: the rules that did apply are live, the named ones are not.
+      const err = r.stderr || "";
+      const named = err.split("\n").map(function (l) { return l.trim(); })
+        .filter(function (l) { return /^nomount: (failed|rule refused for) /.test(l); })
+        .map(function (l) { return l.replace(/^nomount: (failed |rule refused for )/, ""); });
+      const n = Number((err.match(/WARNING (\d+) rule/) || [])[1] || named.length);
+      toast("Reloaded, but " + n + " rule" + (n === 1 ? "" : "s") + " could not be applied" +
+            (named.length ? "\n" + named.join("\n") : ""), "bad");
     }
     else toast(failText(r), "bad");
     if (svg) svg.classList.remove("spin"); btn.disabled = false;
@@ -692,10 +701,7 @@
     // announcing "re-armed" on an rm that failed -- a denial, a read-only /data -- sent
     // them into a reboot still parked. refreshGuard() repaints afterwards, but by then
     // they have already acted on the toast.
-    const r = await exec(
-      "N=/data/adb/nomount; " +
-      "if [ -f $N/incident.log ]; then /system/bin/mv -f $N/incident.log $N/incident.prev || exit 1; fi; " +
-      "/system/bin/rm -rf $N/disabled $N/bootcount");
+    const r = await nm("guard rearm");
     if (r.errno === 0) {
       toast("Guard re-armed · reboot to re-enable", "ok");
     } else {

@@ -31,13 +31,40 @@
     return RULES;
   }
 
+  // Not hiding from any app is not a clean state: the Suite then hides module content
+  // from nobody, which is the one thing the user installed it to do.
+  function paintHeroDot() {
+    if (HERO_CLEAN === null) return;
+    $("dot").className = HERO_CLEAN && HIDDEN_APPS !== 0 ? "dot ok" : "dot info";
+  }
+  function paintHideLine() {
+    const line = $("hideline");
+    if (!line || HIDDEN_APPS === null) return;
+    // Parked or engine down, the list hides nothing, so a count would overstate.
+    const off = GUARD_TRIPPED === true || ENGINE_LIVE === false;
+    line.classList.toggle("u-hide", off);
+    if (off) return;
+    if (HIDDEN_APPS > 0) {
+      $("hideTxt").innerHTML = "<b>Hidden from " + HIDDEN_APPS + " app" + (HIDDEN_APPS > 1 ? "s" : "") + "</b>";
+      $("hideDot").className = "hl-dot ok";
+    } else if (HIDDEN_APPS === 0) {
+      $("hideTxt").innerHTML = "<b>Not hiding from any app yet</b> <span class=\"age\">· Choose apps</span>";
+      $("hideDot").className = "hl-dot";
+    } else {
+      $("hideTxt").innerHTML = "<b>Hide list could not be checked</b>";
+      $("hideDot").className = "hl-dot";
+    }
+    paintHeroDot();
+  }
   async function refreshStatus() {
     const gen = ++STATUS_GEN;
     const d = await ruleDump();
     if (gen !== STATUS_GEN) return d.rules;
     const dot = $("dot");
+    HERO_CLEAN = null;
     const wasLive = ENGINE_LIVE, wasState = ENGINE_STATE;
     ENGINE_LIVE = d.ok;
+    paintHideLine();
     const e0 = d.err || "";
     ENGINE_STATE = d.ok ? "live"
       : /socket was denied/.test(e0) ? "denied"
@@ -162,7 +189,8 @@
       $("substate").textContent = bits.length ? "modules injected · " + bits.join(" · ")
                                               : "modules injected";
       // Green means measured and nothing to look at; a finding is attention, not clean.
-      dot.className = pending !== 0 || attn > 0 ? "dot info" : "dot ok";
+      HERO_CLEAN = pending === 0 && attn === 0;
+      paintHeroDot();
       return d.rules;
     }
     let ships = -1, planned = -1;
@@ -460,6 +488,7 @@
     const disabled = dr.stdout.trim() === "1";
     const wasTripped = GUARD_TRIPPED;
     GUARD_TRIPPED = disabled;
+    paintHideLine();
     if (wasTripped !== disabled) {
       refreshStatus();
       if (!CHECK_RUNNING) renderCheck(CHECK); else paintHealthLine(CHECK);

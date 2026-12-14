@@ -85,12 +85,13 @@ mkdir -p /data/adb/nomount && touch /data/adb/nomount/disabled
 
 ### If it parked itself
 
-Nothing is injected until you re-arm it. `/data/adb/nomount/incident.log` says
-why it parked; copy it first (WebUI: **Checks → Copy incident**). Then re-arm in
-**Checks → Bootloop guard**, or from a root shell, and reboot:
+Nothing is injected until you re-arm it. `nomount guard status` says why it
+parked, and `/data/adb/nomount/incident.log` has the full record; copy it first
+(WebUI: **Checks → Copy incident**). Then re-arm in **Checks → Bootloop guard**,
+or from a root shell, and reboot:
 
 ```sh
-rm /data/adb/nomount/disabled /data/adb/nomount/bootcount
+nomount guard rearm
 ```
 
 ## Commands

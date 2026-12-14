@@ -106,6 +106,8 @@ nm_notify_mounted
         _desc="⛔ no NoMount driver - flash a NoMount kernel and reboot"
     elif [ "$_pass_ran" = 0 ]; then
         _desc="⛔ could not start this boot - see the WebUI"
+    elif [ "${_mrc:-0}" -eq 3 ]; then
+        _desc="ℹ️ ${_rules:-?} rules · ${_mfail:-some} failed to apply - see the WebUI"
     elif [ "${_mrc:-0}" -ne 0 ]; then
         _desc="ℹ️ mount pass unfinished (exit $_mrc) - see the WebUI"
     elif [ "${_nmlrc:-0}" -ne 0 ]; then

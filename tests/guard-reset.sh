@@ -92,6 +92,59 @@ check "  and says so when one stays" "$(grep -c 'could not umount every recorded
 unset STUB_RC BIN
 
 echo
+echo "what the incident says about the cause"
+NM_MODULES="$WORK/modules"; NM_TOMBSTONES="$WORK/tomb"
+mkdir -p "$NM_MODULES/hma/zygisk" "$NM_MODULES/pif/zygisk" "$NM_MODULES/off/zygisk" "$NM_MODULES/plain" "$NM_TOMBSTONES" "$WORK/bin"
+touch "$NM_MODULES/off/disable"
+fresh; boot foreground; boot foreground; boot foreground
+check "a hard trip names its reason, not the stage that noticed it" \
+	"$(grep -c '^reason=the last 2 boots did not finish (boot counter 3, parks at 3)$' "$NMDIR/incident.log")" "1"
+check "  keeps the counter line" "$(grep -c '^bootcount=3 guard_max=3$' "$NMDIR/incident.log")" "1"
+check "  and drops the rule count, always 0 that early" "$(grep -c '^rules_at_trip=' "$NMDIR/incident.log")" "0"
+check "  and lists the enabled Zygisk modules" \
+	"$(sed -n 's/^zygisk_modules=//p' "$NMDIR/incident.log")" "hma pif "
+fresh; boot foreground
+cat > "$NM_TOMBSTONES/tombstone_00" <<'EOF'
+pid: 6141, tid: 6149, name: Thread-2  >>> system_server <<<
+Abort message: 'Check failed: IsExceptionPending() Pending exception expected.'
+backtrace:
+      #00 pc 000000000008990c  /apex/com.android.runtime/lib64/bionic/libc.so (abort+160)
+      #11 pc 0000000000046656  [anon:dalvik-DEX data]
+
+backtrace:
+      #00 pc 0000000000001000  /data/adb/modules/other/lib.so
+EOF
+soft 4 >/dev/null
+check "a crash in dex loaded from memory gives a hint" \
+	"$(grep -c '^hint=system_server crashed in code another module loaded.*Likely cause, one of: hma pif $' "$NMDIR/incident.log")" "1"
+check "  quoting the first such frame of the crashing thread" \
+	"$(grep -c '^  #11 pc 0000000000046656  \[anon:dalvik-DEX data\]$' "$NMDIR/incident.log")" "1"
+fresh; boot foreground
+printf 'pid: 1, tid: 1, name: x  >>> system_server <<<\nbacktrace:\n      #00 pc 0  /system/lib64/libc.so\n\nbacktrace:\n      #00 pc 0  [anon:dalvik-DEX data]\n' \
+	> "$NM_TOMBSTONES/tombstone_00"
+printf '#!/bin/sh\necho "E AndroidRuntime: java.lang.RuntimeException: boom"\n' > "$WORK/bin/logcat"
+chmod +x "$WORK/bin/logcat"
+PATH="$WORK/bin:$PATH" soft 4 >/dev/null
+check "a frame from another thread, and a Java crash with no hook frame, give none" \
+	"$(grep -c '^hint=' "$NMDIR/incident.log")" "0"
+fresh; boot foreground; rm -f "$NM_TOMBSTONES/tombstone_00"
+printf '#!/bin/sh\necho "E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: main"\necho "E AndroidRuntime: java.lang.NullPointerException"\necho "E AndroidRuntime: 	at LSPHooker_.getMember(Unknown Source:8)"\n' > "$WORK/bin/logcat"
+PATH="$WORK/bin:$PATH" soft 4 >/dev/null
+check "a Java crash through an Xposed hook gives the hint" "$(grep -c '^hint=system_server crashed' "$NMDIR/incident.log")" "1"
+check "  and quotes the hook frame" "$(grep -c 'at LSPHooker_.getMember' "$NMDIR/incident.log")" "1"
+fresh; boot foreground; boot foreground; boot foreground
+check "a hard trip does not read this boot's crash buffer" "$(grep -c '^hint=' "$NMDIR/incident.log")" "0"
+rm -f "$WORK/bin/logcat"
+NM_MODULES=/data/adb/modules; NM_TOMBSTONES=/data/tombstones
+
+echo
+echo "a pass that left rules unserved"
+out=$(printf 'nomount reload: +1 ~0 -0 rules\nnomount: failed /system/etc/a: module file missing: /m/a\nnomount: rule refused for /system/etc/b: EEXIST\nnomount: WARNING 2 rule(s) failed to apply - the injection set is incomplete\n')
+fresh; nm_log_failures "$out"
+check "every named failure reaches boot.log" "$(grep -c '^.*  nomount: \(failed\|rule refused for\) ' "$BOOTLOG")" "2"
+check "the card's count is the pass's own" "$(nm_fail_count "$out")" "2"
+
+echo
 echo "a boot with no mount pass does not bury a guard record"
 fresh; boot foreground; boot foreground; boot foreground
 nm_incident_no_entry

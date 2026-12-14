@@ -647,9 +647,16 @@
       const btn = '<button class="act u-btn-mid" data-act="openDetail">'
         + 'See what happened</button>';
       el.hidden = false;
+      const field = function (k) {
+        const m = txt.match(new RegExp("^" + k + "=(.*)$", "m"));
+        return m ? m[1].trim() : "";
+      };
+      const why = field("reason"), hint = field("hint");
       el.innerHTML = off
-        ? "\u26a0\ufe0f The bootloop guard tripped and disabled the Suite. " +
-          "<b>Nothing is being injected</b> until you re-arm it. " + btn
+        ? (why ? "\u26a0\ufe0f The Suite parked itself: " + esc(why) + ". "
+               : "\u26a0\ufe0f The bootloop guard tripped and disabled the Suite. ") +
+          "<b>Nothing is being injected</b> until you re-arm it. " +
+          (hint ? "<br>" + esc(hint) + ". " : "") + btn
         : now
         ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. On " +
           "KernelSU that means the manager has no metamodule support: update it. " + btn

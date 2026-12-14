@@ -448,8 +448,73 @@ pub(crate) fn load_blocklist() -> HashSet<String> {
 
 struct Stats {
     applied: u32,
-    failed: u32,
     whiteouts: u32,
+}
+
+/// A pass that ran to the end with rules unserved. main.rs exits PARTIAL_EXIT on it.
+#[derive(Debug)]
+pub struct PartialPass(pub u32);
+
+impl std::fmt::Display for PartialPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} rule(s) failed to apply", self.0)
+    }
+}
+
+impl std::error::Error for PartialPass {}
+
+pub const PARTIAL_EXIT: i32 = 3;
+const FAILURES_NAMED: u32 = 20;
+
+/// What a pass could not land, each named with why. The engine's own refusals are named by
+/// `Nm::add_many` and only counted here.
+#[derive(Default)]
+struct Failures {
+    n: u32,
+    named: u32,
+    unlisted: u32,
+}
+
+impl Failures {
+    fn add(&mut self, target: &Path, why: impl std::fmt::Display) {
+        self.n += 1;
+        if self.named < FAILURES_NAMED {
+            self.named += 1;
+            eprintln!("nomount: failed {}: {why}", target.display());
+        } else {
+            self.unlisted += 1;
+        }
+    }
+
+    fn named_elsewhere(&mut self, n: u32) {
+        self.n += n;
+    }
+
+    fn group(&mut self, n: u32, what: &str) {
+        if n > 0 {
+            self.n += n;
+            eprintln!("nomount: failed {n} {what}");
+        }
+    }
+
+    fn report(&self) {
+        if self.unlisted > 0 {
+            eprintln!("nomount: failed {} more, not listed", self.unlisted);
+        }
+        if self.n > 0 {
+            eprintln!(
+                "nomount: WARNING {} rule(s) failed to apply - the injection set is incomplete",
+                self.n
+            );
+        }
+    }
+
+    fn result(&self) -> Result<()> {
+        if self.n > 0 {
+            return Err(PartialPass(self.n).into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1336,7 +1401,8 @@ pub fn run_reload() -> Result<()> {
     )
     .into_iter()
     .collect();
-    let (mut added, mut changed, mut removed, mut failed) = (0u32, 0u32, 0u32, 0u32);
+    let (mut added, mut changed, mut removed) = (0u32, 0u32, 0u32);
+    let mut fails = Failures::default();
     let (mut deferred, mut refused) = (0u32, 0u32);
     let mounted = crate::absorb::mounted_targets().context(
         "cannot read /proc/self/mountinfo - refusing to serve, because assuming \"nothing is mounted\" injects over live mounts and strands each one in mountinfo until reboot",
@@ -1368,12 +1434,12 @@ pub fn run_reload() -> Result<()> {
             continue;
         }
         if !source_resolves(e) {
-            failed += 1;
+            fails.add(&e.target, format_args!("module file missing: {}", e.source.display()));
             keep_identity_of(&mut kept_identity, e);
             continue;
         }
         if !unmount_before_serving(&mounted, &e.target) {
-            failed += 1;
+            fails.add(&e.target, "a mount on it could not be taken down first");
             keep_identity_of(&mut kept_identity, e);
             continue;
         }
@@ -1397,8 +1463,8 @@ pub fn run_reload() -> Result<()> {
                     applied_apks.push((e.target.clone(), e.source.clone()));
                 }
             }
-            Err(_) => {
-                failed += 1;
+            Err(why) => {
+                fails.add(&e.target, format_args!("{why:#}"));
                 keep_identity_of(&mut kept_identity, e);
             }
         }
@@ -1418,7 +1484,7 @@ pub fn run_reload() -> Result<()> {
             continue;
         }
         if !unmount_before_serving(&mounted, w) {
-            failed += 1;
+            fails.add(w, "a mount on it could not be taken down first");
             continue;
         }
         match nm.whiteout(w) {
@@ -1427,7 +1493,7 @@ pub fn run_reload() -> Result<()> {
                     added += 1;
                 }
             }
-            Err(_) => failed += 1,
+            Err(why) => fails.add(w, format_args!("{why:#}")),
         }
     }
 
@@ -1449,10 +1515,9 @@ pub fn run_reload() -> Result<()> {
             }
             continue;
         }
-        if nm.del_any(t).is_ok() {
-            removed += 1;
-        } else {
-            failed += 1;
+        match nm.del_any(t) {
+            Ok(()) => removed += 1,
+            Err(why) => fails.add(t, format_args!("could not remove the stale rule: {why:#}")),
         }
     }
 
@@ -1467,7 +1532,7 @@ pub fn run_reload() -> Result<()> {
             if crate::bind::umount_one(t) {
                 bind_removed += 1;
             } else {
-                failed += 1;
+                fails.add(t, "could not umount the old bind");
             }
         }
     }
@@ -1496,7 +1561,7 @@ pub fn run_reload() -> Result<()> {
             Ok(crate::bind::BindOutcome::AlreadyMounted) => {
                 applied_apks.push((e.target.clone(), e.source.clone()));
             }
-            Err(_) => failed += 1,
+            Err(why) => fails.add(&e.target, format_args!("{why:#}")),
         }
     }
 
@@ -1520,7 +1585,8 @@ pub fn run_reload() -> Result<()> {
     // signal is run_mount's warning, which this pass now prints the same way.
     println!(
         "nomount reload: +{added} ~{changed} -{removed} rules, +{bind_added} -{bind_removed} binds, \
-         {failed} failed, {skipped} blocklisted{}{}{}",
+         {} failed, {skipped} blocklisted{}{}{}",
+        fails.n,
         if foreign > 0 { format!(", {foreign} left to another writer") } else { String::new() },
         if deferred > 0 {
             format!(", {deferred} my_* change(s) apply at the next boot")
@@ -1533,11 +1599,7 @@ pub fn run_reload() -> Result<()> {
             String::new()
         }
     );
-    if failed > 0 {
-        eprintln!(
-            "nomount: WARNING {failed} rule(s) failed to apply - the injection set is incomplete"
-        );
-    }
+    fails.report();
     if !pm.is_empty() {
         let shown: Vec<String> =
             pm.iter().take(3).map(|p| p.display().to_string()).collect();
@@ -1553,7 +1615,7 @@ pub fn run_reload() -> Result<()> {
         );
     }
     crate::ghost::sync_after_pass(&nm);
-    Ok(())
+    fails.result()
 }
 
 pub(crate) const MODULE_SUMMARY: &str = "/data/adb/nomount/modules.tsv";
@@ -1699,11 +1761,9 @@ pub fn run_mount() -> Result<()> {
 
     let mut served: HashSet<&str> = HashSet::new();
     let mut binds = 0u32;
-    let mut st = Stats {
-        applied: 0,
-        failed: reserve_failed,
-        whiteouts: 0,
-    };
+    let mut st = Stats { applied: 0, whiteouts: 0 };
+    let mut fails = Failures::default();
+    fails.group(reserve_failed, "absorbed APK rule(s) from the record could not be re-served");
     let mut applied_apks: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut injects: Vec<(&Path, &Path)> = Vec::new();
     let mounted = crate::absorb::mounted_targets().unwrap_or(mounted);
@@ -1716,11 +1776,11 @@ pub fn run_mount() -> Result<()> {
             served.insert(e.module.as_str());
         }
         if e.kind == PlanKind::Inject && !source_resolves(e) {
-            st.failed += 1;
+            fails.add(&e.target, format_args!("module file missing: {}", e.source.display()));
             continue;
         }
         if needs_unmount_before_serving(e.kind) && !unmount_before_serving(&mounted, &e.target) {
-            st.failed += 1;
+            fails.add(&e.target, "a mount on it could not be taken down first");
             blocked.insert(e.target.as_path());
             continue;
         }
@@ -1734,7 +1794,7 @@ pub fn run_mount() -> Result<()> {
             nm.add_many(&injects).into_iter().map(|(t, _)| t).collect();
         for (t, r) in &injects {
             if failed.contains(t) {
-                st.failed += 1;
+                fails.named_elsewhere(1);
             } else {
                 st.applied += 1;
                 applied_apks.push(((*t).to_path_buf(), (*r).to_path_buf()));
@@ -1750,7 +1810,7 @@ pub fn run_mount() -> Result<()> {
                 warn_whiteout_hole(&e.target, &e.module);
                 match nm.whiteout(&e.target) {
                     Ok(()) => st.whiteouts += 1,
-                    Err(_) => st.failed += 1,
+                    Err(why) => fails.add(&e.target, format_args!("{why:#}")),
                 }
             }
             PlanKind::Bind => match crate::bind::apply(&e.source, &e.target) {
@@ -1764,7 +1824,7 @@ pub fn run_mount() -> Result<()> {
                     binds += 1;
                     applied_apks.push((e.target.clone(), e.source.clone()));
                 }
-                Err(_) => st.failed += 1,
+                Err(why) => fails.add(&e.target, format_args!("{why:#}")),
             },
             PlanKind::Inject => {}
         }
@@ -1773,7 +1833,10 @@ pub fn run_mount() -> Result<()> {
     // binding, so the snapshot taken before it is stale by exactly the rows that matter.
     let mounted_now = crate::absorb::mounted_targets().unwrap_or_else(|| mounted.clone());
     let (tmpfs_hidden, tmpfs_failed) = crate::absorb::reapply_tmpfs_whiteouts(&nm, &mounted_now);
-    st.failed += tmpfs_failed;
+    fails.group(
+        tmpfs_failed,
+        "ROM directory hide(s) taken over from a module tmpfs could not be re-applied",
+    );
     let (ksu_umount, _) = crate::bind::register_try_umount();
 
     crate::rulestate::write(&injected_pairs(&plan, &applied_apks));
@@ -1797,7 +1860,7 @@ pub fn run_mount() -> Result<()> {
          {skipped} skipped | {} hidden{} | {surface}",
         st.applied,
         st.whiteouts,
-        st.failed,
+        fails.n,
         hidden.hidden,
         if hidden.failed > 0 { format!(", {} hide failed", hidden.failed) } else { String::new() }
     );
@@ -1806,19 +1869,14 @@ pub fn run_mount() -> Result<()> {
             "nomount: re-applied {tmpfs_hidden} ROM directory hide(s) taken over from a module tmpfs"
         );
     }
-    if st.failed > 0 {
-        println!(
-            "nomount: WARNING {} rule(s) failed to apply - the injection set is incomplete",
-            st.failed
-        );
-    }
+    fails.report();
     if !pm.is_empty() {
         println!("nomount: re-parsed {} changed system APK(s) (package cache)", pm.len());
     }
     // The pass reached the end, so what is on the device is a whole one.
     let _ = fs::remove_file(PASS_INFLIGHT);
     crate::ghost::sync_after_pass(&nm);
-    Ok(())
+    fails.result()
 }
 
 /// The inject half of what was applied -- the pairs whose backing identity a

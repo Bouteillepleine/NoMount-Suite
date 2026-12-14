@@ -96,6 +96,12 @@
 
   const ACTIONS = {
     showTab: (el, ev, arg) => showTab(arg, el),
+    chooseApps: () => {
+      showTab("hiding", $("nb-hiding"));
+      expandCard("cardPerUID");
+      const f = $("uid");
+      if (f) f.focus();
+    },
     setIsolated: (el, ev, arg) => setIsolated(arg),
     setKsuSource: (el, ev, arg) => setKsuSource(arg),
     uidOp: (el, ev, arg) => uidOp(arg, el),

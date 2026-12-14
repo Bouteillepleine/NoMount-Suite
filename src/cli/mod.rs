@@ -119,8 +119,21 @@ root-only.")]
     /// Unmount the real binds recorded in binds.list (the my_* ones)
     #[command(hide = true)]
     Unbind,
+    /// Show the bootloop guard's state and why it parked, or re-arm it
+    Guard {
+        #[command(subcommand)]
+        action: GuardAction,
+    },
     /// Print the version
     Version,
+}
+
+#[derive(Subcommand)]
+pub enum GuardAction {
+    /// Armed or parked, the boot counter, and the incident's reason and hint
+    Status,
+    /// Clear the park and the counter (the record is kept as incident.prev); reboot after
+    Rearm,
 }
 
 #[derive(Subcommand)]
@@ -288,7 +301,7 @@ pub enum WhiteoutAction {
 /// `_ => false` catch-all, so a new verb joined the quiet side by default and no test said
 /// which side it was on. For the bootloop guard that is the failure the guard exists to
 /// prevent: a serving verb silently exempt from it keeps injecting on a device that could
-/// not finish booting three times. The catch-alls are gone, so adding a `Commands` variant
+/// not finish booting. The catch-alls are gone, so adding a `Commands` variant
 /// now fails to COMPILE until someone classifies it, and so does a new sub-verb.
 pub fn serves_injections(cmd: &Commands) -> bool {
     match cmd {
@@ -314,6 +327,7 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         | Commands::Ghost { .. }
         | Commands::Pathhide { .. }
         | Commands::Unbind
+        | Commands::Guard { .. }
         | Commands::Version => false,
     }
 }
@@ -356,6 +370,7 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
         | Commands::Export { .. }
         | Commands::Ghost { .. }
         | Commands::Pathhide { .. }
+        | Commands::Guard { .. }
         | Commands::Version => false,
     }
 }

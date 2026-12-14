@@ -109,9 +109,10 @@
 
   function failText(r, fallback) {
     const e = ((r && r.stderr) || "").trim();
-    if (/bootloop guard has parked the Suite/.test(e)) {
+    if ((r && r.errno === 5) || /bootloop guard has parked the Suite/.test(e)) {
+      const why = (e.match(/Why: (.*?)\.(?: Hint: | `nomount guard)/) || [])[1];
       return "Blocked. The bootloop guard disabled the Suite, so nothing is injected. " +
-             GUARD_HINT;
+             GUARD_HINT + (why ? "\nWhy: " + why : "");
     }
     return "Failed: " + ((fallback || "").trim() || e || "error");
   }
@@ -211,6 +212,9 @@
     return ZIP_VARIANT;
   }
   let GUARD_TRIPPED = null;
+  // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.
+  let HIDDEN_APPS = null;
+  let HERO_CLEAN = null;
   let STATUS_GEN = 0;
   // Set by Reload when a system APK changed; refreshIncident shows it until a reboot.
   let REBOOT_NOTICE = "";

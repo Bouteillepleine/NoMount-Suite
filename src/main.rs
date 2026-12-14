@@ -7,6 +7,7 @@ mod cli;
 mod dirshape;
 mod doctor;
 mod ghost;
+mod guard;
 mod pathhide;
 mod health;
 mod json;
@@ -34,15 +35,8 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let resync_ghost = cli::changes_ghost_inputs(&cli.command);
     if cli::serves_injections(&cli.command) && mount::guard_tripped() {
-        anyhow::bail!(
-            "the bootloop guard has parked the Suite ({}), so nothing is being injected - \
-             this device failed to finish booting three times in a row. `nomount check` and \
-             {}/incident.log say what happened; once you know why, clear the marker and reboot: \
-             rm {}",
-            mount::DISABLED_MARKER,
-            "/data/adb/nomount",
-            mount::DISABLED_MARKER
-        );
+        eprintln!("Error: {}", guard::refusal(guard::read_incident().as_deref()));
+        std::process::exit(guard::PARKED_EXIT);
     }
     let r = match cli.command {
         Commands::Mount => mount::run_mount(),
@@ -90,6 +84,10 @@ fn main() -> Result<()> {
                 )
             }
         }
+        Commands::Guard { action } => match action {
+            cli::GuardAction::Status => guard::run_status(),
+            cli::GuardAction::Rearm => guard::run_rearm(),
+        },
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -97,6 +95,10 @@ fn main() -> Result<()> {
     };
     if resync_ghost {
         ghost::sync_quietly(&nm::Nm::new());
+    }
+    // Already reported line by line; a partial pass is its own exit code, not an error dump.
+    if r.as_ref().is_err_and(|e| e.is::<mount::PartialPass>()) {
+        std::process::exit(mount::PARTIAL_EXIT);
     }
     r
 }
