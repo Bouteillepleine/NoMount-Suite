@@ -317,6 +317,20 @@ fn inject_would_mask_dir(target: &Path) -> bool {
     target.is_dir()
 }
 
+const MASKS_DIR: &str =
+    "it resolves to a live directory, and injecting a file there would mask the whole directory";
+
+/// Why a hand-added inject on `target` is refused: the planner's gate, so `vfs add` cannot
+/// install what a module could not.
+pub(crate) fn inject_refusal(target: &Path) -> Option<&'static str> {
+    match serve_mode(target) {
+        Serve::Refuse(why) => Some(why),
+        Serve::Bind => Some("my_* paths are bind-served at boot - ship the file in a module"),
+        Serve::Inject if inject_would_mask_dir(target) => Some(MASKS_DIR),
+        Serve::Inject => None,
+    }
+}
+
 pub(crate) fn needs_unmount_before_serving(kind: PlanKind) -> bool {
     matches!(kind, PlanKind::Inject | PlanKind::Whiteout)
 }
@@ -914,8 +928,7 @@ fn plan_tree(
                     refused.push(Refused {
                         module: module.to_string(),
                         target: target.clone(),
-                        why: "it resolves to a live directory, and injecting a file there would \
-                              mask the whole directory",
+                        why: MASKS_DIR,
                     });
                 }
                 Serve::Inject => out.push(PlanEntry {
@@ -3257,6 +3270,18 @@ mod tests {
         assert!(matches!(serve_mode(Path::new("/")), Serve::Refuse(_)));
         assert!(matches!(serve_mode(Path::new("/d/tracing/x")), Serve::Refuse(_)));
         assert!(can_whiteout(Path::new("/d/tracing/x")).is_err());
+    }
+
+    #[test]
+    fn inject_refusal_is_the_planners_gate() {
+        assert!(inject_refusal(Path::new("/apex/com.android.art/x")).is_some());
+        assert!(inject_refusal(Path::new("/data/adb/x")).is_some());
+        assert!(inject_refusal(Path::new("/system")).is_some());
+        assert_eq!(inject_refusal(Path::new("/usr/bin")), Some(MASKS_DIR));
+        assert_eq!(inject_refusal(Path::new("/usr/bin/nm-no-such-file")), None);
+        if !my_hookless_enabled() {
+            assert!(inject_refusal(Path::new("/my_product/etc/x")).is_some());
+        }
     }
 
     #[test]

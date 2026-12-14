@@ -87,6 +87,9 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
                     virt.display()
                 );
             }
+            if let Some(why) = crate::mount::inject_refusal(virt) {
+                anyhow::bail!("refusing {}: {why}", virt.display());
+            }
             for (side, p) in [("target", virt), ("source", real)] {
                 if let Err(why) = crate::mount::path_is_representable(p) {
                     anyhow::bail!("refusing {} {}: {why}", side, p.display());
@@ -140,16 +143,7 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             nm.del_any(Path::new(&virtual_path))?;
             println!("ok");
         }
-        VfsAction::Whiteout { path } => {
-            crate::whiteout::validate(&path)?;
-            let p = Path::new(&path);
-            if let Err(why) = crate::mount::path_is_representable(p) {
-                anyhow::bail!("refusing {}: {why}", p.display());
-            }
-            let _pass = pass_guard();
-            nm.whiteout(p)?;
-            println!("ok");
-        }
+        VfsAction::Whiteout { path } => crate::whiteout::add_live(&path)?,
         VfsAction::Clear { force } => {
             let _pass = pass_guard();
             let live = if force { Vec::new() } else { crate::nm::parse_list(&nm.list()?) };

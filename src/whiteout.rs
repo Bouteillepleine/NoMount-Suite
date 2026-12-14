@@ -148,11 +148,26 @@ fn resolved_is_allowed(literal: &Path, resolved: &Path) -> std::result::Result<(
 }
 
 pub fn add(target: &str, force: bool) -> Result<()> {
+    hide(target, force, true)
+}
+
+/// `vfs whiteout`: the refusals `add` makes, applied live only. The next reload prunes it.
+pub fn add_live(target: &str) -> Result<()> {
+    hide(target, false, false)
+}
+
+fn hide(target: &str, force: bool, durable: bool) -> Result<()> {
     let _pass = crate::mount::pass_lock();
     let t = norm(target.trim());
     validate(&t)?;
     let p = Path::new(&t);
     if crate::mount::deferred_to_boot(p) {
+        if !durable {
+            anyhow::bail!(
+                "{t} is a my_* path, which changes only at boot - `nomount whiteout add` hides \
+                 it from the next boot"
+            );
+        }
         let mut list = read()?;
         if list.contains(&t) {
             println!("already listed: {t}");
@@ -211,6 +226,11 @@ pub fn add(target: &str, force: bool) -> Result<()> {
              syscall layer (e.g. KSU sucompat's su), not a real file. A whiteout will not \
              hide it and may interfere with whatever provides it."
         );
+    }
+    if !durable {
+        nm.whiteout(p)?;
+        println!("ok: {t} hidden until the next reload or reboot");
+        return Ok(());
     }
     let mut list = read()?;
     if list.contains(&t) {

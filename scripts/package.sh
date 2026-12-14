@@ -268,10 +268,12 @@ if [ "$CLEAN" = true ]; then
 fi
 
 SCRIPTS=(
+    action.sh
     checkwatch.sh
     customize.sh
     lib.sh
     lkm-load.sh
+    metainstall.sh
     metamount.sh
     post-fs-data.sh
     post-mount.sh

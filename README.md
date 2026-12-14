@@ -35,14 +35,19 @@ nothing shows up in `/proc/mounts`. It is a metamodule.
 
 ## Install
 
-Each [release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) has two zips:
+1. Remove any other metamodule (Magic Mount, Hybrid Mount, meta-overlayfs, maxsteeel's
+   NoMount) and reboot. Only one can run, and the installer stops beside another.
+2. Pick one zip from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest):
 
-| Zip | For |
+| Your kernel | Zip |
 | :--- | :--- |
-| `00_NoMount-Module` | A kernel with the engine built in: the [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) OnePlus kernels, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/) |
-| `01_NoMount-Module-LKM` | A stock GKI kernel. It loads the engine as a module at boot (android12-5.10 to android17-6.18) |
+| A [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/) | `00_NoMount-Module` |
+| Anything else, or not sure | `01_NoMount-Module-LKM`. It loads the engine as a module at boot (android12-5.10 to android17-6.18), and uses the kernel's own engine when it has one |
 
-Flash it from your manager, reboot, then check from a root shell:
+   The `01_` zip needs kprobes and kallsyms. Stock GKI kernels have both; some custom
+   kernels drop them.
+3. Flash it from your manager, read the last lines of the install log, and reboot.
+   Then check from a root shell:
 
 ```sh
 alias nomount=/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount
@@ -50,8 +55,8 @@ nomount check      # want: verdict: clean, 0 failed, 0 unmeasured
 ```
 
 Needs arm64 and KernelSU (or a fork) or Magisk. SUSFS is not needed. Updates
-are the same flash and keep your settings. Magisk has no WebUI, so on Magisk use
-the commands below from a root shell.
+are the same flash and keep your settings. Magisk has no WebUI: its action button
+shows the status, and re-arms the Suite if it parked itself.
 
 ### Supported kernels
 
@@ -73,22 +78,42 @@ is android13-5.15.
 The `00_` zip ships no modules. The [`hookless/`](hookless/) patches that
 build the engine into a kernel cover 4.9 to 6.18.
 
-## Safe Guard boot
+## Hiding from apps
 
-Let it boot twice more: after two failed boots the third comes up parked, with
-nothing injected. A system_server crash loop inside one boot (four starts before
-the boot completes) parks it on that boot. To park it by hand from recovery:
+Module files are injected, not mounted (OnePlus `my_*` partitions excepted). Apps on
+the hide list also get the stock files.
 
-```sh
-mkdir -p /data/adb/nomount && touch /data/adb/nomount/disabled
-```
+- WebUI → **Hiding**: add a package, a glob (`*.duckdetector`), or **Add detector
+  globs** for about 50 known detectors. One entry covers the app in every user and
+  work profile.
+- Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
+  profiles do nothing here until you pick **Hiding → KernelSU DenyList → Follow**
+  (`nomount uid ksu on`).
+- The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
+  SUSFS-level traces are other tools' job.
+
+## If your phone bootloops
+
+1. Let it boot twice more. After two boots that do not finish, the third comes up
+   parked, with nothing injected. A system_server crash loop (four starts before the
+   boot completes) parks it within that boot. On the `01_` zip, loading the engine
+   module is part of the counted boot, so a kernel that panics on it parks the same way.
+2. If adb answers with root, park it by hand:
+
+   ```sh
+   adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
+   ```
+
+3. From a recovery that can read /data (TWRP, OrangeFox), run the same `mkdir` and
+   `touch` in its terminal. Stock OnePlus recovery cannot read it.
 
 ### If it parked itself
 
 Nothing is injected until you re-arm it. `nomount guard status` says why it
 parked, and `/data/adb/nomount/incident.log` has the full record; copy it first
 (WebUI: **Checks → Copy incident**). Then re-arm in **Checks → Bootloop guard**,
-or from a root shell, and reboot:
+with the action button (on Magisk: tap once to read why, again within 15 s to
+re-arm), or from a root shell, and reboot:
 
 ```sh
 nomount guard rearm
@@ -100,6 +125,8 @@ The WebUI does all of this. From a shell: `nomount check`, `reload`,
 `uid block <pkg>`, `whiteout add <path>`, `export`. `nomount --help` has the
 rest. To report a problem, paste what **Checks → Copy report** copies; if we
 need more, **Checks → Developer tools → Export** writes a zip to attach.
+
+### Advanced
 
 To hide one rule from named apps, rather than from everyone:
 
