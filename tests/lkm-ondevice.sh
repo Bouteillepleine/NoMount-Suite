@@ -132,11 +132,11 @@ else
 		i=$((i + 1))
 	done
 	wait
-	# shellcheck disable=SC2010  # /proc entries are pids and names, and the
-	# grep is how the pids are selected; no filename can be awkward here
-	for p in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$' | head -60); do
-		ls -l "/proc/$p/map_files" >/dev/null 2>&1
-	done
+	# As $READER: a root reader is exempt from pathhide and never reaches the path render.
+	walk=
+	[ -x "$PROBE" ] && walk=$("$PROBE" -u "$READER" -M 60 2>&1)
+	wpids=$(printf '%s\n' "$walk" | sed -n 's/^walkpids  *//p')
+	wlinks=$(printf '%s\n' "$walk" | sed -n 's/^walklinks  *//p')
 	# Lines since t0 only. A hung-task trace needs a task stuck for 60 s, so it cannot come
 	# from this loop; OPlus prints one for ufcs_sm and smcinvoke every ~61 s (CPH2645).
 	new=$(dmesg 2>/dev/null | awk -v t0="${t0:--1}" '
@@ -148,8 +148,11 @@ else
 	if [ -n "$new" ]; then
 		bad "the kernel complained while the guards ran"
 		echo "$new" | head -4 | sed 's/^/     /'
+	elif [ "${wlinks:-0}" -gt 0 ] 2>/dev/null; then
+		ok "12 concurrent hidden callers + $wlinks map_files links in $wpids processes read as uid $READER: no atomic-context complaint"
 	else
-		ok "12 concurrent hidden callers + 60 map_files reads: no atomic-context complaint"
+		ok "12 concurrent hidden callers: no atomic-context complaint"
+		um "map_files walk resolved no link as uid $READER ($(printf '%s' "${walk:-no probe}" | tr '\n' ' '))"
 	fi
 fi
 

@@ -701,12 +701,77 @@ static int compare(const struct surf *h, const struct surf *c)
 	return tells;
 }
 
+static int parse_count(const char *s, int *out)
+{
+	char *end;
+	unsigned long v;
+
+	errno = 0;
+	v = strtoul(s, &end, 10);
+	if (*s < '0' || *s > '9' || *end || errno || v > INT_MAX)
+		return -1;
+	*out = (int)v;
+	return 0;
+}
+
+/* -M: readlink every map_files link of the first n processes, as the reader. A root
+ * reader is exempt from pathhide and never reaches the path render, so a root `ls -l`
+ * over /proc no longer stresses it. Links a rule hides fail with ENOENT; EPERM means the
+ * reader lost the capability map_files needs and the walk measured nothing. */
+static int map_files_walk(int max)
+{
+	DIR *p = opendir("/proc");
+	struct dirent *e;
+	long links = 0, unresolved = 0, eperm = 0;
+	int pids = 0;
+
+	if (!p) {
+		fprintf(stderr, "opendir /proc: %s\n", strerror(errno));
+		return 2;
+	}
+	reader_enter();
+	while (pids < max && (e = readdir(p)) != NULL) {
+		char dir[64];
+		DIR *d;
+		struct dirent *m;
+
+		if (e->d_name[0] < '1' || e->d_name[0] > '9' ||
+		    snprintf(dir, sizeof(dir), "/proc/%s/map_files", e->d_name) >= (int)sizeof(dir))
+			continue;
+		d = opendir(dir);
+		if (!d)
+			continue;
+		pids++;
+		while ((m = readdir(d)) != NULL) {
+			char link[PATH_MAX];
+
+			if (m->d_name[0] == '.')
+				continue;
+			if (readlinkat(dirfd(d), m->d_name, link, sizeof(link) - 1) > 0)
+				links++;
+			else if (errno == EPERM)
+				eperm++;
+			else
+				unresolved++;
+		}
+		closedir(d);
+	}
+	reader_leave();
+	closedir(p);
+	printf("walkpids    %d\n", pids);
+	printf("walklinks   %ld\n", links);
+	printf("walkunres   %ld\n", unresolved);
+	printf("walkeperm   %ld\n", eperm);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *control = NULL;
 	const char *needle = NULL;
 	const char *path;
 	struct surf h, c;
+	int walk = 0;
 	int i = 1;
 
 	while (i < argc && argv[i][0] == '-') {
@@ -716,26 +781,34 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (!strcmp(argv[i], "-u") && i + 1 < argc) {
-			const char *s = argv[i + 1];
-			char *end;
-			unsigned long v;
-
-			errno = 0;
-			v = strtoul(s, &end, 10);
-			if (*s < '0' || *s > '9' || *end || errno || v > INT_MAX) {
-				fprintf(stderr, "-u takes a uid, got '%s'\n", s);
+			if (parse_count(argv[i + 1], &reader_uid)) {
+				fprintf(stderr, "-u takes a uid, got '%s'\n", argv[i + 1]);
 				return 2;
 			}
-			reader_uid = (int)v;
+			i += 2;
+			continue;
+		}
+		if (!strcmp(argv[i], "-M") && i + 1 < argc) {
+			if (parse_count(argv[i + 1], &walk) || !walk) {
+				fprintf(stderr, "-M takes a process count, got '%s'\n", argv[i + 1]);
+				return 2;
+			}
 			i += 2;
 			continue;
 		}
 		fprintf(stderr, "unknown option %s\n", argv[i]);
 		return 2;
 	}
+	if (reader_uid >= 0 && prctl(PR_SET_SECUREBITS, SECBIT_NO_SETUID_FIXUP)) {
+		fprintf(stderr, "PR_SET_SECUREBITS: %s\n", strerror(errno));
+		return 2;
+	}
+	if (walk)
+		return map_files_walk(walk);
 	if (i >= argc) {
 		fprintf(stderr,
 			"usage: %s [-c <control-file>] [-u <reader-uid>] <file-to-map> [maps-needle]\n"
+			"       %s [-u <reader-uid>] -M <processes>\n"
 			"\n"
 			"  <file-to-map>   a path covered by a /proc/pathhide rule\n"
 			"  -c <control>    an UNCOVERED file, same size, same filesystem.\n"
@@ -743,8 +816,9 @@ int main(int argc, char **argv)
 			"                  verdict is possible: a surface that cannot see an\n"
 			"                  unhidden mapping proves nothing about a hidden one.\n"
 			"  -u <reader-uid> read every surface with this effective uid; root\n"
-			"                  readers are exempt from pathhide.\n",
-			argv[0]);
+			"                  readers are exempt from pathhide.\n"
+			"  -M <processes>  readlink every map_files link of that many processes.\n",
+			argv[0], argv[0]);
 		return 2;
 	}
 	path = argv[i];
@@ -752,10 +826,6 @@ int main(int argc, char **argv)
 		needle = argv[i + 1];
 	if (!control)
 		control = NULL;
-	if (reader_uid >= 0 && prctl(PR_SET_SECUREBITS, SECBIT_NO_SETUID_FIXUP)) {
-		fprintf(stderr, "PR_SET_SECUREBITS: %s\n", strerror(errno));
-		return 2;
-	}
 
 	/* Discarded warm-up pass.
 	 *
