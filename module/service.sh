@@ -368,7 +368,8 @@ fi
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] \
    && { _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.cache"; }; then
-    _bl=$(export NM_REDACT_HIDE_LIST=1; nmto 60 "$BIN" uid apply 2>&1)
+    # The ghost sync below runs either way; a second one here only spends nm spawns.
+    _bl=$(export NM_REDACT_HIDE_LIST=1 NM_NO_GHOST_RESYNC=1; nmto 60 "$BIN" uid apply 2>&1)
     _bl_rc=$?
     if [ "$_bl_rc" -eq 0 ]; then
         nmlog "hide list re-applied ($_bl)"

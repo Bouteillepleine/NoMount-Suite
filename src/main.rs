@@ -33,7 +33,9 @@ fn main() -> Result<()> {
     };
 
     let cli = Cli::parse();
-    let resync_ghost = cli::changes_ghost_inputs(&cli.command);
+    // service.sh syncs the cloak itself, and logs it, right after its `uid apply`.
+    let resync_ghost = cli::changes_ghost_inputs(&cli.command)
+        && std::env::var_os("NM_NO_GHOST_RESYNC").is_none();
     if cli::serves_injections(&cli.command) && mount::guard_tripped() {
         eprintln!("Error: {}", guard::refusal(guard::read_incident().as_deref()));
         std::process::exit(guard::PARKED_EXIT);

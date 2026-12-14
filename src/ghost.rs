@@ -588,12 +588,34 @@ fn chunks(items: &[&str]) -> Vec<String> {
     v
 }
 
+/// What an engine that normalises keeps of a uid push: it skips a uid when the table already
+/// holds that uid or its appid (ghost.c `ghost_uid_in_table`, `ghost_uid_concealed`).
+fn engine_keeps<'a>(want: &[&'a str]) -> Vec<&'a str> {
+    let appid = |u: u32| {
+        let a = u % crate::blocklist::PER_USER_RANGE;
+        if (20_000..30_000).contains(&a) { a - 10_000 } else { a }
+    };
+    let mut kept: Vec<(u32, &str)> = Vec::new();
+    for w in want {
+        let Ok(u) = w.parse::<u32>() else { return want.to_vec() };
+        let a = appid(u);
+        if !kept.iter().any(|(e, _)| *e == u || *e == a) {
+            kept.push((u, w));
+        }
+    }
+    kept.into_iter().map(|(_, w)| w).collect()
+}
+
 /// Replace the kernel's `kind` table with `items`, without ever leaving it emptier than
 /// either the old or the new set. One chunk goes as `=`, which the kernel validates and
 /// stages before it swaps. Anything larger, or a replace the kernel refuses, is added
 /// with `+` first and only then are the stale entries removed with `~`: clearing first
 /// opened the cloak for every `nm` spawn of the rebuild, on every sync.
-fn push(nm: &Nm, kind: char, items: &[String], out: &mut Summary) {
+///
+/// `live` is the kernel's table as `nm l g` printed it at the start of this sync. A kind that
+/// already holds what this push would leave, raw or as a normalising engine keeps it, is left
+/// alone. `None` pushes as before.
+fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Summary) {
     let mut want: Vec<&str> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for it in items {
@@ -617,6 +639,20 @@ fn push(nm: &Nm, kind: char, items: &[String], out: &mut Summary) {
         }
         if seen.insert(it.as_str()) {
             want.push(it.as_str());
+        }
+    }
+    let prefix = format!("{kind} ");
+    if let Some(live) = live {
+        let have: std::collections::HashSet<&str> = live
+            .lines()
+            .filter_map(|l| l.strip_prefix(prefix.as_str()))
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .collect();
+        let holds = |set: &[&str]| have.len() == set.len() && set.iter().all(|w| have.contains(w));
+        if holds(&want) || (kind != 'p' && holds(&engine_keeps(&want))) {
+            bump(out, kind, want.len());
+            return;
         }
     }
     if want.is_empty() {
@@ -652,7 +688,6 @@ fn push(nm: &Nm, kind: char, items: &[String], out: &mut Summary) {
     // Stale entries go last. An unreadable table leaves them in place: over-hiding until
     // the next sync, never under-hiding.
     let Ok(live) = nm.ghost_list() else { return };
-    let prefix = format!("{kind} ");
     let stale: Vec<&str> = live
         .lines()
         .filter_map(|l| l.strip_prefix(prefix.as_str()))
@@ -728,6 +763,10 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
     };
     out.ghostable = ghostable.len();
 
+    // Every pass and every mutating verb ends in a sync, and most find nothing changed.
+    let live = nm.ghost_list().ok();
+    let live = live.as_deref();
+
     // An unreadable list is not an empty one. `push` sends the first chunk as `=`, which
     // REPLACES the kernel's table, and sends `-` outright when there is nothing to send --
     // so pushing a set we failed to build is what un-cloaks the device. Skip the push
@@ -751,19 +790,19 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
                         paths.push(e);
                     }
                 }
-                push(nm, 'p', &paths, &mut out);
+                push(nm, 'p', &paths, live, &mut out);
             }
             None => out.extra_unreadable = true,
         }
     }
 
     let uid_strs: Vec<String> = uids.iter().map(u32::to_string).collect();
-    push(nm, 'u', &uid_strs, &mut out);
+    push(nm, 'u', &uid_strs, live, &mut out);
 
     match conceal_uids() {
         Some(conceal) => {
             let strs: Vec<String> = conceal.iter().map(u32::to_string).collect();
-            push(nm, 'c', &strs, &mut out);
+            push(nm, 'c', &strs, live, &mut out);
         }
         None => out.conceal_unreadable = true,
     }
@@ -980,6 +1019,56 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_table_the_kernel_already_holds_is_not_pushed_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("calls");
+        let stub = d.path().join("nm");
+        std::fs::write(&stub, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = super::Nm::with_bin(&stub);
+        let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+        let live = "p /product/etc/a.xml\nu 10001\nu 10002\nc 10003\n";
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+        let mut out = super::Summary::default();
+        super::push(&nm, 'u', &s(&["10002", "10001", "10001"]), Some(live), &mut out);
+        super::push(&nm, 'p', &s(&["/product/etc/a.xml"]), Some(live), &mut out);
+        super::push(&nm, 'c', &s(&["10003"]), Some(live), &mut out);
+        assert_eq!(calls(), "", "an unchanged table spends no nm spawn");
+        assert_eq!((out.uids, out.paths, out.cuids), (2, 1, 1), "and still counts what it holds");
+
+        super::push(&nm, 'u', &s(&["10001"]), Some(live), &mut out);
+        assert_eq!(calls(), "k g u=10001\n", "a smaller set is pushed");
+
+        super::push(&nm, 'c', &[], Some(live), &mut out);
+        assert!(calls().ends_with("k g c-\n"), "an emptied set still clears: {}", calls());
+
+        let before = calls();
+        super::push(&nm, 'p', &[], Some("u 10001\n"), &mut out);
+        assert_eq!(calls(), before, "empty in both is left alone");
+
+        // A normalising engine kept 10001 of this expansion: same table, nothing to push.
+        let exp = s(&["10001", "10002", "20001", "1010001", "1020002"]);
+        super::push(&nm, 'u', &exp, Some("u 10001\nu 10002\n"), &mut out);
+        assert_eq!(calls(), before, "the expansion a normalising engine dedupes is not re-pushed");
+        super::push(&nm, 'u', &exp, Some("u 10001\n"), &mut out);
+        assert!(calls().len() > before.len(), "a missing appid is still pushed");
+
+        super::push(&nm, 'u', &s(&["10002", "10001"]), None, &mut out);
+        assert!(calls().ends_with("k g u=10002\n10001\n"), "an unreadable table pushes: {}", calls());
+    }
+
+    #[test]
+    fn engine_keeps_mirrors_the_kernels_uid_dedupe() {
+        let got = super::engine_keeps(&["10001", "20001", "1010001", "1010002", "10002", "99001"]);
+        // A held 1010002 does not cover 10002: the kernel takes the appid of the new uid only.
+        assert_eq!(got, vec!["10001", "1010002", "10002", "99001"]);
+        assert_eq!(super::engine_keeps(&["x", "10001"]), vec!["x", "10001"], "a non-uid is kept as sent");
     }
 
     #[test]
