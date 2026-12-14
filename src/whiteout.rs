@@ -151,7 +151,8 @@ pub fn add(target: &str, force: bool) -> Result<()> {
     hide(target, force, true)
 }
 
-/// `vfs whiteout`: the refusals `add` makes, applied live only. The next reload prunes it.
+/// `vfs whiteout`: the refusals `add` makes, applied live only and not saved. A reload
+/// normally prunes it.
 pub fn add_live(target: &str) -> Result<()> {
     hide(target, false, false)
 }
@@ -229,7 +230,7 @@ fn hide(target: &str, force: bool, durable: bool) -> Result<()> {
     }
     if !durable {
         nm.whiteout(p)?;
-        println!("ok: {t} hidden until the next reload or reboot");
+        println!("ok: {t} hidden live, not saved (a reload normally drops it)");
         return Ok(());
     }
     let mut list = read()?;

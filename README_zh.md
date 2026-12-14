@@ -54,9 +54,9 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 ## 对应用隐藏
 
-模块文件以注入方式提供，不是挂载（一加 `my_*` 分区除外）。隐藏列表中的应用还会看到原厂文件。
+模块文件以注入方式提供，不是挂载（一加 `my_*` 分区除外）。隐藏列表中的应用还会看到原厂文件。`my_*` 是真实挂载，隐藏列表不覆盖；在 KernelSU 上，由其 DenyList 按应用卸载。
 
-- WebUI → **Hiding**：添加包名、通配符（`*.duckdetector`），或用 **Add detector globs** 一次添加约 50 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
+- WebUI → **Hiding**：添加包名、通配符（`*.duckdetector`），或用 **Add detector globs** 添加 5 个检测器通配符。`nomount uid preset detectors` 会再加上 43 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
 - 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需选择 **Hiding → KernelSU DenyList → Follow**（`nomount uid ksu on`）。
 - Suite 只隐藏它自己提供的内容。root 管理器、Zygisk/LSPosed、属性和 SUSFS 层面的痕迹需要其他工具处理。
 

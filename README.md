@@ -81,11 +81,12 @@ build the engine into a kernel cover 4.9 to 6.18.
 ## Hiding from apps
 
 Module files are injected, not mounted (OnePlus `my_*` partitions excepted). Apps on
-the hide list also get the stock files.
+the hide list also get the stock files. The `my_*` binds are real mounts the hide list
+does not cover; on KernelSU, its DenyList unmounts them per app.
 
 - WebUI → **Hiding**: add a package, a glob (`*.duckdetector`), or **Add detector
-  globs** for about 50 known detectors. One entry covers the app in every user and
-  work profile.
+  globs** for 5 detector globs. `nomount uid preset detectors` adds those plus 43
+  named detectors. One entry covers the app in every user and work profile.
 - Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
   profiles do nothing here until you pick **Hiding → KernelSU DenyList → Follow**
   (`nomount uid ksu on`).
