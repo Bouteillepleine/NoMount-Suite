@@ -9,6 +9,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <linux/securebits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -441,6 +443,24 @@ struct surf {
  * entries zeroes them however resident it is - and it is what gives rollup and
  * PAGEMAP_SCAN anything to report.
  */
+static int reader_uid = -1;
+
+static void reader_enter(void)
+{
+	if (reader_uid < 0)
+		return;
+	if (seteuid((uid_t)reader_uid))
+		fprintf(stderr, "seteuid %d: %s\n", reader_uid, strerror(errno));
+	if (prctl(PR_SET_DUMPABLE, 1))
+		fprintf(stderr, "PR_SET_DUMPABLE: %s\n", strerror(errno));
+}
+
+static void reader_leave(void)
+{
+	if (reader_uid >= 0 && seteuid(0))
+		fprintf(stderr, "seteuid 0: %s\n", strerror(errno));
+}
+
 static int measure(const char *path, const char *needle, struct surf *s)
 {
 	long page = sysconf(_SC_PAGESIZE);
@@ -478,11 +498,13 @@ static int measure(const char *path, const char *needle, struct surf *s)
 	 * first mapping was already torn down - reported 260 KB. Two runs, two different
 	 * baselines, so the arithmetic was not comparable between them.
 	 */
+	reader_enter();
 	s->rollup_before = rollup_rss_kb();
 
 	p = mmap(NULL, s->len, PROT_READ, MAP_PRIVATE, fd, 0);
 	if (p == MAP_FAILED) {
 		fprintf(stderr, "mmap %s: %s\n", path, strerror(errno));
+		reader_leave();
 		close(fd);
 		return -1;
 	}
@@ -515,6 +537,7 @@ static int measure(const char *path, const char *needle, struct surf *s)
 	s->vmpeak = status_field("VmPeak:");
 	s->vmrss = status_field("VmRSS:");
 	s->statm = statm_size();
+	reader_leave();
 
 	munmap(p, s->len);
 	close(fd);
@@ -692,18 +715,25 @@ int main(int argc, char **argv)
 			i += 2;
 			continue;
 		}
+		if (!strcmp(argv[i], "-u") && i + 1 < argc) {
+			reader_uid = atoi(argv[i + 1]);
+			i += 2;
+			continue;
+		}
 		fprintf(stderr, "unknown option %s\n", argv[i]);
 		return 2;
 	}
 	if (i >= argc) {
 		fprintf(stderr,
-			"usage: %s [-c <control-file>] <file-to-map> [maps-needle]\n"
+			"usage: %s [-c <control-file>] [-u <reader-uid>] <file-to-map> [maps-needle]\n"
 			"\n"
 			"  <file-to-map>   a path covered by a /proc/pathhide rule\n"
 			"  -c <control>    an UNCOVERED file, same size, same filesystem.\n"
 			"                  Without it every surface is reported raw and no\n"
 			"                  verdict is possible: a surface that cannot see an\n"
-			"                  unhidden mapping proves nothing about a hidden one.\n",
+			"                  unhidden mapping proves nothing about a hidden one.\n"
+			"  -u <reader-uid> read every surface with this effective uid; root\n"
+			"                  readers are exempt from pathhide.\n",
 			argv[0]);
 		return 2;
 	}
@@ -712,6 +742,10 @@ int main(int argc, char **argv)
 		needle = argv[i + 1];
 	if (!control)
 		control = NULL;
+	if (reader_uid >= 0 && prctl(PR_SET_SECUREBITS, SECBIT_NO_SETUID_FIXUP)) {
+		fprintf(stderr, "PR_SET_SECUREBITS: %s\n", strerror(errno));
+		return 2;
+	}
 
 	/* Discarded warm-up pass.
 	 *

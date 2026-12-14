@@ -18,6 +18,7 @@
 PROBE=${1:-/data/local/tmp/pathhide-probe}
 BIN=${2:-/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount}
 NMC=$(dirname "$BIN")/nm
+READER=${READER:-2000}
 fail=0
 unmeasured=0
 note() { echo "NOTE $*"; }
@@ -172,7 +173,8 @@ else
 fi
 
 echo "== maps spoof: an injected file must not report its backing dev:ino =="
-# Read as root, a caller the rule IS served to: a hidden uid gets the stock file, whose
+# Mapped as root and read as $READER, a caller the rule IS served to and pathhide applies to
+# (root readers are exempt from pathhide): a hidden uid gets the stock file, whose
 # maps row is stock without any spoof. The defect is maps naming the backing file under
 # /data/adb. Stock overlayfs maps a file by its lower inode's dev while stat shows the
 # overlay's, so the dev to expect is the maps row of a stock sibling on the same st_dev.
@@ -183,7 +185,7 @@ SRC=$(printf '%s\n' "$RULE" | sed 's/.* -> //; s/ (public)$//; s/ \[.*//')
 if [ -z "$APK" ] || [ ! -r "$APK" ] || [ ! -x "$PROBE" ]; then
 	um "no readable injected .apk or no probe - maps spoof"
 else
-	out=$("$PROBE" "$APK" "$(basename "$APK")" 2>/dev/null)
+	out=$("$PROBE" -u "$READER" "$APK" "$(basename "$APK")" 2>/dev/null)
 	mrows=$(printf '%s\n' "$out" | sed -n 's/^maps  *//p')
 	mdev=$(printf '%s\n' "$out" | sed -n 's/^mapsdev  *//p')
 	mino=$(printf '%s\n' "$out" | sed -n 's/^mapsino  *//p')
@@ -206,7 +208,7 @@ else
 		CTL=$c; break
 	done
 	cdev=
-	[ -n "$CTL" ] && cdev=$("$PROBE" "$CTL" "$(basename "$CTL")" 2>/dev/null | sed -n 's/^mapsdev  *//p')
+	[ -n "$CTL" ] && cdev=$("$PROBE" -u "$READER" "$CTL" "$(basename "$CTL")" 2>/dev/null | sed -n 's/^mapsdev  *//p')
 	case "$cdev" in
 	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=$smaj; cmin=$smin; cwhat="stat" ;;
 	*) cmaj=$((0x${cdev%%:*})); cmin=$((0x${cdev##*:})); cwhat="stock sibling $CTL" ;;

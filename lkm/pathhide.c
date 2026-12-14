@@ -15,6 +15,8 @@
 #include <linux/version.h>
 #include <linux/percpu_counter.h>
 #include <linux/cpumask.h>
+#include <linux/cred.h>
+#include <linux/uidgid.h>
 #include "pathhide.h"
 
 #ifndef PH_PROC_NAME
@@ -87,13 +89,18 @@ static DEFINE_PER_CPU(char [PATH_MAX], ph_pathbuf);
  * own - two copies of the same substring test, free to drift apart, which is the
  * one thing a cloak with two views must not do.
  */
+bool pathhide_active(void)
+{
+	return READ_ONCE(ph_nrules) != 0 && !uid_eq(current_euid(), GLOBAL_ROOT_UID);
+}
+
 bool pathhide_match_path(const struct path *path)
 {
 	char (*bufp)[PATH_MAX];
 	char *p;
 	bool hit = false;
 
-	if (!path || !path->dentry || !READ_ONCE(ph_nrules))
+	if (!path || !path->dentry || !pathhide_active())
 		return false;
 
 	bufp = get_cpu_ptr(PH_PATHBUF);
@@ -103,11 +110,6 @@ bool pathhide_match_path(const struct path *path)
 	put_cpu_ptr(PH_PATHBUF);
 
 	return hit;
-}
-
-bool pathhide_active(void)
-{
-	return READ_ONCE(ph_nrules) != 0;
 }
 
 bool pathhide_match_file(struct file *file)
@@ -160,7 +162,7 @@ unsigned long pathhide_hidden_vm_pages(struct mm_struct *mm)
 	unsigned long pages = 0;
 	unsigned long rss, total, peak, peak_rss, room, peak_room, slack;
 
-	if (!mm || !READ_ONCE(ph_nrules))
+	if (!mm || !pathhide_active())
 		return 0;
 	if (mmap_read_lock_killable(mm))
 		return 0;

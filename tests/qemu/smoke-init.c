@@ -23,6 +23,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
+#include <linux/securebits.h>
 #include <sys/inotify.h>
 #include <sys/reboot.h>
 #include <sys/resource.h>
@@ -862,13 +864,46 @@ static int map_link(void *at, char *out, size_t outsz)
 	return 0;
 }
 
-/* While any pathhide rule exists every map_files link goes through the redirect: a hidden
- * mapping's reads ENOENT, any other still resolves. */
+static int map_links_as(uid_t uid, void *h, void *v, int *eh, int *ev, char *a, char *b)
+{
+	struct { int eh, ev; char a[PATH_MAX], b[PATH_MAX]; } r = { 1, 1, "", "" };
+	int p[2], st;
+	pid_t pid;
+
+	if (pipe(p))
+		return -errno;
+	pid = fork();
+	if (pid < 0)
+		return -errno;
+	if (pid == 0) {
+		close(p[0]);
+		if (!prctl(PR_SET_SECUREBITS, SECBIT_NO_SETUID_FIXUP) && !setresuid(uid, uid, uid) &&
+		    !prctl(PR_SET_DUMPABLE, 1)) {
+			r.eh = map_link(h, r.a, sizeof(r.a));
+			r.ev = map_link(v, r.b, sizeof(r.b));
+		} else {
+			r.eh = r.ev = -errno;
+		}
+		if (write(p[1], &r, sizeof(r)) != sizeof(r))
+			_exit(1);
+		_exit(0);
+	}
+	close(p[1]);
+	st = read(p[0], &r, sizeof(r)) == sizeof(r) ? 0 : -EIO;
+	close(p[0]);
+	waitpid(pid, NULL, 0);
+	*eh = r.eh;
+	*ev = r.ev;
+	memcpy(a, r.a, PATH_MAX);
+	memcpy(b, r.b, PATH_MAX);
+	return st;
+}
+
 static void map_files_check(void)
 {
-	char a[PATH_MAX] = "", b[PATH_MAX] = "";
+	char a[PATH_MAX] = "", b[PATH_MAX] = "", ra[PATH_MAX] = "", rb[PATH_MAX] = "";
 	void *h = MAP_FAILED, *v = MAP_FAILED;
-	int fh, fv, eh = 1, ev = 1, rc;
+	int fh, fv, eh = 1, ev = 1, reh = 1, rev = 1, rc, cr = -1;
 
 	mkdir("/tmp/ph", 0700);
 	fh = open("/tmp/ph/hidden.bin", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
@@ -879,11 +914,15 @@ static void map_files_check(void)
 	}
 	rc = nm("k", "p", "+/tmp/ph/");
 	if (!rc && h != MAP_FAILED && v != MAP_FAILED) {
-		eh = map_link(h, a, sizeof(a));
-		ev = map_link(v, b, sizeof(b));
+		reh = map_link(h, ra, sizeof(ra));
+		rev = map_link(v, rb, sizeof(rb));
+		cr = map_links_as(2000, h, v, &eh, &ev, a, b);
 	}
-	check("map_files_hidden", !rc && eh == -ENOENT && !ev && !strcmp(b, "/tmp/shown.bin"),
-	      "rule rc %d, hidden link %d %s, shown link %d %s", rc, eh, a, ev, b);
+	check("map_files_root_exempt", !rc && !reh && !strcmp(ra, "/tmp/ph/hidden.bin") && !rev &&
+	      !strcmp(rb, "/tmp/shown.bin"),
+	      "rule rc %d, hidden link %d %s, shown link %d %s", rc, reh, ra, rev, rb);
+	check("map_files_hidden", !rc && !cr && eh == -ENOENT && !ev && !strcmp(b, "/tmp/shown.bin"),
+	      "rule rc %d, uid 2000 child %d, hidden link %d %s, shown link %d %s", rc, cr, eh, a, ev, b);
 	nm("k", "p", "-");
 	if (h != MAP_FAILED)
 		munmap(h, 4096);
