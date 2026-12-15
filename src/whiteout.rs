@@ -251,11 +251,11 @@ fn hide(target: &str, force: bool, durable: bool) -> Result<()> {
             Ok(())
         }
         Err(e) if listed => Err(e.context(format!(
-            "{t} is listed, but applying it FAILED - the path is still visible"
+            "{t} is listed, but applying it FAILED"
         ))),
         Err(e) => Err(e.context(format!(
-            "saved {t} to the durable list, but applying it now FAILED - the path is still \
-             visible until the next reboot"
+            "saved {t} to the durable list, but applying it now FAILED - it applies at the \
+             next reboot"
         ))),
     }
 }

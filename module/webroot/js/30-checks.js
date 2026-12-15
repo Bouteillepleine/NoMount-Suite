@@ -641,7 +641,7 @@
       if (noEntry && !off) {
         const nr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
           '[ -n "$b" ] && [ "$(/system/bin/cat /data/adb/nomount/mountpass.ts 2>/dev/null)" != "$b" ] ' +
-          "&& echo 1 $(/system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0");
+          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0");
         const out = ((nr && nr.stdout) || "").trim().split(/\s+/);
         now = out[0] === "1";
         // Another metamodule in the slot looks exactly like a manager without support.

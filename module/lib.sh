@@ -283,9 +283,9 @@ nm_lkm_boot_load() {
     # before the counter trips with a reason that says nothing about the installer.
     if [ -f "$NMDIR/.install-insmod" ]; then
         _ii=$(cat "$NMDIR/.install-insmod" 2>/dev/null)
-        rm -f "$NMDIR/.install-insmod"
+        [ -e "$NMDIR/disabled" ] && rm -f "$NMDIR/.install-insmod"
         if [ ! -e "$NMDIR/disabled" ]; then
-            touch "$NMDIR/disabled" 2>/dev/null
+            touch "$NMDIR/disabled" 2>/dev/null && rm -f "$NMDIR/.install-insmod"
             {
                 echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
                 echo "reason=the installer's live load of the engine module never finished ($_ii) - the kernel most likely crashed loading it"
@@ -592,9 +592,7 @@ nm_guard_soft_loop() {
     for _gk in p u c; do
         nmto 5 "$NM_BIN" k g "${_gk}-" >/dev/null 2>&1
     done
-    nmto 10 "$NM_BIN" l p 2>/dev/null | while IFS= read -r _phr; do
-        [ -n "$_phr" ] && nmto 5 "$NM_BIN" k p "~$_phr" >/dev/null 2>&1
-    done
+    nmto 5 "$NM_BIN" k p - >/dev/null 2>&1
     unset _gk
     # A bind-served file is a real mount, not a rule, so clear leaves it in place.
     if [ -x "${BIN:-}" ]; then
@@ -646,6 +644,7 @@ nm_guard_armed() {
 # ksud points /data/adb/metamodule at whichever was flashed last and never calls the
 # other's metamount.sh, which looks exactly like a manager without metamodule support.
 nm_metamodule_holder() {
+    [ -L /data/adb/metamodule ] || return 0
     _mmh=$(readlink -f /data/adb/metamodule 2>/dev/null)
     _mmh=${_mmh##*/}
     [ -n "$_mmh" ] && [ "$_mmh" != meta-nomount ] && echo "$_mmh"

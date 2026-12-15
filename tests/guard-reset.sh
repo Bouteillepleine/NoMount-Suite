@@ -210,7 +210,16 @@ _ob=$NM_BIN; NM_BIN="$WORK/fake-nm"
 check "a third restart parks it" "$(soft 4)" "parked"
 NM_BIN=$_ob
 check "  and empties all three ghost tables" "$(grep -cxE 'k g [puc]-' "$FAKE_NM_LOG")" "3"
-check "  and deletes each maps-cloak rule as listed" "$(grep -cxE 'k p ~/data/(x/|y z/)' "$FAKE_NM_LOG")" "2"
+check "  and clears the maps cloak in one call" "$(grep -cx 'k p -' "$FAKE_NM_LOG") $(grep -c '^k p ~' "$FAKE_NM_LOG")" "1 0"
+
+echo
+echo "an installer insmod that never returned, on a /data that refuses the park"
+fresh; : > "$MODDIR/lkm-load.sh"
+echo "build abc on 6.1.0" > "$NMDIR/.install-insmod"
+mkdir -p "$WORK/notouch"; printf '#!/bin/sh\nexit 1\n' > "$WORK/notouch/touch"; chmod +x "$WORK/notouch/touch"
+( PATH="$WORK/notouch:$PATH"; nm_lkm_boot_load >/dev/null 2>&1; nm_lkm_boot_load >/dev/null 2>&1; echo "$?" > "$WORK/ii.rc" )
+check "keeps the marker, so a later entry this boot does not load the module" \
+	"$(cat "$WORK/ii.rc") $([ -e "$NMDIR/.install-insmod" ] && echo left || echo gone) $(tripped)" "0 left armed"
 
 echo
 echo "an installer insmod that never returned"
