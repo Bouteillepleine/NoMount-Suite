@@ -623,7 +623,6 @@
   .banner[hidden] { display: none; }
   .banner .btns { margin-top: 10px; }
   .banner .kgn { margin-top: 6px; font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; opacity: .85; }
-  .banner .kgx { margin-top: 8px; font-size: 11.5px; opacity: .85; }
   .subsec .banner { margin: 10px 0 0; }
   .tag[tabindex]:focus-visible, .files.status[tabindex]:focus-visible, .tip[tabindex]:focus-visible {
     outline: 2px solid var(--pri); outline-offset: 2px; border-radius: 6px;
@@ -875,6 +874,10 @@
   html[data-theme="light"] button.act,
   html[data-theme="light"] .uidbar input { background: var(--sc-hi); }
   html[data-theme="light"] .card.out .frow { background: #ffffff; }
+  /* a row's button stands off its row, as in dark: light's button.act is the row's own grey */
+  html[data-theme="light"] .frow button.act,
+  html[data-theme="light"] .mrow button.act { background: var(--sc-max); box-shadow: inset 0 0 0 1px var(--outlv); }
+  html[data-theme="light"] .card.out .frow button.act { background: var(--sc-hi); }
   html[data-theme="light"] button.act:hover { background: #dfe5f3; }
   html[data-theme="light"] .usrow.on { background: var(--pri-c); }
   html[data-theme="light"] .bx { background: rgba(16,26,48,0.06); }

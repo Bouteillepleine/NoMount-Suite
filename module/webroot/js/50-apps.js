@@ -456,8 +456,9 @@
 
   // Apps the user set to "Umount modules" in KernelSU that this Suite hides from nobody: Follow
   // is off by default, so on a fresh install this is the usual "my bank still sees modules".
+  // Not under KernelSU's global umount: that sets nearly every app, so the list is no choice.
   function ksuGap() {
-    if (!KSU_ROWS || GUARD_TRIPPED === true || ENGINE_LIVE === false) return [];
+    if (!KSU_ROWS || KSU_GLOBAL || GUARD_TRIPPED === true || ENGINE_LIVE === false) return [];
     return KSU_ROWS.filter(function (x) {
       return x.state === "not hidden" && UID_TARGET_RE.test(x.pkg) && x.pkg.indexOf("*") < 0 &&
         !(HIDE_NAMES && HIDE_NAMES.has(x.pkg));
@@ -479,9 +480,8 @@
         names +
         `<div class="btns u-wrap"><button class="act primary u-btn-tight" data-act="ksuAddGap">` +
         (n === 1 ? "Add this app" : "Add these " + n + " apps") + `</button>` +
-        (KSU_GLOBAL ? "" : `<button class="act u-btn-tight" data-act="setKsuSource" data-arg="on">Follow KernelSU</button>`) +
-        `</div>` +
-        (KSU_GLOBAL ? `<div class="kgx">Follow is not offered: KernelSU’s global “umount modules by default” is on, so following would hide from nearly every app.</div>` : "");
+        `<button class="act u-btn-tight" data-act="setKsuSource" data-arg="on">Follow KernelSU</button>` +
+        `</div>`;
     });
   }
   async function ksuAddGap(btn) {
@@ -491,8 +491,6 @@
       gap.length === 1 ? "Hide from " + gap[0] + "?" : "Hide from these " + gap.length + " apps?",
       "Each one is added to your hide list, the same as Hide from app. They see the stock ROM, so " +
       "your module changes don't apply inside them." +
-      (KSU_GLOBAL ? " KernelSU's global “umount modules by default” is on, so this is nearly " +
-                    "every app on the phone." : "") +
       (gap.length > 1 ? "\n\n" + gap.join("\n") : ""),
       gap.length === 1 ? "Hide" : "Hide all " + gap.length, "ok"))) return;
     const done = busy(btn, "Hiding...");

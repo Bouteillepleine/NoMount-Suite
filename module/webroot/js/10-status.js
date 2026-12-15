@@ -328,10 +328,11 @@
     if (seTell) tells.push("SELinux " + se);
 
     // sucompat is KernelSU answering `su` from inside the kernel, so there is no su file to find.
-    $("mSu").innerHTML = kv.done !== "1" ? 'not measured <small>probe did not run</small>'
-      : noKsud ? 'not measured <small>no KernelSU-family manager here</small>'
-      : sucompat ? 'built into kernel <small>no su file to find</small>'
-      : 'not from the kernel <small>KernelSU sucompat is off</small>';
+    // A half-width tile fits about 10 characters of the phone's monospace.
+    $("mSu").innerHTML = kv.done !== "1" ? 'unknown <small>probe did not run</small>'
+      : noKsud ? 'unknown <small>no KernelSU-family manager here</small>'
+      : sucompat ? 'in kernel <small>no su file to find</small>'
+      : 'off <small>KernelSU sucompat is off</small>';
 
     const rows = [
       sucompat ? { k: "su", v: "built into kernel", t: "vfs" }

@@ -445,8 +445,6 @@
     "Apps set to “Umount modules” in KernelSU": "在 KernelSU 中设为“卸载模块”的应用",
     "Add this app": "添加此应用",
     "Follow KernelSU": "跟随 KernelSU",
-    "Follow is not offered: KernelSU’s global “umount modules by default” is on, so following would hide from nearly every app.":
-      "未提供“跟随”：KernelSU 的全局“默认卸载模块”已开启，跟随会对几乎所有应用隐藏。",
     "Hide": "隐藏",
     "Restart app": "重启应用",
     "Restart these apps": "重启这些应用",
@@ -536,10 +534,10 @@
       "<b>快照</b>把今天的指纹固定为基线。<b>校验</b>会将当前系统与之比对。<b>导出</b>会把问题报告 zip 写入 <code>/sdcard/Download</code>。",
     "Report, fingerprint, rules, mount table, as one zip to attach to an issue. For most reports, <b>Copy report</b> above and paste it is enough.":
       "报告、指纹、规则、挂载表，打包成一个 zip 附到 issue 中。多数情况下，用上面的<b>复制报告</b>再粘贴就够了。",
-    "not measured <small>probe did not run</small>": "未测量 <small>探测未运行</small>",
-    "not measured <small>no KernelSU-family manager here</small>": "未测量 <small>此处没有 KernelSU 系管理器</small>",
-    "built into kernel <small>no su file to find</small>": "内置于内核 <small>没有可被发现的 su 文件</small>",
-    "not from the kernel <small>KernelSU sucompat is off</small>": "不是来自内核 <small>KernelSU sucompat 已关闭</small>",
+    "unknown <small>probe did not run</small>": "未知 <small>探测未运行</small>",
+    "unknown <small>no KernelSU-family manager here</small>": "未知 <small>此处没有 KernelSU 系管理器</small>",
+    "in kernel <small>no su file to find</small>": "内置于内核 <small>没有 su 文件</small>",
+    "off <small>KernelSU sucompat is off</small>": "关闭 <small>KernelSU sucompat 已关闭</small>",
     "There are no mounts because there is nothing being served. This card cannot say anything about how you look to an app until the engine answers. Open <b>Checks</b>.":
       "没有挂载，是因为没有提供任何内容。在引擎应答之前，此卡片无法判断你在应用眼中的样子。请打开<b>检查</b>。",
     "None of the readings on this card ran here, so this says nothing either way - it is not a clean result. This is usually a shell with no <code>PATH</code>. The check in Checks runs outside this page and measures the same thing.":
@@ -673,9 +671,8 @@
   P(/^Hide from these (\d+) apps\?$/, "对这 $1 个应用隐藏？");
   P(/^Hide from (\S+)\?$/, "对 $1 隐藏？");
   P(/^Hide all (\d+)$/, "全部隐藏（$1 个）");
-  P(/^Each one is added to your hide list, the same as Hide from app\. They see the stock ROM, so your module changes don't apply inside them\.( KernelSU's global “umount modules by default” is on, so this is nearly every app on the phone\.)?( .*)?$/,
-    (m, g, list) => "每个应用都会加入你的隐藏列表，与“对应用隐藏”相同。它们会看到原厂 ROM，所以你的模块改动在它们内部不生效。" +
-      (g ? "KernelSU 的全局“默认卸载模块”已开启，所以这几乎是手机上的所有应用。" : "") +
+  P(/^Each one is added to your hide list, the same as Hide from app\. They see the stock ROM, so your module changes don't apply inside them\.( .*)?$/,
+    (m, list) => "每个应用都会加入你的隐藏列表，与“对应用隐藏”相同。它们会看到原厂 ROM，所以你的模块改动在它们内部不生效。" +
       (list ? "\n\n" + list.trim().split(" ").join("\n") : ""));
   P(/^(\S+) is hidden$/, "$1 已隐藏");
   P(/^(\d+) apps are hidden$/, "$1 个应用已隐藏");

@@ -126,8 +126,8 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
   globs** for 5 detector globs. `nomount uid preset detectors` adds those plus 43
   named detectors. One entry covers the app in every user and work profile.
 - Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
-  profiles do nothing here until you pick **Hiding → KernelSU DenyList → Follow**
-  (`nomount uid ksu on`).
+  profiles do nothing here until you pick **Follow** under **Hiding → Apps set to
+  “Umount modules” in KernelSU** (`nomount uid ksu on`).
 - The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
   SUSFS-level traces are other tools' job.
 
@@ -139,7 +139,8 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
    module is part of the counted boot, so a kernel that panics on it parks the same way.
    If the installer's own test load took the phone down, the next boot comes up parked.
 2. **Volume Down** is your root manager's own safe mode, which turns every module off.
-   On KernelSU, press it three times during boot.
+   On KernelSU and APatch, press it three times early in boot. On Magisk, hold it for
+   3 s. KernelSU's late-load mode has no safe mode.
 3. If adb answers with root, park it by hand:
 
    ```sh
@@ -181,9 +182,11 @@ echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 - **Two modules, one file.** The module whose id sorts last serves it, and a file wins
   over another module's deletion of it. `nomount check` lists each case as "target
   claimed twice", and `nomount plan` marks it `COLLIDED`.
-- **Boot time limit on KernelSU.** KernelSU 3.3.1 and later stop waiting after 35 s
-  for post-fs-data and post-mount together, and the boot goes on. A mount pass still
-  running then can finish after apps start. Each line of
+- **Boot time limit on KernelSU.** KernelSU 3.3.1 and later give post-fs-data and
+  post-mount scripts 35 s in all, then let the boot go on. KernelSU waits for the mount
+  pass itself however long it takes, but that time counts toward the 35 s, so after a
+  slow pass the step that takes over other modules' script mounts can finish after apps
+  start. Each line of
   `/data/adb/nomount/boot.log` has a timestamp, so you can see how long it took. In
   KernelSU's late-load mode the pass runs after boot, so apps start before anything
   is served. The Suite does not detect either case yet.
