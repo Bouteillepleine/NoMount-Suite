@@ -92,25 +92,6 @@ rm -f "$NMDIR/disabled"; boot foreground; boot foreground; boot foreground
 check "a second park keeps the first record as incident.1" "$([ -s "$NMDIR/incident.1" ] && echo kept || echo lost)" "kept"
 
 echo
-echo "Volume Up at boot"
-mkdir -p "$WORK/volbin"
-printf '#!/bin/sh\n[ "$1 $2" = "guard volup" ] && [ -e "%s/held" ]\n' "$WORK" > "$WORK/volbin/nomount"
-chmod 0755 "$WORK/volbin/nomount"
-_savebin=${BIN-}; BIN="$WORK/volbin/nomount"
-volboot() { n=$((n + 1)); echo "boot-$n-$$" > "$NM_BOOT_ID"; nm_volup_park; nm_guard_bump test; }
-fresh; boot foreground; touch "$WORK/held"; volboot
-check "held: parks this boot" "$(tripped)" "tripped"
-check "  without counting it" "$(cat "$NMDIR/bootcount")" "1"
-check "  and says why" "$(sed -n 's/^reason=//p' "$NMDIR/incident.log")" \
-	"parked by Volume Up for one boot - the next boot serves again"
-rm -f "$WORK/held"; volboot
-check "the boot after serves again" "$(tripped)" "armed"
-check "  counting from where it was" "$(cat "$NMDIR/bootcount")" "2"
-fresh; boot foreground; boot foreground; boot foreground; touch "$WORK/held"; volboot; rm -f "$WORK/held"; volboot
-check "a park it did not make stays" "$([ -e "$NMDIR/disabled.once" ] && echo once || tripped)" "tripped"
-BIN=$_savebin; [ -n "$BIN" ] || unset BIN; rm -f "$WORK/held"
-
-echo
 echo "the crash hint"
 onetomb() { printf 'Cmdline: zygote64\npid: 1, tid: 1, name: main  >>> zygote64 <<<\nbacktrace:\n%s\n\nmemory map:\n' "$1" > "$WORK/onetomb"; }
 onetomb "      #00 pc 000000734761a8d8  <unknown>

@@ -340,32 +340,6 @@ nm_set_bin() {
     export NM_BIN
 }
 
-# Volume Up held as post-fs-data runs parks the Suite for this boot only, to answer "is it
-# the Suite?" without recovery or two failed boots. The boot after unparks by itself. Never
-# lifts a park it did not make. Vol-Down stays the managers' safe mode.
-nm_volup_park() {
-    _vb=$(cat "$NM_BOOT_ID" 2>/dev/null)
-    [ -n "$_vb" ] || return 0
-    if [ -f "$NMDIR/disabled.once" ] && [ "$(cat "$NMDIR/disabled.once" 2>/dev/null)" != "$_vb" ]; then
-        rm -f "$NMDIR/disabled.once" "$NMDIR/disabled"
-        nmlog "the one-boot park from Volume Up is over - serving again"
-    fi
-    if [ ! -e "$NMDIR/disabled" ] && [ -x "$BIN" ] && "$BIN" guard volup 2>/dev/null; then
-        echo "$_vb" > "$NMDIR/disabled.once"
-        touch "$NMDIR/disabled"
-        {
-            echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
-            echo "reason=parked by Volume Up for one boot - the next boot serves again"
-            echo "kernel=$(uname -r)"
-            echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
-        } > "$NMDIR/incident.nm$$" 2>/dev/null
-        nm_incident_rotate
-        mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
-        nmlog "⏸ Volume Up held at boot - parked for this boot only, nothing is served"
-    fi
-    unset _vb
-}
-
 # Load the engine module on a kernel that does not carry NoMount built in.
 # This is called from post-fs-data.sh BEFORE the metamodule early-exit, because
 # post-fs-data.sh runs for every enabled module while metamount.sh only runs if
@@ -611,11 +585,6 @@ nm_guard_arm() {
     unset _f
     _gid=$(cat "$NM_BOOT_ID" 2>/dev/null)
     if [ -n "$_gid" ] && [ "$(cat "$NMDIR/guard.ts" 2>/dev/null)" = "$_gid" ]; then
-        unset _gid
-        return 0
-    fi
-    # Parked by Volume Up: the Suite serves nothing this boot, so the boot says nothing about it.
-    if [ -n "$_gid" ] && [ "$(cat "$NMDIR/disabled.once" 2>/dev/null)" = "$_gid" ]; then
         unset _gid
         return 0
     fi

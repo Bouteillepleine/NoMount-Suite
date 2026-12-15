@@ -108,15 +108,14 @@
 ## 卡开机时
 
 1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。使用 `01_` ZIP 时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
-2. 想确认是否由 Suite 引起，可在开机时按住**音量加**键。这次启动 Suite 处于停用状态，不注入任何内容；下次启动恢复正常。按键只在开机早期、开机动画出现前读取一次：从开机 logo 出现后立即按住，直到开机动画开始。不要在按电源键时按住它，一加手机上这样会进入 fastboot。
-3. **音量减**键是 root 管理器自带的安全模式，会关闭所有模块。在 KernelSU 上，开机时连按三次。
-4. 如果 adb 可用且有 root，手动停用：
+2. **音量减**键是 root 管理器自带的安全模式，会关闭所有模块。在 KernelSU 上，开机时连按三次。
+3. 如果 adb 可用且有 root，手动停用：
 
    ```sh
    adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
    ```
 
-5. 在能读取 /data 的 Recovery（TWRP、OrangeFox）终端中执行同样的 `mkdir` 和 `touch`。一加原厂 Recovery 无法读取 /data。
+4. 在能读取 /data 的 Recovery（TWRP、OrangeFox）终端中执行同样的 `mkdir` 和 `touch`。一加原厂 Recovery 无法读取 /data。
 
 ### 自动停用之后
 
