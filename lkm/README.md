@@ -1,21 +1,32 @@
 # NoMount as a loadable kernel module (LKM)
 
-**Read this before you flash it.** This variant is worse at the one thing the
-Suite exists to do. It is here because it is occasionally the only option, not
-because it is the recommended one.
+This is the engine the `01_` zip loads at boot on a kernel without NoMount built
+in. It is built from the same engine source as the in-tree build and serves the
+same rules. A module cannot patch the kernel's own code, though, so some of its
+cloaks reach less. If you can build your kernel, the in-tree engine avoids the
+costs below.
+
+Against the in-tree build, in short:
+
+- It is a discrete kernel object, and removes itself from `/proc/modules`,
+  `/sys/module` and `/proc/kallsyms` by default (point 1).
+- The maps cloak misses `VmSize`/`statm` totals, `map_files/` entries,
+  `smaps_rollup` and `PROCMAP_QUERY` (point 3).
+- It needs kprobes and kallsyms.
+- It compiles on ten kernel versions; the module ships for the eight GKI KMIs,
+  each load-tested in CI.
 
 ## What it costs
 
-**1. `lsmod` names it.** A loadable module is listed in `/proc/modules`, which is
-world-readable on most Android builds. The whole premise of NoMount is that
-`/proc/mounts` stays byte-identical to stock so there is no mount gap to find - 
-and this variant answers that by adding a *module* gap instead. Anything that
-greps `/proc/modules` finds it in one read, with no analysis and no root. The
-in-tree build has no such surface: the engine is part of the kernel image and
-appears nowhere as a discrete object.
+**1. A module is a discrete object (hidden by default).** A loadable module is
+listed in `/proc/modules`, which is world-readable on most Android builds, and
+also has a `/sys/module` directory and symbols in `/proc/kallsyms`. Left there,
+anything that greps `/proc/modules` finds it in one read, with no analysis and no
+root. The in-tree build has no such surface: the engine is part of the kernel
+image and appears nowhere as a discrete object.
 
-`nm_hide.c` takes the module out of `/proc/modules`, `/sys/module` and
-`/proc/kallsyms` once it is up, which closes those three for every reader
+So by default `nm_hide.c` takes the module out of `/proc/modules`, `/sys/module`
+and `/proc/kallsyms` once it is up, which closes those three for every reader
 including root, at the cost of `rmmod` no longer being able to find it
 (`insmod nomount.ko hide=0` keeps it listed and unloadable). The guards print
 their "armed" lines only on a `hide=0` build, because on a hiding one those
@@ -24,7 +35,7 @@ unlinks itself - three readers closed and a fourth left open. Warnings still
 print either way: they fire when an arm did NOT come up, and then the name in
 the log is what lets you find out why.
 
-You can rename the module, and the name is the only thing renaming changes. A
+With `hide=0` you can rename the module, and the name is the only thing renaming changes. A
 scanner that lists modules and compares against a known-good set for the device
 still sees one that should not be there.
 
@@ -68,7 +79,8 @@ present on every supported GKI KMI (checked against each `System.map`), and if
 registration ever fails the module logs it and carries on with paths redirected
 and maps un-spoofed, rather than failing to load.
 
-It compiles on all ten kernel versions. On a phone, the maps spoof, the xattr
+It compiles on ten kernel versions, 4.9 to 6.18 (`lkm-build.yml`), and the `01_`
+zip ships it for eight GKI KMIs, 5.10 to 6.18. On a phone, the maps spoof, the xattr
 guard and the self-hide were measured on an OP15 (6.12) in October. In CI the
 `lkm-smoke` job of `build.yaml` loads every shipped module with ko-loader on
 Google's own GKI build of its KMI under qemu and runs the engine checks there.
@@ -203,7 +215,7 @@ even where the module copy is smaller. A directory the engine creates keeps its 
 last gave a served caller, and from the stock `i_size` for a hidden one; two served
 callers whose rules are scoped differently share that one value.
 
-## When it is still the right choice
+## When it is the right choice
 
 - A kernel you cannot rebuild, where in-tree is not on the table at all.
 - Bring-up and bisecting: `insmod` / `rmmod` beats a flash-and-reboot cycle when
@@ -220,9 +232,9 @@ If you *can* build the kernel, build it in-tree. See the repository root readme.
 
 | | surface it adds |
 | :--- | :--- |
-| **in-tree** (`CONFIG_NOMOUNT=y`) | none - this is the supported build |
+| **in-tree** (`CONFIG_NOMOUNT=y`) | none |
 | **KPM** (`kpm/`, on the `KPM` branch - not on `main`) | a KernelPatch module; no `lsmod` entry, and the same maps spoof through KernelPatch hooks. Capped at kernel 6.6 and older by KernelPatch itself, and it bootlooped every OP15 ReSukiSU build it was tried on. Listed for completeness; it is not a recommendation, and the branch is parked |
-| **LKM** (here) | `/proc/modules` - the maps spoof works, via kprobes |
+| **LKM** (here) | none in `/proc/modules`, `/sys/module` or kallsyms by default (`hide=0` keeps it listed); the maps spoof works, via kprobes; the maps cloak misses the readers in point 3 |
 
 ## Building
 

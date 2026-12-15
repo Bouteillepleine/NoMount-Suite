@@ -8,12 +8,38 @@
 
 **[English](README.md)** | 简体中文
 
-> 本页仅为简要说明。命令、规则作用范围与自行构建等完整内容，以 [英文 README](README.md) 为准。
+> 本页与英文 README 内容一致；如有出入，以英文版为准。
 
 无需任何挂载即可加载 root 模块（包括 RRO 覆盖层）。不使用 `overlayfs`，也不使用 `tmpfs`：由内核引擎 **Prism** 重定向 VFS 查找，`/proc/mounts` 中不会出现任何挂载。本模块是一个元模块（metamodule）。
 
+- 不需要按应用卸载挂载：任何应用都看不到挂载（一加 `my_*` 分区除外），隐藏列表中的应用读到的是原厂文件。
+- 其他模块对文件的绑定挂载会被接管：改由引擎提供，再卸载原挂载。
+- `nomount check` 在你的手机上实测应用能看到什么。无法执行的检查显示为 UNMEASURED，而不是 PASS。
+- 开机循环保护在连续两次启动失败或 system_server 崩溃循环后自动停用 Suite，并记录原因。
+
+不提供回退方案：没有引擎时不提供任何内容，也不会改用 OverlayFS 或 Magic Mount。
+
 > [!NOTE]
 > **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。`nomount export` 可生成诊断包，隐藏列表会被脱敏。
+
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/status.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/status.jpg" width="155" alt="Status"></a></td>
+    <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/hiding.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/hiding.jpg" width="155" alt="Hiding"></a></td>
+    <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/rules.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/rules.jpg" width="155" alt="Rules"></a></td>
+    <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/diagnostics.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/diagnostics.jpg" width="155" alt="Checks"></a></td>
+    <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/duckdetector.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/duckdetector.jpg" width="155" alt="Duck Detector"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Status</b></sub></td>
+    <td align="center"><sub><b>Hiding</b></sub></td>
+    <td align="center"><sub><b>Rules</b></sub></td>
+    <td align="center"><sub><b>Checks</b></sub></td>
+    <td align="center"><sub><b>Duck Detector</b></sub></td>
+  </tr>
+</table>
+
+<sub>WebUI 截图由示例数据渲染（<code>scripts/webui-harness.py readme</code>）。Duck Detector 截图为 build 1119（2026-11-23），设备为一加 15，引擎编译进内核，Duck Detector 在隐藏列表中。它反映的是这台手机上整套 root 环境的结果，而不只是 Suite。</sub>
 
 ## 安装
 
@@ -22,18 +48,28 @@
 
 | 你的内核 | ZIP |
 | :--- | :--- |
-| 一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) _NMS 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核 | `00_NoMount-Module` |
+| 一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核 | `00_NoMount-Module` |
 | 其他内核，或不确定 | `01_NoMount-Module-LKM`：开机时以内核模块加载引擎（android12-5.10 至 android17-6.18）；内核自带引擎时直接使用内核的 |
 
    `01_` ZIP 需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
-3. 在管理器中刷入，查看安装日志的最后几行，然后重启。重启后在 root shell 中检查：
+3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
+4. 检查是否生效。在 WebUI 中，**Status** 应显示 **Active** 和 **Nothing found**。在 root shell 中：
 
-```sh
-alias nomount=/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount
-nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
-```
+   ```sh
+   nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
+   ```
 
-需要 arm64，以及 KernelSU（或其分支）或 Magisk。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
+   在 KernelSU 和 APatch 上，首次启动后 `nomount` 已在 root 的 `PATH` 中。在 Magisk 上请使用完整路径：`/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount`。
+
+| 检查结果 | 含义 |
+| :--- | :--- |
+| `FAIL` | 有问题。先看这一行；如果它没指出你能自己解决的原因，请[反馈问题](#反馈问题)。 |
+| `REBOOT` | 某项更改要到下次启动才完成。重启后再检查一次。 |
+| `WARN` | 值得一看。这一行会说明发现了什么。 |
+| `UNMEASURED` | 这项检查在本机无法执行。不算通过。 |
+| `NOTE`、`N/A` | 仅供参考。 |
+
+需要 arm64，以及 KernelSU（或其分支）、APatch 或 Magisk。KernelSU 和 APatch 需要支持元模块的版本。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
 
 ### 支持的内核
 
@@ -52,6 +88,15 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 `00_` ZIP 不含模块。将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
 
+| | 编译进内核 | 引擎模块（`01_` ZIP） |
+| :--- | :--- | :--- |
+| 需要 | 以 `CONFIG_NOMOUNT=y` 编译的内核 | kprobes 和 kallsyms |
+| 引擎更新 | 刷入重新编译的内核 | 随 Suite 更新提供，重启后生效 |
+| 是否显示为内核模块 | 否 | 否：加载后会从 `/proc/modules`、`/sys/module` 和 kallsyms 中移除自己 |
+| maps 隐藏未覆盖 | - | `VmSize`/`statm` 统计、`map_files/` 条目、`smaps_rollup` |
+
+详情见 [`lkm/README.md`](lkm/README.md)（英文）。
+
 ## 对应用隐藏
 
 模块文件以注入方式提供，不是挂载（一加 `my_*` 分区除外）。隐藏列表中的应用还会看到原厂文件。`my_*` 是真实挂载，隐藏列表不覆盖；在 KernelSU 上，由其 DenyList 按应用卸载。
@@ -62,26 +107,75 @@ nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
 
 ## 卡开机时
 
-1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。使用 `01_` ZIP 时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。
-2. 如果 adb 可用且有 root，手动停用：
+1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。使用 `01_` ZIP 时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
+2. 想确认是否由 Suite 引起，可在开机时按住**音量加**键。这次启动 Suite 处于停用状态，不注入任何内容；下次启动恢复正常。按键只在开机早期、开机动画出现前读取一次：从开机 logo 出现后立即按住，直到开机动画开始。不要在按电源键时按住它，一加手机上这样会进入 fastboot。
+3. **音量减**键是 root 管理器自带的安全模式，会关闭所有模块。在 KernelSU 上，开机时连按三次。
+4. 如果 adb 可用且有 root，手动停用：
 
    ```sh
    adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
    ```
 
-3. 在能读取 /data 的 Recovery（TWRP、OrangeFox）终端中执行同样的 `mkdir` 和 `touch`。一加原厂 Recovery 无法读取 /data。
+5. 在能读取 /data 的 Recovery（TWRP、OrangeFox）终端中执行同样的 `mkdir` 和 `touch`。一加原厂 Recovery 无法读取 /data。
 
 ### 自动停用之后
 
-重新启用前不会注入任何内容。`nomount guard status` 显示停用原因，完整记录在 `/data/adb/nomount/incident.log`（WebUI：**Checks → Copy incident**），请先复制保存。然后在 **Checks → Bootloop guard** 重新启用，或使用操作按钮（Magisk：点一次查看原因，15 秒内再点一次重新启用），或在 root shell 中执行以下命令，然后重启：
+重新启用前不会注入任何内容。`nomount guard status` 显示停用原因，完整记录在 `/data/adb/nomount/incident.log`，请先复制保存（WebUI：**Checks → Copy incident**）。然后重新启用并重启：在 **Checks → Bootloop guard** 中操作，或使用操作按钮（点一次查看原因，15 秒内再点一次重新启用），或在 root shell 中执行：
 
 ```sh
 nomount guard rearm
 ```
 
+重新启用会把启动计数设为 1，而不是 0。如果问题确实出在 Suite，再失败一次启动就会再次停用；顺利完成的启动会像以前一样清零计数。也可以在 adb 或 Recovery 中手动执行：
+
+```sh
+echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
+```
+
+## 限制
+
+- **没有回退方案。** 没有引擎时不提供任何内容。此时安装程序最后会显示“INSTALLED BUT INACTIVE”。
+- **一个隐藏列表覆盖全部内容。** 没有可保存的“按模块指定应用”列表。要停止提供某个模块，在管理器中关闭它，然后在 **Status** 中点 **Reload**；它在 `my_*` 上的文件要等重启后才撤下。如果想让模块保持启用（它的脚本照常运行）但不由 Suite 提供，运行 `nomount module skip <id>`，然后 Reload。`nomount module list` 显示该列表，它保存在 `/data/adb/nomount/blocklist`。
+- **两个模块提供同一个文件。** 由 ID 排序靠后的模块提供；一个模块提供的文件优先于另一个模块对它的删除。`nomount check` 会把每处冲突列为“target claimed twice”，`nomount plan` 中标为 `COLLIDED`。
+- **KernelSU 的开机时间限制。** KernelSU 3.3.1 及以后版本对 post-fs-data 和 post-mount 两个阶段合计最多等待 35 秒，之后继续开机。届时仍在运行的挂载流程可能在应用启动后才完成。`/data/adb/nomount/boot.log` 每行都带时间戳，可据此查看用时。在 KernelSU 的 late-load 模式下，该流程在开机后才运行，应用会在任何内容提供之前启动。Suite 目前还不能检测这两种情况。
+- **Magisk。** 除非模块带有 `skip_mount` 文件（Suite 同样会跳过这类模块），Magisk 会在应用启动前自行挂载每个模块的文件。这些是真实挂载。开机后 Suite 会接管能接管的部分，剩余的显示在 **Status → Real mounts**。尚未在 Magisk 手机上测试。
+
 ## 常用命令
 
-WebUI 可完成全部操作。Shell 中：`nomount check`、`reload`、`uid block <包名>`、`whiteout add <路径>`、`export`，其余见 `nomount --help`。反馈问题时，请粘贴 **Checks → Copy report** 复制的内容。
+WebUI 可完成全部操作。Shell 中：`nomount check`、`reload`、`uid block <包名>`、`whiteout add <路径>`、`export`，其余见 `nomount --help`。
+
+- `nomount explain <路径> [--as <包名>]` 说明某个路径为何被提供或未被提供，以及该应用看到的内容。
+- `nomount config export <文件>` 把你的设置（隐藏列表、隐藏路径、跳过列表）写入一个文件；在新安装上用 `config import <文件>` 载入。该文件列出了你对其隐藏的应用，请勿公开。
+- `plan`、`uid list` 和 `explain` 支持 `--json`。
+- 退出码：1 出错或检查失败，2 不干净（`check --strict`、`verify` 漂移），3 部分完成，4 报告未保存，5 被守护暂停。
+
+### 进阶
+
+只对指定应用隐藏某一条规则，而不是对所有应用：
+
+```sh
+nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
+```
+
+条目可以是包名、通配符或 appid，用逗号分隔。一个 appid 覆盖该应用在所有用户（包括工作资料）中的实例。要以同样方式隐藏**被接管的 APK**，把这些应用写入 `/data/adb/nomount/apkscope`，每行一个。文件不存在即关闭，这是默认状态。
+
+这样添加的规则只保留到下次重启：不会写入磁盘。需要每次开机都生效的内容，请做成模块。
+
+## 反馈问题
+
+把 **Checks → Copy report** 复制的内容粘贴到 [bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md) 中。如需更多信息，**Checks → Developer tools → Export** 会生成一个 zip 供附上。各版本的改动见 [CHANGELOG](CHANGELOG.md)（英文）。
+
+## 卸载或更换
+
+在管理器中移除并重启。这次启动会卸载 Suite 自己的绑定挂载，清空引擎规则，并删除 `/data/adb/nomount`（包括隐藏列表）。其他模块保持安装。要换用其他元模块，在这次重启之后再安装。
+
+## 自行构建
+
+```sh
+cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
+```
+
+这会构建 00_ ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 还会打包 01_ ZIP，并且要求 CI `build.yaml` 产出的八个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
 
 ## 许可与致谢
 

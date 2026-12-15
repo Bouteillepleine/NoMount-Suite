@@ -1,14 +1,18 @@
 # Changelog
 
-> **The Suite and the engine update separately.** The engine is compiled into the
-> kernel (`CONFIG_NOMOUNT=y`); the Suite is this module, and installing a Suite
-> update doesn't move the engine. For that, flash a kernel built from the matching
-> `hookless/` source. The Suite runs on an older engine, and `nomount check` names
-> anything that needs a newer one. The WebUI footer shows both, `Suite vX · engine vY`.
+> An update takes effect after a reboot. From v1.3.218, each line starts with the
+> part it changes, which says what you need to get it:
 >
-> From v1.3.218, each line is tagged `[engine]`, `[LKM]`, `[Suite]` or
-> `[WebUI]`, and a release header names the engine build its engine lines need. The
-> WebUI header shows the build you have, e.g. `engine v36 · 1.36.3`.
+> - `[Suite]`, `[WebUI]`: this module. Install the update.
+> - `[LKM]`: the engine module in the `01_` zip. Install the `01_` update.
+> - `[engine]`: the engine. If the `01_` zip loads its engine module on your kernel,
+>   the update brings it. If NoMount is built into your kernel (`CONFIG_NOMOUNT=y`),
+>   with either zip, you need a kernel built from the matching `hookless/` source.
+>
+> A release heading names the engine build its `[engine]` lines need, e.g.
+> `engine v36 · 1.36.12`. The WebUI header shows yours. The Suite runs on an older
+> engine, and `nomount check` names anything that needs a newer one. Release dates
+> are on the [releases page](https://github.com/Bouteillepleine/NoMount-Suite/releases).
 
 ## v1.3.221 — engine v36 · 1.36.12 ([engine]: rebuilt kernel or the 01_ zip)
 
