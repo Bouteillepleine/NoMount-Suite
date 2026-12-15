@@ -38,7 +38,7 @@
  * does fill drains itself instead of wedging.
  */
 /* 512, not 64, and the number is borrowed on purpose: NM_GP_MAXACTIVE_HOT in
- * nm_ghost_probes.c:469 is the concurrency bound the rest of this module already
+ * nm_ghost_probes.c is the concurrency bound the rest of this module already
  * reasons about for the same reason -- how many callers can be in flight inside one
  * of these functions at once. 64 was sized against nothing in particular, and the
  * cost of being wrong is not a slow path, it is nm_maps_note() storing NOTHING: the
@@ -211,8 +211,9 @@ static bool nm_maps_take(const void *m, dev_t *dev, unsigned long *ino)
  * legitimately-reclaimed one looks like.
  *
  * This is the same failure already documented for vfs_getattr in nm_ghost_probes.c
- * ("registered without error and never fired once"), and README.md:71 notes none of
- * this has run on hardware - so it is the one worth being able to detect from a log.
+ * ("registered without error and never fired once"), and lkm/README.md records this
+ * spoof measured on hardware on one kernel only (an OP15, 6.12) - so it is the one worth
+ * being able to detect from a log.
  */
 #define NM_MAPS_FIRING_AFTER 64
 static atomic_t nm_maps_noted = ATOMIC_INIT(0);

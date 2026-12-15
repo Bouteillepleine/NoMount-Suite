@@ -3,9 +3,10 @@
  * Further down this file #undef's fs_initcall and module_exit and redefines them, so
  * that including the engine generates the nm_lkm_init()/nm_lkm_exit() wrappers that
  * arm the six guards and call nm_module_hide(). The engine then includes
- * <linux/init.h> and <linux/module.h> itself (nomount.c lines 1 and 10) -- AFTER those
- * redefinitions. Where the header had already been pulled in transitively its include
- * guard makes that a no-op and the wrappers survive; where it had not, module.h's own
+ * <linux/init.h> and <linux/module.h> itself (the first includes of nomount.c) --
+ * AFTER those redefinitions. Where the header had already been pulled in transitively
+ * its include guard makes that a no-op and the wrappers survive; where it had not,
+ * module.h's own
  *
  *   #define fs_initcall(fn)  module_init(fn)
  *
