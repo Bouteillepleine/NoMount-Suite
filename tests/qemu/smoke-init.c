@@ -1717,10 +1717,9 @@ int main(void)
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
 	hidden_checks(builtin);
-	if (!builtin) {
+	if (!builtin)
 		map_files_check();
-		ovl_maps_check();
-	}
+	ovl_maps_check();
 
 	rc = nm("del", "/v/etc/hosts", NULL);
 	got = slurp("/v/etc/hosts", buf, sizeof(buf));

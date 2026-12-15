@@ -37,7 +37,7 @@ COMMON = [
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
     "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
     "hidden_unblock",
-    "del_restores", "clear_restores_listing",
+    "maps_devino_ovl", "del_restores", "clear_restores_listing",
 ]
 EXPECTED = {
     "builtin": COMMON,
@@ -46,7 +46,7 @@ EXPECTED = {
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
             "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc", "map_files_hidden",
-            "map_files_root_exempt", "maps_devino_ovl"] + COMMON,
+            "map_files_root_exempt"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"
