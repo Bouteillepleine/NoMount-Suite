@@ -586,7 +586,8 @@ boot_setup() {
 	printf '#!/bin/sh\n[ -e "%s" ] && echo "36 1.36.2"\n' "$WORK/b/loaded" > "$WORK/b/mod/bin/arm64-v8a/nm"
 	chmod 755 "$WORK/b/bin/insmod" "$WORK/b/bin/rmmod" "$WORK/b/mod/bin/arm64-v8a/nm"
 }
-blog() { grep -c -- "$1" "$WORK/b/nm/boot.log" 2>/dev/null || true; }
+# Fixed strings: the device's busybox grep matches no pattern holding a multibyte character.
+blog() { grep -cF -- "$1" "$WORK/b/nm/boot.log" 2>/dev/null || true; }
 
 boot_setup ""
 boot_load
@@ -598,7 +599,7 @@ boot_setup "nomount.ko.prev"
 printf 'nomount_variant=lkm\000vermagic=6.12.52-4k SMP\0001.36.2\000' > "$WORK/b/nm/nomount.ko.prev"
 boot_load
 check "boot: a load of the copy kept before the update is a warning, naming both builds" \
-	"$(blog '⚠ engine module loaded from the copy kept before this update (engine 36 1.36.2), not this zip.s (1.36.7)')" "1"
+	"$(blog "⚠ engine module loaded from the copy kept before this update (engine 36 1.36.2), not this zip's (1.36.7)")" "1"
 check "  not the line a normal load logs" "$(blog 'engine module loaded from previous')" "0"
 check "boot: lkm-guards holds this boot's id and the kernel's warn lines, nothing else" \
 	"$(tr '\n' '|' < "$WORK/b/nm/lkm-guards")" \

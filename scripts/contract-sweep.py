@@ -34,23 +34,26 @@ Three sweeps:
                the sweep re-reads out of index.html, and the two concatenated
                path constants must still be `const X = "literal";`.
 
-Status: (a) and (b) are advisory, run by hand. (c) RUNS IN CI (build.yaml,
-"WebUI root-call quoting") because it is clean on a good tree, and every run first
-re-plants the holes in QUOTING_PLANTS into a copy of the WebUI and fails if any
-gets through. The leading-concatenation case was found BY planting it - the first
-cut matched only `+ ident` and let `exec(VAR + '...')` through.
+Status: (a) is advisory, run by hand. (b) and (c) RUN IN CI (build.yaml). (c) is
+clean on a good tree, and every run first re-plants the holes in QUOTING_PLANTS into
+a copy of the WebUI and fails if any gets through. The leading-concatenation case was
+found BY planting it - the first cut matched only `+ ident` and let `exec(VAR + '...')`
+through. (b) is held to scripts/contract-links.baseline, the unmatched patterns triaged
+by hand: one that is not listed fails, and so does a listed one that no longer shows up,
+so the list only shrinks unless someone adds to it in review.
 
   * `case` reports the whole case-only class, including deliberate repairs - sweeping
     3b05955..v1.3.180 reports four lines, and all four are the round-11 fixes putting
     HEAD, DROP and SKIP back. With no [case-ok] escape hatch it would fail CI on exactly
     the commits that repair the damage. scripts/case-sweep.py is the blocking gate; this
     is the wider net you run when you want to see everything.
-  * `links` needs a curated allow-list first: the 28 unmatched needles it reports today
-    were all triaged by hand and none is a real break.
+  * `links` reports every unmatched needle; the ones in scripts/contract-links.baseline
+    were triaged by hand and none is a real break. After a deliberate change, rewrite the
+    baseline with `links --write-baseline` and review its diff.
 
 usage:
     SWEEP_ROOT=<repo> contract-sweep.py case  <base>..<head>
-    SWEEP_ROOT=<repo> contract-sweep.py links
+    SWEEP_ROOT=<repo> contract-sweep.py links [--write-baseline]
     SWEEP_ROOT=<repo> contract-sweep.py all   <base>..<head>
 """
 import glob
@@ -191,6 +194,7 @@ ANCHOR = re.compile(r"^\^|\$$")
 UNESC = re.compile(r"\\(.)")
 UNI = re.compile(r"\\u([0-9a-fA-F]{4})")
 META = re.compile(r"[\[\]()+*?|]")
+WORDB = re.compile(r"\\[bB]")
 TESTMOD = re.compile(r"^#\[cfg\(test\)\]\s*\n\s*mod\b", re.M)
 
 
@@ -246,6 +250,9 @@ def normalize(kind, n):
         n = ANCHOR.sub("", n)
         if META.search(n):
             return None
+        # A word boundary matches no character, so it is dropped rather than unescaped:
+        # /· live\b/ looks for "· live", not "· liveb".
+        n = WORDB.sub("", n)
         n = UNESC.sub(r"\1", n)
     n = n.strip()
     if len(n) < 5 or NOISE.match(n):
@@ -263,7 +270,14 @@ def owners_of(needle, hay, skip=None):
     return sorted(out)
 
 
-def sweep_links():
+BASELINE = os.path.join(ROOT, "scripts", "contract-links.baseline")
+BASELINE_HEAD = (
+    "# Consumer patterns no other file produces, each triaged by hand as not a break.\n"
+    "# scripts/contract-sweep.py links fails on one missing from here and on one here that\n"
+    "# it no longer reports. Rewrite with `contract-sweep.py links --write-baseline`.\n")
+
+
+def sweep_links(write_baseline=False):
     ns = needles()
     hay = haystack()
     rows, kept = [], 0
@@ -279,7 +293,7 @@ def sweep_links():
     print("producer files in haystack : %d" % len(hay))
     print("")
     print("=== consumer patterns no OTHER file can produce ===")
-    seen, cnt = set(), 0
+    seen, cnt, lines = set(), 0, []
     for rel, kind, n, selfown in sorted(set(rows)):
         if (rel, n) in seen:
             continue
@@ -287,9 +301,31 @@ def sweep_links():
         cnt += 1
         print("  %-26s %-12s %-46s %s"
               % (rel, kind, repr(n), "own-file-only" if selfown else "NOWHERE"))
+        lines.append("%s\t%s\t%r" % (rel, kind, n))
     print("")
     print("%d unmatched consumer pattern(s)" % cnt)
-    return 1 if cnt else 0
+    if write_baseline:
+        with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
+            f.write(BASELINE_HEAD + "".join(l + "\n" for l in lines))
+        print("wrote %s" % os.path.relpath(BASELINE, ROOT))
+        return 0
+    try:
+        with open(BASELINE, encoding="utf-8") as f:
+            known = [l.rstrip("\n") for l in f if l.strip() and not l.startswith("#")]
+    except OSError:
+        print("no %s, so every one of them fails" % os.path.relpath(BASELINE, ROOT))
+        known = []
+    new = [l for l in lines if l not in known]
+    gone = [l for l in known if l not in lines]
+    for l in new:
+        print("NEW   %s" % l.replace("\t", "  "))
+    for l in gone:
+        print("GONE  %s  (no longer reported: drop it from the baseline)" % l.replace("\t", "  "))
+    if new or gone:
+        print("%d new, %d gone against %s" % (len(new), len(gone), os.path.relpath(BASELINE, ROOT)))
+        return 1
+    print("all %d are in %s" % (cnt, os.path.relpath(BASELINE, ROOT)))
+    return 0
 
 
 # --- (c) quoting: every value the WebUI sends to root must be shell-quoted ----
@@ -601,7 +637,7 @@ def main(argv):
     if argv[1] in ("case", "all"):
         rc |= sweep_case(argv[2] if len(argv) > 2 else "HEAD~1..HEAD")
     if argv[1] in ("links", "all"):
-        rc |= sweep_links()
+        rc |= sweep_links("--write-baseline" in argv[2:])
     if argv[1] in ("quoting", "all"):
         rc |= quoting_selftest()
         rc |= sweep_quoting()

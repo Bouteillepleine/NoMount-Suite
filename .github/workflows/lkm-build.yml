@@ -38,9 +38,10 @@ on:
 permissions:
   contents: read
 
+# Only a PR's runs replace each other; a push to main gets its own verdict.
 concurrency:
   group: LKM-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -110,6 +111,9 @@ jobs:
       # ls-remote failing is a hard failure, not a fall back to the name-keyed entry: an
       # answer we could not get must not read as "the cached tree is current". It adds no
       # new network dependency, since the clone below needs the same remote anyway.
+      #
+      # The key is hookless-matrix.yml's: both save the same pristine depth-1 clone, and two
+      # copies of every tree (lkm-ksrc-* next to ksrc-*) were 11 GB of the 10 GB cache.
       - name: Resolve the kernel ref to a commit
         id: kref
         if: steps.sel.outputs.run == '1'
@@ -134,7 +138,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ksrc
-          key: lkm-ksrc-${{ matrix.ver }}-${{ matrix.kref }}-v3-${{ steps.kref.outputs.sha }}
+          key: ksrc-${{ matrix.ver }}-${{ matrix.kref }}-v2-${{ steps.kref.outputs.sha }}
 
       - name: Clone kernel source on cache miss
         if: steps.sel.outputs.run == '1' && steps.kcache.outputs.cache-hit != 'true'
@@ -150,7 +154,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ksrc
-          key: lkm-ksrc-${{ matrix.ver }}-${{ matrix.kref }}-v3-${{ steps.kref.outputs.sha }}
+          key: ksrc-${{ matrix.ver }}-${{ matrix.kref }}-v2-${{ steps.kref.outputs.sha }}
 
       - name: Prepare kernel for external modules
         if: steps.sel.outputs.run == '1'

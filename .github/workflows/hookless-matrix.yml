@@ -39,6 +39,10 @@ on:
       - 'userspace/src/nm.c'
       - 'userspace/src/nm.h'
       - '.github/workflows/hookless-matrix.yml'
+  # Weekly, so a moved ACK branch that breaks the --fuzz=0 apply shows up between releases
+  # rather than as a red release run.
+  schedule:
+    - cron: '41 3 * * 1'
   workflow_call:
     inputs:
       only:
@@ -168,6 +172,7 @@ jobs:
       # The key was version + branch NAME + a hand-bumped -v1, so a cached tree never expired
       # when the branch moved and this gate would assert hunk placement against whatever was
       # cached. lkm-build.yml had the same bug and gated 6.12 against a 26-day-old clone.
+      # lkm-build.yml restores and saves under this same key.
       # ls-remote failing is fatal: an answer we could not get must not read as "the cached
       # tree is current", and the clone below needs this remote anyway.
       - name: Resolve the kernel ref to a commit
@@ -460,6 +465,52 @@ jobs:
             echo "FATAL: the maps-cloak global is missing or renamed for ${{ matrix.ver }}"; exit 1; }
           ccache -s 2>/dev/null | grep -iE 'hit|miss' || true
 
+      # The objects above build with -Wno-error and their output cut to a tail, and the W=1
+      # gate reads nomount.[ch] only, so a hunk that adds a warning to a core file passed
+      # here and broke the first builder that builds with -Werror. Each patched .c is built
+      # from the stock file and from the patched one; a warning only the second has fails.
+      - name: Warnings the patch adds
+        if: steps.sel.outputs.run == '1' && steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cd ksrc
+          W="$RUNNER_TEMP/hunkwarn"
+          mkdir -p "$W"
+          warns() {
+            sed -nE "s#^(.*/)?$2:[0-9]+:[0-9]+: warning: #warning: #p" "$1" | sort
+          }
+          files=$(git diff --name-only -- '*.c')
+          [ -n "$files" ] || { echo "FATAL: git sees no patched .c file in ${{ matrix.ver }}"; exit 1; }
+          compared=0; added=0
+          for f in $files; do
+            o="${f%.c}.o"
+            re=$(printf '%s' "$f" | sed 's/[.]/[.]/g')
+            cp "$f" "$W/patched.c"
+            rm -f "out/$o"
+            if ! make $MAKEOPTS "$o" > "$W/after.log" 2>&1; then
+              echo "::notice::${{ matrix.ver }}: $o does not build in this config, not compared"
+              continue
+            fi
+            git show "HEAD:$f" > "$f"
+            rm -f "out/$o"
+            make $MAKEOPTS "$o" > "$W/before.log" 2>&1 || echo "$f: the stock file did not build, every warning counts as new"
+            cp "$W/patched.c" "$f"
+            rm -f "out/$o"
+            make $MAKEOPTS "$o" > /dev/null 2>&1
+            compared=$((compared + 1))
+            new=$(comm -13 <(warns "$W/before.log" "$re") <(warns "$W/after.log" "$re"))
+            if [ -n "$new" ]; then
+              added=$((added + 1))
+              echo "::error::${{ matrix.ver }}: the patch adds a warning to $f"
+              printf '%s\n' "$new"
+              grep -E "$re:[0-9]+:[0-9]+: warning:" -A3 "$W/after.log" || true
+            else
+              echo "$f: no new warning"
+            fi
+          done
+          [ "$compared" -gt 0 ] || { echo "FATAL: no patched file built, so nothing was compared"; exit 1; }
+          [ "$added" -eq 0 ] || exit 1
+
       - name: W=1 gate + sparse (advisory)
         if: steps.sel.outputs.run == '1' && steps.build.outcome == 'success'
         run: |
@@ -670,12 +721,7 @@ jobs:
       - name: Install qemu and the arm64 toolchain
         run: |
           set -eu
-          # Nothing here comes from the runner image's Microsoft repository, and a 403 from it
-          # failed apt-get update for the whole job.
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            qemu-system-arm erofs-utils gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sh scripts/ci-apt.sh qemu-system-arm erofs-utils gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           qemu-system-aarch64 --version | head -1
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
