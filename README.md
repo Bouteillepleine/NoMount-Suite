@@ -13,6 +13,18 @@ Loads root modules without mounting anything, RRO overlays included. No
 `overlayfs`, no `tmpfs`: the **Prism** kernel engine redirects VFS lookups, so
 nothing shows up in `/proc/mounts`. It is a metamodule.
 
+- Nothing to unmount per app: no app sees a mount in the first place (OnePlus `my_*`
+  partitions excepted), and apps on the hide list read the stock files.
+- File bind mounts that other modules make are taken over: served by the engine,
+  then unmounted.
+- `nomount check` measures what an app can see on your phone. A check it could not
+  run reads UNMEASURED, not PASS.
+- A bootloop guard parks it after two failed boots or a system_server crash loop,
+  and records why.
+
+Not a goal: a fallback. With no engine, nothing is served; it does not switch to
+OverlayFS or Magic Mount.
+
 > **Beta.** Reports from other phones, managers and odd modules move it to
 > stable. `nomount export` builds the bundle, hide list redacted.
 
@@ -33,6 +45,11 @@ nothing shows up in `/proc/mounts`. It is a metamodule.
   </tr>
 </table>
 
+<sub>The WebUI shots are rendered from sample data (<code>scripts/webui-harness.py readme</code>).
+The Duck Detector shot is build 1119 (2026-11-23) on a OnePlus 15 with the engine built
+into the kernel and Duck Detector on the hide list. It shows the whole root setup on
+that phone, not the Suite alone.</sub>
+
 ## Install
 
 1. Remove any other metamodule (Magic Mount, Hybrid Mount, meta-overlayfs, maxsteeel's
@@ -47,16 +64,28 @@ nothing shows up in `/proc/mounts`. It is a metamodule.
    The `01_` zip needs kprobes and kallsyms. Stock GKI kernels have both; some custom
    kernels drop them.
 3. Flash it from your manager, read the last lines of the install log, and reboot.
-   Then check from a root shell:
+4. Check it. In the WebUI, **Status** should read **Active** and **Nothing found**.
+   From a root shell:
 
-```sh
-alias nomount=/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount
-nomount check      # want: verdict: clean, 0 failed, 0 unmeasured
-```
+   ```sh
+   nomount check      # want: verdict: clean, 0 failed, 0 unmeasured
+   ```
 
-Needs arm64 and KernelSU (or a fork) or Magisk. SUSFS is not needed. Updates
-are the same flash and keep your settings. Magisk has no WebUI: its action button
-shows the status, and re-arms the Suite if it parked itself.
+   On KernelSU and APatch, `nomount` is on root's `PATH` after the first boot. On
+   Magisk, use the full path: `/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount`.
+
+| A check row that says | Means |
+| :--- | :--- |
+| `FAIL` | Something is wrong. Read the line; if it names nothing you can fix, [report it](#report-a-problem). |
+| `REBOOT` | A change finishes at the next boot. Reboot, then check again. |
+| `WARN` | Worth reading. The line says what it found. |
+| `UNMEASURED` | The check could not run here. It is not a pass. |
+| `NOTE`, `N/A` | For information. |
+
+Needs arm64, and KernelSU (or a fork), APatch or Magisk. KernelSU and APatch need a
+build with metamodule support. SUSFS is not needed. Updates are the same flash and
+keep your settings. Magisk has no WebUI: its action button shows the status, and
+re-arms the Suite if it parked itself.
 
 ### Supported kernels
 
@@ -77,6 +106,15 @@ is android13-5.15.
 
 The `00_` zip ships no modules. The [`hookless/`](hookless/) patches that
 build the engine into a kernel cover 4.9 to 6.18.
+
+| | Built into the kernel | Engine module (`01_` zip) |
+| :--- | :--- | :--- |
+| Needs | a kernel built with `CONFIG_NOMOUNT=y` | kprobes and kallsyms |
+| Engine updates | flash a rebuilt kernel | come with the Suite update, after a reboot |
+| Listed as a kernel module | no | no: it leaves `/proc/modules`, `/sys/module` and kallsyms once loaded |
+| Maps cloak misses | - | `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+
+[`lkm/README.md`](lkm/README.md) has the details.
 
 ## Hiding from apps
 
@@ -99,33 +137,80 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
    parked, with nothing injected. A system_server crash loop (four starts before the
    boot completes) parks it within that boot. On the `01_` zip, loading the engine
    module is part of the counted boot, so a kernel that panics on it parks the same way.
-2. If adb answers with root, park it by hand:
+   If the installer's own test load took the phone down, the next boot comes up parked.
+2. To see whether the Suite is the cause, hold **Volume Up** while the phone boots.
+   That boot runs with the Suite parked and nothing injected; the next boot serves
+   again. The key is read once, early, before the boot animation: hold it from just
+   after the boot logo appears until the boot animation starts. Do not hold it while
+   you press Power, which opens fastboot on OnePlus phones.
+3. **Volume Down** is your root manager's own safe mode, which turns every module off.
+   On KernelSU, press it three times during boot.
+4. If adb answers with root, park it by hand:
 
    ```sh
    adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
    ```
 
-3. From a recovery that can read /data (TWRP, OrangeFox), run the same `mkdir` and
+5. From a recovery that can read /data (TWRP, OrangeFox), run the same `mkdir` and
    `touch` in its terminal. Stock OnePlus recovery cannot read it.
 
 ### If it parked itself
 
 Nothing is injected until you re-arm it. `nomount guard status` says why it
 parked, and `/data/adb/nomount/incident.log` has the full record; copy it first
-(WebUI: **Checks → Copy incident**). Then re-arm in **Checks → Bootloop guard**,
-with the action button (on Magisk: tap once to read why, again within 15 s to
-re-arm), or from a root shell, and reboot:
+(WebUI: **Checks → Copy incident**). Then re-arm it and reboot: in **Checks →
+Bootloop guard**, with the action button (tap once to read why, again within 15 s
+to re-arm), or from a root shell:
 
 ```sh
 nomount guard rearm
 ```
 
+Re-arming sets the boot counter to 1, not 0. If the Suite really was the cause, one
+more failed boot parks it again; a boot that finishes clears the counter as before.
+By hand, from adb or a recovery:
+
+```sh
+echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
+```
+
+## Limits
+
+- **No fallback.** With no engine, nothing is served. The installer then ends with
+  "INSTALLED BUT INACTIVE".
+- **One hide list for everything served.** There is no saved per-module app list. To
+  stop serving one module, turn it off in your manager and tap **Reload** on
+  **Status**; its `my_*` files wait for a reboot. To keep a module enabled (its
+  scripts still run) but not served, run `nomount module skip <id>` and Reload.
+  `nomount module list` shows the list, which is kept in `/data/adb/nomount/blocklist`.
+- **Two modules, one file.** The module whose id sorts last serves it, and a file wins
+  over another module's deletion of it. `nomount check` lists each case as "target
+  claimed twice", and `nomount plan` marks it `COLLIDED`.
+- **Boot time limit on KernelSU.** KernelSU 3.3.1 and later stop waiting after 35 s
+  for post-fs-data and post-mount together, and the boot goes on. A mount pass still
+  running then can finish after apps start. Each line of
+  `/data/adb/nomount/boot.log` has a timestamp, so you can see how long it took. In
+  KernelSU's late-load mode the pass runs after boot, so apps start before anything
+  is served. The Suite does not detect either case yet.
+- **Magisk.** Magisk also mounts each module's files itself, before apps start, unless
+  the module has a `skip_mount` file (the Suite skips those modules too). Those are
+  real mounts. The Suite takes over the ones it can after boot, and **Status → Real
+  mounts** shows any left. Not yet tested on a Magisk phone.
+
 ## Commands
 
 The WebUI does all of this. From a shell: `nomount check`, `reload`,
 `uid block <pkg>`, `whiteout add <path>`, `export`. `nomount --help` has the
-rest. To report a problem, paste what **Checks → Copy report** copies; if we
-need more, **Checks → Developer tools → Export** writes a zip to attach.
+rest.
+
+- `nomount explain <path> [--as <pkg>]` says why one path is or is not served, and
+  what that app sees.
+- `nomount config export <file>` writes your settings (hide list, hidden paths, skip
+  lists) to one file; `config import <file>` loads them on a new install. The file
+  names the apps you hide from, so keep it private.
+- `plan`, `uid list` and `explain` take `--json`.
+- Exit codes: 1 error or a failed check, 2 not clean (`check --strict`, `verify`
+  drift), 3 partial pass, 4 report not saved, 5 parked by the guard.
 
 ### Advanced
 
@@ -137,11 +222,24 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 
 Entries are package names, globs or appids, comma separated. An appid covers that
 app under every user, work profile included. To hide an **absorbed APK** the same
-way, list those apps in `/data/adb/nomount/apkscope`, one per line — absent means
+way, list those apps in `/data/adb/nomount/apkscope`, one per line. Absent means
 off, which is the default.
 
 A rule added this way lasts until the next reboot: nothing writes it to disk. For
 content that must come back every boot, ship it in a module.
+
+## Report a problem
+
+Paste what **Checks → Copy report** copies into a
+[bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md).
+If we need more, **Checks → Developer tools → Export** writes a zip to attach. What
+changed in each release is in the [CHANGELOG](CHANGELOG.md).
+
+## Uninstall or switch
+
+Remove it in your manager and reboot. That boot unmounts the Suite's own binds,
+clears the engine's rules and deletes `/data/adb/nomount`, hide list included. Other
+modules stay installed. To move to another metamodule, install it after that reboot.
 
 ## Building
 
