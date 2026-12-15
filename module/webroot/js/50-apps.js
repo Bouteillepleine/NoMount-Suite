@@ -48,7 +48,7 @@
     // The row's Unhide already reads this line: a glob or the DenyList still covering the
     // app exits 0, and a green toast there says the opposite of what happened.
     const still = op === "unblock" && ((r.stdout || "") + "\n" + (r.stderr || ""))
-      .split("\n").find(l => /stays hidden/.test(l));
+      .split("\n").find(l => /\bstays? hidden\b/.test(l));
     if (r.errno === 0 && still) {
       toast(still.replace(/^ok:\s*/, ""), "bad");
       refreshBlocked();
@@ -686,7 +686,7 @@
     markDirty();
     const r = await nm(`uid unblock ${shq(target)}`);
     const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
-      .split("\n").find(l => /stays hidden/.test(l));
+      .split("\n").find(l => /\bstays? hidden\b/.test(l));
     if (r.errno === 0 && still) toast(still.replace(/^ok:\s*/, ""), "bad");
     else if (r.errno === 0) toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${target} unhidden`, "ok");
     else toast(failText(r), "bad");
