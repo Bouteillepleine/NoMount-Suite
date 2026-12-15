@@ -311,11 +311,12 @@ static struct kprobe nm_kp_b = {
 
 static bool nm_maps_armed;
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
-/* show_vma_header_prefix() inlined into show_map_vma() (OnePlus 6.1.141 and 6.1.157 GKIs):
- * its dev and ino are never call arguments, so the finished line is fixed instead, when
- * show_map_vma() returns. Only for a mapping the engine answers for; any other declines at
- * entry and costs no return trap. */
+/* show_vma_header_prefix() inlined into show_map_vma() (OnePlus 6.1.141 and 6.1.157 GKIs),
+ * or show_map_vma() inlined into show_map() (an OnePlus 6.12.69 build): the header's dev
+ * and ino are never call arguments, or maps never reaches the probed copy. The finished
+ * line is fixed instead, when the function that printed it returns. Only for a mapping the
+ * engine answers for; any other declines at entry and costs no return trap. show_map(m, v)
+ * takes the same two arguments. */
 struct nm_maps_rw {
 	struct seq_file *m;
 	size_t from;
@@ -334,7 +335,11 @@ static int nm_krp_vma_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	if (!m || !vma || !vma->vm_file)
 		return 1;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+	inode = file_user_inode(vma->vm_file);
+#else
 	inode = file_inode(vma->vm_file);
+#endif
 	if (!inode)
 		return 1;
 	w->was_dev = w->dev = inode->i_sb->s_dev;
@@ -354,7 +359,7 @@ static int nm_krp_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	long n;
 
 	/* Overflowed: seq_read() drops the record and prints it again into a larger buffer. */
-	if (m->count >= m->size || m->count < w->from)
+	if (m->count >= m->size || m->count <= w->from)
 		return 0;
 	n = nm_maps_line_fix(m->buf + w->from, m->count - w->from, m->size - w->from,
 			     25 + sizeof(void *) * 6 - 1,
@@ -380,46 +385,70 @@ static struct kretprobe nm_krp_vma = {
 	.maxactive      = 64,
 };
 
-static bool nm_maps_rw_armed;
+static struct kretprobe nm_krp_map = {
+	.kp.symbol_name = "show_map",
+	.entry_handler  = nm_krp_vma_entry,
+	.handler        = nm_krp_vma_ret,
+	.data_size      = sizeof(struct nm_maps_rw),
+	.maxactive      = 64,
+};
 
-static int nm_maps_rw_init(void)
+static bool nm_maps_rw_vma_armed, nm_maps_rw_map_armed;
+
+/* vma: show_map_vma() has an out-of-line copy. map: show_map() does not reach it, so it
+ * prints the line itself and gets its own probe. Never both on one line: show_map() is
+ * only probed where it does not call the probed copy. */
+static int nm_maps_rw_init(bool vma, bool map)
 {
-	static const char * const vma[] = { "show_map_vma" };
-	unsigned long at, m = nm_gp_calls("show_map", vma, 1, &at);
+	static const char * const callee[] = { "show_map_vma" };
+	unsigned long at, r;
 	int rc;
 
-	if (at && !(m & 1)) {
-		pr_warn("nomount: maps spoof off: show_vma_header_prefix and show_map_vma are both "
-			"inlined. Shadowed mappings will report the shadow inode's dev/ino.\n");
-		return -ENOENT;
+	if (vma) {
+		rc = register_kretprobe(&nm_krp_vma);
+		if (rc) {
+			pr_warn("nomount: maps spoof off: cannot probe show_map_vma (%d). "
+				"Shadowed mappings will report the shadow inode's dev/ino.\n", rc);
+			return rc;
+		}
+		nm_maps_rw_vma_armed = true;
 	}
-	rc = register_kretprobe(&nm_krp_vma);
-	if (rc) {
-		pr_warn("nomount: maps spoof off: cannot probe show_map_vma (%d). "
-			"Shadowed mappings will report the shadow inode's dev/ino.\n", rc);
-		return rc;
+	if (map) {
+		rc = register_kretprobe(&nm_krp_map);
+		if (rc) {
+			if (nm_maps_rw_vma_armed) {
+				nm_maps_rw_vma_armed = false;
+				unregister_kretprobe(&nm_krp_vma);
+			}
+			pr_warn("nomount: maps spoof off: cannot probe show_map (%d). "
+				"Shadowed mappings will report the shadow inode's dev/ino.\n", rc);
+			return rc;
+		}
+		nm_maps_rw_map_armed = true;
 	}
-	m = nm_gp_calls("show_smap", vma, 1, &at);
-	if (at && !(m & 1))
+	r = nm_gp_reaches("show_smap", callee, 1, &at);
+	if (!vma || (at && !(r & 1)))
 		pr_warn("nomount: maps guard: show_map_vma is inlined into show_smap on this "
 			"kernel, so smaps keeps the real dev:ino\n");
-	nm_maps_rw_armed = true;
-	nm_say("nomount: maps spoof active (line rewrite)\n");
+	nm_say("nomount: maps spoof active (line rewrite%s)\n", map ? ", show_map" : "");
 	return 0;
 }
-#endif
 
 int nm_maps_spoof_init(void)
 {
+	static const char * const hdr[] = { "show_vma_header_prefix" };
+	static const char * const vma[] = { "show_map_vma" };
+	unsigned long vat, mat, h, r;
+	bool map;
 	int rc;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
-	static const char * const callee[] = { "show_vma_header_prefix" };
-	unsigned long at, m = nm_gp_calls("show_map_vma", callee, 1, &at);
 
-	/* Inlined into show_map_vma: the second probe would only ever see smaps_rollup. */
-	if (at && !(m & 1))
-		return nm_maps_rw_init();
-#endif
+	/* Header inlined into show_map_vma: the second probe would only ever see
+	 * smaps_rollup. show_map_vma inlined into show_map: the first would only see smaps. */
+	h = nm_gp_calls("show_map_vma", hdr, 1, &vat);
+	r = nm_gp_reaches("show_map", vma, 1, &mat);
+	map = mat && !(r & 1);
+	if ((vat && !(h & 1)) || map)
+		return nm_maps_rw_init(vat != 0, map);
 
 	rc = register_kprobe(&nm_kp_a);
 	if (rc) {
@@ -443,12 +472,14 @@ int nm_maps_spoof_init(void)
 
 void nm_maps_spoof_exit(void)
 {
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
-	if (nm_maps_rw_armed) {
-		nm_maps_rw_armed = false;
+	if (nm_maps_rw_map_armed) {
+		nm_maps_rw_map_armed = false;
+		unregister_kretprobe(&nm_krp_map);
+	}
+	if (nm_maps_rw_vma_armed) {
+		nm_maps_rw_vma_armed = false;
 		unregister_kretprobe(&nm_krp_vma);
 	}
-#endif
 	if (!nm_maps_armed)
 		return;
 	nm_maps_armed = false;

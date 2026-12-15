@@ -70,12 +70,14 @@ It takes two because neither function has both halves. The decision itself is
 not reimplemented: both variants call the same `vfs_map_meta_override()`.
 
 Some GKI builds inline `show_vma_header_prefix()` into `show_map_vma()` (OnePlus
-6.1.141 and 6.1.157), so its arguments never exist. Below 6.8 the module checks for
-that call at load, and where it is missing a kretprobe on `show_map_vma()` takes over:
+6.1.141 and 6.1.157), so its arguments never exist. The module checks for that call
+at load, and where it is missing a kretprobe on `show_map_vma()` takes over:
 its entry asks the same question, and for an injected mapping its return rewrites the
 dev and ino in the line just printed, keeping the path in its column
 (`nm_maps_line.h`, tested by `tests/maps-line-check.sh`). A line not in the exact
-shape the kernel prints is left alone.
+shape the kernel prints is left alone. Others inline `show_map_vma()` into
+`show_map()` (an OnePlus 6.12.69 build), so the first probe only ever sees smaps;
+there `show_map()` gets the same kretprobe.
 
 An earlier version of this file said the workaround meant "a kprobe on a static
 function, on arm64, with bti and cfi in the way", and left it there. Having

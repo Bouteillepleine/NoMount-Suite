@@ -1064,6 +1064,12 @@ unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
 	return nm_gp_scan(host, names, n, start, false);
 }
 
+unsigned long nm_gp_reaches(const char *host, const char * const *names, size_t n,
+			    unsigned long *start)
+{
+	return nm_gp_scan(host, names, n, start, true);
+}
+
 /* Does any of hosts[] call or tail-call callee's out-of-line copy? */
 static bool nm_gp_reached(const char * const *hosts, size_t n, const char *callee)
 {
