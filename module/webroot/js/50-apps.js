@@ -1,9 +1,38 @@
   "use strict";
 
   const UID_TARGET_RE = /^[A-Za-z0-9._*]+$/;
+  const PKG_RE = /^[A-Za-z]\w*(?:\.[A-Za-z]\w*)+$/;
+  // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
+  function justHidden(out) {
+    const hid = [];
+    String(out || "").split("\n").forEach(function (l) {
+      const m = l.match(/^ok: (\S+) \(uid \d+\) hidden\b/);
+      if (m && PKG_RE.test(m[1]) && hid.indexOf(m[1]) < 0) hid.push(m[1]);
+    });
+    return hid;
+  }
+  // A running app keeps the files it opened and the verdict it reached, so hiding alone
+  // looks like it did nothing until the app restarts. Only on the user's tap.
+  async function offerRestart(pkgs) {
+    const list = (pkgs || []).filter(function (p) { return UID_TARGET_RE.test(p) && PKG_RE.test(p); });
+    if (!list.length) return;
+    const one = list.length === 1;
+    if (!(await confirmAction(
+      one ? list[0] + " is hidden" : list.length + " apps are hidden",
+      (one ? "It now sees the stock ROM, so your module changes don't apply inside it. If it is " +
+             "open, it keeps what it already saw until it restarts."
+           : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
+             "that are open keep what they already saw until they restart.\n\n" + list.join("\n")),
+      one ? "Restart app" : "Restart these apps", "ok", "Not now"))) return;
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
+      list.map(function (p) { return `am force-stop ${shq(p)}`; }).join("; "));
+    if (r.errno === 0) toast(one ? "Closed. It starts fresh the next time you open it."
+                                 : "Closed. They start fresh the next time you open them.", "ok");
+    else toast("Could not restart: " + (((r.stderr || "").trim().split("\n")[0]) || "am failed"), "bad");
+  }
   async function uidOp(op, btn) {
     const v = $("uid").value.trim();
-    if (!v) { toast("Enter a package name or UID", "bad"); return; }
+    if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
     if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a glob", "bad"); return; }
     if (op === "unblock" && !(await confirmAction(
       "Stop hiding " + v + "?",
@@ -14,6 +43,7 @@
           "removed from your list.",
       "Stop hiding"))) return;
     const done = busy(btn, op === "block" ? "Hiding..." : "Unhiding...");
+    markDirty();
     const r = await nm(`uid ${op} ${shq(v)}`);
     // The row's Unhide already reads this line: a glob or the DenyList still covering the
     // app exits 0, and a green toast there says the opposite of what happened.
@@ -26,11 +56,47 @@
       toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${v} ${op === "block" ? "hidden" : "unhidden"}`, "ok");
       if (op === "block") $("uid").value = "";
       refreshBlocked();
+      refreshKsuSource();
     } else {
       toast("Failed: " + (r.stderr || "error"), "bad");
     }
     done();
+    if (r.errno === 0 && op === "block" && v.indexOf("*") < 0) {
+      offerRestart(justHidden(r.stdout).filter(function (p) { return p === v; }));
+    }
   }
+  // `uid list`'s state column (handlers.rs) in the user's words. A closed set, so the row can be
+  // translated; anything not listed here is shown as printed.
+  const HIDE_WORDS = {
+    "live": "active",
+    "saved, not applied": "saved · tap Apply",
+    "live, not saved": "active · not saved",
+    "engine unreadable": "not checked",
+    "not installed": "not installed",
+    "glob · no match": "pattern · no app matches yet",
+    "glob · package map unreadable": "pattern · app list unreadable",
+    "followed, but the kernel did not answer this time": "followed · KernelSU did not answer",
+    "followed, but the installed-package map could not be read, so which apps it covers cannot be listed":
+      "followed · app list unreadable",
+    "unknown - uidhide.conf could not be read, so whether it is followed is unknown and nothing below accounts for the apps it covers":
+      "settings unreadable",
+    "engine unreadable - cannot say what the kernel is hiding": "engine did not answer",
+  };
+  const HIDE_PREFIX = [[/^invalid glob: /, "pattern refused: "], [/^unresolved - /, "could not resolve: "]];
+  function hideWords(s) {
+    if (Object.prototype.hasOwnProperty.call(HIDE_WORDS, s)) return HIDE_WORDS[s];
+    for (let i = 0; i < HIDE_PREFIX.length; i++) {
+      if (HIDE_PREFIX[i][0].test(s)) return s.replace(HIDE_PREFIX[i][0], HIDE_PREFIX[i][1]);
+    }
+    // [via <entry> · ]uid N · <state>
+    const m = s.match(/^(?:via (.+?) · )?uid (\d+) · (.+)$/);
+    if (!m || !Object.prototype.hasOwnProperty.call(HIDE_WORDS, m[3])) return s;
+    const via = m[1] && m[1] !== "KernelSU DenyList" ? " · via " + m[1] : "";
+    return HIDE_WORDS[m[3]] + via + " · uid " + m[2];
+  }
+  // Every name `uid list` printed, for the KernelSU banner: an app already on the list is
+  // waiting on Apply, not missing. null when the list could not be read.
+  let HIDE_NAMES = null;
   async function refreshBlocked() {
     const box = $("blocked");
     const r = await nm("uid list");
@@ -38,7 +104,9 @@
       const uc0 = $("uidchip");
       if (uc0) uc0.textContent = "?";
       HIDDEN_APPS = -1;
+      HIDE_NAMES = null;
       paintHideLine();
+      paintKsuGap();
       box.innerHTML = `<div class="blk-none">Unknown \u2014 the hide list could not be read.</div>`;
       return;
     }
@@ -53,11 +121,13 @@
     const diag = raw.filter(l => l.indexOf("\t") === -1 && l !== SENTINEL);
     const none = !lines.length && !diag.length;
     const uc = $("uidchip");
+    HIDE_NAMES = new Set(lines.map(function (l) { return l.split("\t")[0].trim(); }));
+    paintKsuGap();
     if (none && uc) uc.textContent = "0";
     if (none) {
       HIDDEN_APPS = 0;
       paintHideLine();
-      box.innerHTML = `<div class="blk-none">No per-UID hiding active. No apps hidden.</div>`;
+      box.innerHTML = `<div class="blk-none">No apps hidden yet.</div>`;
       return;
     }
     const rows = lines.map(l => {
@@ -93,8 +163,9 @@
       const save = cls === "drift" && actionable
         ? `<button class="bx save" title="Save so it survives reboot" data-act="save" data-nmt="${esc(target)}">💾</button>` : "";
       const apply = cls === "pending"
-        ? `<button class="act sec u-btn-tight" data-act="apply" data-nmt="${esc(target)}">Apply now</button>` : "";
+        ? `<button class="act u-btn-tight" data-act="apply" data-nmt="${esc(target)}">Apply now</button>` : "";
       return { active: cls === "live" || cls === "pending" || cls === "drift",
+               pending: cls === "pending",
                hiding: cls === "live" || cls === "drift",
                unknown: cls === "unknown",
                glob: /[*]/.test(name) || /^glob\b/.test(s),
@@ -102,7 +173,7 @@
                html: `<div class="blk ${cls}">
         <span class="dot"></span>
         <span class="bmid">
-          <span class="btop"><span class="bn">${esc(name)}</span><span class="bs">${esc(sHead)}</span></span>
+          <span class="btop"><span class="bn">${esc(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
         </span>
         ${save}
@@ -118,6 +189,7 @@
       };
     }));
     const active = rows.filter(function (x) { return x.active; });
+    const toApply = rows.filter(function (x) { return x.pending; }).length;
     const unknown = rows.filter(function (x) { return x.unknown; });
     const waiting = rows.filter(function (x) { return !x.active && !x.unknown; });
     const hiding = new Set(rows.filter(function (x) { return x.hiding; })
@@ -127,7 +199,8 @@
     HIDDEN_APPS = unknown.length ? -1 : hiding;
     paintHideLine();
     box.innerHTML =
-      (active.length ? `<div class="blk-head">Hidden apps · ${hiding}</div>` + htmlOf(active) : "") +
+      (active.length ? `<div class="blk-head">Hidden apps · ${hiding}` +
+        (toApply ? ` of ${active.length} · ${toApply} to apply` : "") + `</div>` + htmlOf(active) : "") +
       (unknown.length ? `<div class="blk-head">Could not be checked · ${unknown.length}</div>` +
         `<div class="blk-sub">These are saved, but the engine did not answer, so whether they are
           in force right now is unknown.</div>` + htmlOf(unknown) : "") +
@@ -151,6 +224,7 @@
   });
   async function applyNow(btn) {
     const done = busy(btn, "Applying...");
+    markDirty();
     const r = await nm("uid apply");
     done();
     toast(r.errno === 0 ? ((r.stdout || "").trim().split("\n").pop() || "Applied") : failText(r),
@@ -262,6 +336,7 @@
     const btns = Array.prototype.slice.call(seg.querySelectorAll(".seg-b"));
     btns.forEach(function (b) { b.disabled = true; });
     try {
+      markDirty();
       const r = await nm(`uid isolated ${mode}`);
       if (r.errno === 0) {
         toast((r.stdout || "").replace(/^ok:/, "").trim() || "Updated", "ok");
@@ -276,6 +351,9 @@
   }
 
   let KSU_STATE = null, KSU_COVERS = null;
+  // KernelSU's own DenyList rows from `uid ksu`, listed whether or not it is followed, and
+  // whether its global "umount modules by default" is on. null until read.
+  let KSU_ROWS = null, KSU_GLOBAL = false;
   function ksuPaint(state, note, bad) {
     const seg = $("ksuSeg"), st = $("ksuState");
     const known = state === "on" || state === "off";
@@ -292,11 +370,22 @@
   async function refreshKsuSource() {
     KSU_COVERS = null;
     const r = await nm("uid ksu");
+    KSU_ROWS = null;
     if (r.errno !== 0) {
       ksuPaint(null, "Could not read the saved setting.", true);
+      paintKsuGap();
       return;
     }
     const out = r.stdout || "";
+    KSU_GLOBAL = /umount modules by default"?\s+ON/.test(out);
+    if (/DenyList covers\s+\d+ of \d+/.test(out)) {
+      KSU_ROWS = [];
+      out.split("\n").forEach(function (l) {
+        const m = l.match(/^\s+(\S+)\t(?:via \S+ · )?uid (\d+) · (live|not applied|not hidden|unknown)\s*$/);
+        if (m) KSU_ROWS.push({ pkg: m[1], uid: m[2], state: m[3] });
+      });
+    }
+    paintKsuGap();
     // "unknown" (uidhide.conf unreadable) is neither: lighting Ignore said the opposite of
     // what the CLI does with an unreadable setting.
     const setting = out.match(/follow KernelSU DenyList\t(on|off)\b/);
@@ -312,7 +401,7 @@
       return;
     }
     const cov = out.match(/DenyList covers\s+(\d+) of (\d+)/);
-    const dflt = /umount modules by default"?\s+ON/.test(out);
+    const dflt = KSU_GLOBAL;
     let note = "";
     if (cov) {
       KSU_COVERS = parseInt(cov[1], 10);
@@ -343,6 +432,7 @@
     const btns = Array.prototype.slice.call(seg.querySelectorAll(".seg-b"));
     btns.forEach(function (b) { b.disabled = true; });
     try {
+      markDirty();
       let r = await nm(`uid ksu ${state}`);
       // The refusal names --force; offer it instead of leaving the user a flag to type.
       if (r.errno !== 0 && state === "on" && /--force/.test(r.stderr || "") && (await confirmAction(
@@ -362,6 +452,61 @@
     } finally {
       btns.forEach(function (b) { b.disabled = false; });
     }
+  }
+
+  // Apps the user set to "Umount modules" in KernelSU that this Suite hides from nobody: Follow
+  // is off by default, so on a fresh install this is the usual "my bank still sees modules".
+  function ksuGap() {
+    if (!KSU_ROWS || GUARD_TRIPPED === true || ENGINE_LIVE === false) return [];
+    return KSU_ROWS.filter(function (x) {
+      return x.state === "not hidden" && UID_TARGET_RE.test(x.pkg) && x.pkg.indexOf("*") < 0 &&
+        !(HIDE_NAMES && HIDE_NAMES.has(x.pkg));
+    }).map(function (x) { return x.pkg; });
+  }
+  function paintKsuGap() {
+    const gap = ksuGap(), n = gap.length;
+    ["ksuGapS", "ksuGapH"].forEach(function (id) {
+      const box = $(id);
+      if (!box) return;
+      box.hidden = !n;
+      if (!n) { box.innerHTML = ""; return; }
+      const names = id === "ksuGapH"
+        ? `<div class="kgn">${gap.slice(0, 8).map(esc).join(", ")}${n > 8 ? ", …" : ""}</div>` : "";
+      box.innerHTML =
+        `<div class="kgt">${n === 1
+          ? "KernelSU is set to “Umount modules” for 1 app, but NoMount isn’t hiding from it."
+          : "KernelSU is set to “Umount modules” for " + n + " apps, but NoMount isn’t hiding from them."}</div>` +
+        names +
+        `<div class="btns u-wrap"><button class="act primary u-btn-tight" data-act="ksuAddGap">` +
+        (n === 1 ? "Add this app" : "Add these " + n + " apps") + `</button>` +
+        (KSU_GLOBAL ? "" : `<button class="act u-btn-tight" data-act="setKsuSource" data-arg="on">Follow KernelSU</button>`) +
+        `</div>` +
+        (KSU_GLOBAL ? `<div class="kgx">Follow is not offered: KernelSU’s global “umount modules by default” is on, so following would hide from nearly every app.</div>` : "");
+    });
+  }
+  async function ksuAddGap(btn) {
+    const gap = ksuGap();
+    if (!gap.length) { paintKsuGap(); return; }
+    if (!(await confirmAction(
+      gap.length === 1 ? "Hide from " + gap[0] + "?" : "Hide from these " + gap.length + " apps?",
+      "Each one is added to your hide list, the same as Hide from app. They see the stock ROM, so " +
+      "your module changes don't apply inside them." +
+      (KSU_GLOBAL ? " KernelSU's global “umount modules by default” is on, so this is nearly " +
+                    "every app on the phone." : "") +
+      (gap.length > 1 ? "\n\n" + gap.join("\n") : ""),
+      gap.length === 1 ? "Hide" : "Hide all " + gap.length, "ok"))) return;
+    const done = busy(btn, "Hiding...");
+    markDirty();
+    const b = await bin();
+    const r = await exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
+      gap.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
+    const hid = justHidden(r.stdout).filter(function (p) { return gap.indexOf(p) >= 0; });
+    done();
+    await Promise.all([refreshBlocked(), refreshKsuSource()]);
+    const failed = gap.length - hid.length;
+    toast(failed ? hid.length + " hidden, " + failed + " failed" : hid.length + " app(s) hidden",
+          failed ? "bad" : "ok");
+    offerRestart(hid);
   }
 
   const US = new Map();
@@ -478,6 +623,7 @@
       return;
     }
     const done = busy(btn, "Hiding...");
+    markDirty();
     const b = await bin();
     const nmClient = b.replace(/nomount$/, "nm");
     // `export`, not a VAR=val prefix: a prefix applies only to the FIRST command of a
@@ -514,9 +660,12 @@
     const tail = skipped ? `, ${skipped} rejected by the name check` : "";
     toast(bad || skipped ? `${ok} hidden, ${bad} failed${tail}` : `${ok} app(s) hidden`,
           bad || skipped ? "bad" : "ok");
+    refreshKsuSource();
+    offerRestart(justHidden(r.stdout).filter(function (p) { return picks.indexOf(p) >= 0; }));
   }
   async function addGlobs(btn) {
     const done = busy(btn, "Adding...");
+    markDirty();
     const r = await nm("uid preset detectors --globs");
     if (r.errno === 0) toast((r.stdout || "").replace(/^preset /, "").trim() || "Added", "ok");
     else toast("Failed: " + (r.stderr || "error"), "bad");
@@ -534,6 +683,7 @@
           "removed from your list.",
       "Stop hiding"))) return;
     btn.disabled = true;
+    markDirty();
     const r = await nm(`uid unblock ${shq(target)}`);
     const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
       .split("\n").find(l => /stays hidden/.test(l));
@@ -541,9 +691,11 @@
     else if (r.errno === 0) toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${target} unhidden`, "ok");
     else toast(failText(r), "bad");
     refreshBlocked();
+    refreshKsuSource();
   }
   async function saveOne(target, btn) {
     btn.disabled = true;
+    markDirty();
     const r = await nm(`uid block ${shq(target)}`);
     if (r.errno === 0) toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${target} saved`, "ok");
     else toast(failText(r), "bad");

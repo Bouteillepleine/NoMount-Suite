@@ -105,6 +105,8 @@
     setIsolated: (el, ev, arg) => setIsolated(arg),
     setKsuSource: (el, ev, arg) => setKsuSource(arg),
     uidOp: (el, ev, arg) => uidOp(arg, el),
+    ksuAddGap: (el) => ksuAddGap(el),
+    navKey: (el, ev) => navKey(el, ev),
     toggleTheme: () => toggleTheme(),
     setNav: (el, ev, arg) => setNav(arg),
     setLang: (el, ev, arg) => setLang(arg),
@@ -167,11 +169,18 @@
   }
 
   document.addEventListener("click", _delegate("data-act"));
-  // Touch has no hover: a tap shows what a tooltip-only explanation says.
+  // Touch has no hover: a tap shows what a tooltip-only explanation says. Enter does the same.
+  const TIP_SEL = ".tag[title], .files.status[title], .tip[title]";
   document.addEventListener("click", function (ev) {
-    const el = ev.target && ev.target.closest
-      ? ev.target.closest(".tag[title], .files.status[title], .tip[title]") : null;
+    const el = ev.target && ev.target.closest ? ev.target.closest(TIP_SEL) : null;
     if (el && !el.closest("button")) toast(el.getAttribute("title"), "");
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const el = ev.target && ev.target.matches && ev.target.matches(TIP_SEL) ? ev.target : null;
+    if (!el) return;
+    ev.preventDefault();
+    toast(el.getAttribute("title"), "");
   });
   document.addEventListener("mousedown", _delegate("data-act-down"));
   document.addEventListener("input", _delegate("data-act-input"));

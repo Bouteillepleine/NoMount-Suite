@@ -29,6 +29,7 @@
     if (langActive() !== before) location.reload();
   }
 
+  const CLEAR_ZH = "你的模块在 my_* 分区之外添加的所有文件会立即消失，应用在这些位置将看到原厂 ROM；任何依赖注入文件的东西在恢复前都可能异常。my_* 规则会保留到下次开机，因为这些路径只在开机时变更。不会卸载任何东西：重新加载会恢复其余文件，已吸收的规则会在下次吸收时恢复，重启即可全部恢复。";
   const ZH = {
     "Not hiding from any app yet": "尚未对任何应用隐藏",
     "· Choose apps": "· 选择应用",
@@ -40,8 +41,12 @@
     "Open this page from the KernelSU / APatch manager's WebUI to control the module.":
       "请在 KernelSU / APatch 管理器的 WebUI 中打开此页面来控制模块。",
     "Checking...": "检查中...",
-    "Injection rules": "注入规则",
-    "RRO overlays": "RRO 叠加层",
+    "Files served": "已提供的文件",
+    "Theme overlays": "主题叠加层",
+    "All good": "一切正常",
+    "Needs a look": "需要查看",
+    "Not running": "未运行",
+    "Checking": "检查中",
     "Open Rules": "打开规则",
     "Module coverage": "模块覆盖",
     "Reload": "重新加载",
@@ -50,8 +55,8 @@
     "Posture": "隐蔽性",
     "What apps can see": "应用能看到什么",
     "Checking what apps can see...": "正在检查应用能看到什么...",
-    "Who sees stock": "谁看到的是原厂",
-    "Per-UID hiding": "按应用隐藏",
+    "Apps to hide from": "要隐藏的应用",
+    "Hidden apps": "已隐藏的应用",
     "App package, or a pattern like *.duckdetector": "应用包名，或类似 *.duckdetector 的通配符",
     "Hide from app": "对应用隐藏",
     "Unhide": "取消隐藏",
@@ -76,7 +81,7 @@
     "The trade-off": "取舍",
     "Isolated UIDs don't name their app, so one hidden app hides all. Unhidden apps can spot that.":
       "隔离 UID 不标明所属应用，所以隐藏一个应用就会隐藏全部。未被隐藏的应用能察觉到这一点。",
-    "What disappears": "哪些会消失",
+    "Hide a ROM file from all apps": "对所有应用隐藏 ROM 文件",
     "Hidden paths": "隐藏路径",
     "How this works": "工作原理",
     "Re-applied every boot. Nothing installed or mounted.": "每次开机重新应用。不安装也不挂载任何东西。",
@@ -120,7 +125,6 @@
     "Bootloop guard": "开机循环保护",
     "bootloop guard": "开机循环保护",
     "trips at boot #3": "第 3 次开机时触发",
-    "Re-arm & enable": "重新启用",
     "Last incident": "上次故障",
     "Saved when the bootloop guard fired. Not live state.": "在开机循环保护触发时保存。不是当前状态。",
     "Copy incident": "复制故障记录",
@@ -132,7 +136,6 @@
     "Compact": "紧凑",
     "Language": "语言",
     "Auto": "自动",
-    "NoMount Suite · Prism engine via netlink": "NoMount Suite · Prism 引擎，通过 netlink",
     "Sections": "页面",
     "Status": "状态",
     "Hiding": "隐藏",
@@ -178,15 +181,15 @@
     "nothing to inject: no module provides files": "无需注入：没有模块提供文件",
     "no rules": "没有规则",
     "see Checks": "查看检查",
-    "open Check": "打开检查",
+    "open Checks": "打开检查",
     "Real mounts": "真实挂载",
     "Build keys": "构建密钥",
     "build keys": "构建密钥",
-    "sucompat · mountless": "sucompat · 无挂载",
+    "su": "su",
+    "built into kernel": "内置于内核",
+    "not from the kernel": "不是来自内核",
     "not measured": "未测量",
     "Not measured": "未测量",
-    "external": "外部",
-    "none, pure Prism": "无，纯 Prism",
     "n/a": "不可用",
     "The engine isn’t running": "引擎未运行",
     "nothing is being injected": "没有注入任何内容",
@@ -195,20 +198,15 @@
       "保护机制停用了 Suite，所以没有可查看的内容。请在 检查 → 开机循环保护 中重新启用，然后重启。",
     "Posture not measured": "隐蔽性未测量",
     "the probe could not read this device": "探测无法读取此设备",
-    "the mount count could not be read": "无法读取挂载数量",
-    "Mount visible to apps": "挂载对应用可见",
     "Something is mounting over the ROM": "有东西挂载在 ROM 之上",
     "Our own my_* binds are visible": "我们自己的 my_* bind 挂载可见",
     "Mount posture not measured": "挂载隐蔽性未测量",
     "no check has read the mount table yet": "还没有检查读取过挂载表",
-    "App view unavailable": "应用视角不可用",
-    "could not measure what a non-root reader sees": "无法测量非 root 读取者看到的内容",
-    "Clean · nothing visible to apps": "干净 · 应用看不到任何东西",
     "Residual tells present": "仍有残留特征",
     "these are served by a real bind, by design": "它们由真实 bind 挂载提供，属于设计如此",
     "this is served by a real bind, by design": "它由真实 bind 挂载提供，属于设计如此",
     "Fully mountless": "完全无挂载",
-    "zero mounts, nothing to hide": "零挂载，无需隐藏",
+    "no mounts for apps to find": "没有可供应用发现的挂载",
     "just now": "刚刚",
     "now": "刚刚",
     "Unknown · could not read the guard": "未知 · 无法读取保护状态",
@@ -216,11 +214,11 @@
     "Not armed this boot · boot.log says why": "本次开机未启用 · 原因见 boot.log",
     "Armed": "已启用",
 
-    "worth knowing": "值得了解",
-    "Worth knowing": "值得了解",
+    "Needs action": "需要处理",
+    "Check this": "请查看",
+    "Reboot to finish": "重启以完成",
     "reboot to finish": "重启以完成",
-    "worth a look": "值得一看",
-    "for information": "仅供参考",
+    "Info": "信息",
     "a detector can see this": "检测器能看到",
     "plan": "计划",
     "device": "设备",
@@ -262,7 +260,7 @@
     "Report copied.": "报告已复制。",
     "Clipboard unavailable. The report is in Raw report, ready to select.": "剪贴板不可用。报告在“原始报告”中，可以直接选择。",
     "Run the check first.": "请先运行检查。",
-    "previous incident · guard re-armed": "上次故障 · 保护已重新启用",
+    "previous · re-armed": "上次 · 已重新启用",
     "Kept from the boot that tripped the guard, which has since been re-armed. Not live state.":
       "保留自触发保护的那次开机，保护此后已重新启用。不是当前状态。",
     "engine binary missing": "引擎程序缺失",
@@ -404,14 +402,14 @@
     ". Until then, apps over those APKs can force-close.": "。在此之前，基于这些 APK 的应用可能会强制关闭。",
     "Clear every injection rule?": "清除所有注入规则？",
     "Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at the next Absorb, and a reboot restores all of it.":
-      "你的模块在 my_* 分区之外添加的所有文件会立即消失，应用在这些位置将看到原厂 ROM；任何依赖注入文件的东西在恢复前都可能异常。my_* 规则会保留到下次开机，因为这些路径只在开机时变更。不会卸载任何东西：重新加载会恢复其余文件，已吸收的规则会在下次吸收时恢复，重启即可全部恢复。",
+      CLEAR_ZH,
     "Rules cleared": "规则已清除",
     "Rules cleared, but the hide list could not be re-applied: those apps are not hidden": "规则已清除，但无法重新应用隐藏列表：这些应用没有被隐藏",
     "Re-arm the bootloop guard?": "重新启用开机循环保护？",
     "The record of the boot that failed is kept as incident.prev, and Copy incident on the card still works until the next one. The Suite stays off until you reboot, and if that boot fails, it parks again.":
       "失败那次开机的记录会保存为 incident.prev，卡片上的“复制故障记录”在下一次故障前仍然可用。Suite 会保持关闭，直到你重启；如果那次开机失败，它会再次暂停。",
     "Re-arm": "重新启用",
-    "Guard re-armed · reboot to re-enable": "保护已重新启用 · 重启后生效",
+    "Guard re-armed · reboot to finish": "保护已重新启用 · 重启以完成",
     "Reboot now?": "现在重启？",
     "The phone restarts straight away; anything unsaved in other apps is lost.": "手机会立即重启；其他应用中未保存的内容会丢失。",
     "The guard is re-armed. The Suite comes back on at the next boot. The phone restarts straight away; anything unsaved in other apps is lost.":
@@ -422,18 +420,46 @@
     "Copy boot log": "复制开机日志",
     "Boot log copied, app names left out.": "开机日志已复制，已略去应用名称。",
     "Clipboard unavailable. Long-press the log to select it.": "剪贴板不可用。请长按日志进行选择。",
-    "Re-armed · reboot to re-enable": "已重新启用 · 重启后生效",
+    "Re-armed · reboot to finish": "已重新启用 · 重启以完成",
     "Parked for this boot · Volume Up was held": "本次开机已暂停 · 开机时按住了音量加键",
     "Armed · on probation, one failed boot parks it": "已启用 · 试用期内，一次开机失败即暂停",
 
-    "Enter a package name or UID": "请输入包名或 UID",
+    "Enter a package name, e.g. com.bank.app": "请输入包名，例如 com.bank.app",
     "Letters, digits, dots, underscores, and * for a glob": "只能使用字母、数字、点、下划线，以及用作通配符的 *",
     "That entry is a pattern. Every app it matches stops being hidden, including any that install later, and the pattern itself is deleted from your list.":
       "该条目是一个通配符。它匹配的所有应用都会取消隐藏，包括之后安装的应用，通配符本身也会从列表中删除。",
     "This app sees your injected files again the moment it next looks, and the entry is removed from your list.":
       "此应用下次查看时将重新看到你注入的文件，该条目也会从列表中移除。",
     "Unknown — the hide list could not be read.": "未知 — 无法读取隐藏列表。",
-    "No per-UID hiding active. No apps hidden.": "没有启用按应用隐藏。没有隐藏任何应用。",
+    "No apps hidden yet.": "尚未隐藏任何应用。",
+    "active": "生效中",
+    "tap Apply": "点击立即应用",
+    "not saved": "未保存",
+    "not installed": "未安装",
+    "pattern": "通配符",
+    "no app matches yet": "暂无匹配的应用",
+    "app list unreadable": "无法读取应用列表",
+    "followed": "已跟随",
+    "KernelSU did not answer": "KernelSU 没有应答",
+    "settings unreadable": "无法读取设置",
+    "engine did not answer": "引擎没有应答",
+    "Apps set to “Umount modules” in KernelSU": "在 KernelSU 中设为“卸载模块”的应用",
+    "Add this app": "添加此应用",
+    "Follow KernelSU": "跟随 KernelSU",
+    "Follow is not offered: KernelSU’s global “umount modules by default” is on, so following would hide from nearly every app.":
+      "未提供“跟随”：KernelSU 的全局“默认卸载模块”已开启，跟随会对几乎所有应用隐藏。",
+    "Hide": "隐藏",
+    "Restart app": "重启应用",
+    "Restart these apps": "重启这些应用",
+    "Not now": "暂不",
+    "Closed. It starts fresh the next time you open it.": "已关闭。下次打开时会重新加载。",
+    "Closed. They start fresh the next time you open them.": "已关闭。下次打开时会重新加载。",
+    "It now sees the stock ROM, so your module changes don't apply inside it. If it is open, it keeps what it already saw until it restarts.":
+      "它现在看到的是原厂 ROM，所以你的模块改动在它内部不生效。如果它正在运行，在重启之前会保留已经看到的内容。",
+    "Unhiding...": "取消隐藏中...",
+    "Hidden": "已隐藏",
+    "Applied": "已应用",
+    "Nothing found.": "未发现任何内容。",
     "Save so it survives reboot": "保存，以便重启后保留",
     "Apply now": "立即应用",
     "set in KernelSU": "在 KernelSU 中设置",
@@ -490,11 +516,11 @@
   };
 
   const ZH_HTML = {
-    "Shows the app the stock filesystem. Use a <b>package name</b>, not a UID.":
-      "让应用看到原厂文件系统。请使用<b>包名</b>，而不是 UID。",
+    "Shows the app the stock filesystem. Use its <b>package name</b>, e.g. <code>com.bank.app</code>.":
+      "让应用看到原厂文件系统。请使用它的<b>包名</b>，例如 <code>com.bank.app</code>。",
     "<b>Scan</b> suggests; you pick.": "<b>扫描</b>给出建议，由你挑选。",
-    "<b>Globs</b>: <code>*.duckdetector</code>. Ends only, 4+ literals.":
-      "<b>通配符</b>：<code>*.duckdetector</code>。* 只能在首尾，至少 4 个固定字符。",
+    "<b>Globs</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.":
+      "<b>通配符</b>：<code>*.duckdetector</code>。* 只能放在名称开头或结尾；其余字符至少 4 个。",
     "Injections aren't mounts, so the DenyList does nothing alone. <b>Follow</b> asks the kernel per app.":
       "注入不是挂载，所以 DenyList 本身不起作用。<b>跟随</b>会按应用询问内核。",
     "⚠ Global <b>umount by default</b> makes this cover nearly every app. Refused unless forced.":
@@ -513,18 +539,14 @@
       "报告、指纹、规则、挂载表，打包成一个 zip 附到 issue 中。多数情况下，用上面的<b>复制报告</b>再粘贴就够了。",
     "not measured <small>probe did not run</small>": "未测量 <small>探测未运行</small>",
     "not measured <small>no KernelSU-family manager here</small>": "未测量 <small>此处没有 KernelSU 系管理器</small>",
-    "sucompat <small>kernel · mountless</small>": "sucompat <small>内核 · 无挂载</small>",
-    "external <small>unmanaged</small>": "外部 <small>未受管理</small>",
+    "built into kernel <small>no su file to find</small>": "内置于内核 <small>没有可被发现的 su 文件</small>",
+    "not from the kernel <small>KernelSU sucompat is off</small>": "不是来自内核 <small>KernelSU sucompat 已关闭</small>",
     "There are no mounts because there is nothing being served. This card cannot say anything about how you look to an app until the engine answers. Open <b>Checks</b>.":
       "没有挂载，是因为没有提供任何内容。在引擎应答之前，此卡片无法判断你在应用眼中的样子。请打开<b>检查</b>。",
     "None of the readings on this card ran here, so this says nothing either way - it is not a clean result. This is usually a shell with no <code>PATH</code>. The check in Checks runs outside this page and measures the same thing.":
       "此卡片上的读数都没有运行，所以无法得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。“检查”中的检查在此页面之外运行，测量的是同样的内容。",
-    "The rows that read a value are shown; without the mount count this says nothing either way about mounts - it is not a clean result. This is usually a shell with no <code>PATH</code>. The check in Checks runs outside this page and measures the same thing.":
-      "已显示读到数值的行；没有挂载数量，就无法对挂载得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。“检查”中的检查在此页面之外运行，测量的是同样的内容。",
     "The last 200 lines of <code>/data/adb/nomount/boot.log</code>. Copy leaves app names out.":
       "<code>/data/adb/nomount/boot.log</code> 的最后 200 行。复制时会略去应用名称。",
-    "A live non-root check sees <code>nomount_*</code> mounts. This build is <b>fully mountless</b> (Prism RRO). If you see this, an older overlay build is still active; reboot.":
-      "非 root 实时检查看到了 <code>nomount_*</code> 挂载。此版本是<b>完全无挂载</b>的（Prism RRO）。如果看到这个，说明旧的 overlay 版本仍在生效；请重启。",
     "Nothing has read the mount table here yet, so this says nothing either way. Open <b>Checks</b>.":
       "这里还没有读取过挂载表，所以无法得出任何结论。请打开<b>检查</b>。",
     "The engine is not answering, so there is nothing to check yet. Use <b>Copy report</b> to get the details for a bug report.":
@@ -567,19 +589,14 @@
   P(/^the engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
     "引擎在运行，但拒绝了规则列表请求（errno $1），所以不清楚它正在提供什么。请按刷新重试；boot.log 或 dmesg 可能会说明原因。");
   P(/^(\d+) findings? · see Checks$/, "$1 项发现 · 查看检查");
-  P(/^(\d+) findings? · open Check$/, "$1 项发现 · 打开检查");
-  P(/^no rules: (\d+) planned file\(s\) unserved, re-apply$/, "没有规则：$1 个计划文件未提供，请重新应用");
-  P(/^root (\d+) · apps 0, hidden$/, "root $1 · 应用 0，已隐藏");
-  P(/^apps see (\d+) · VISIBLE$/, "应用看到 $1 · 可见");
-  P(/^root (\d+) · app-view n\/a$/, "root $1 · 应用视角不可用");
+  P(/^(\d+) findings? · open Checks$/, "$1 项发现 · 打开检查");
+  P(/^no rules: (\d+) planned file\(s\) unserved, press Reload$/, "没有规则：$1 个计划文件未提供，请按重新加载");
   P(/^(\d+) of ours · my_\* binds?$/, "$1 个属于我们 · my_* bind 挂载");
   P(/^none of ours · (\d+) left by design$/, "没有属于我们的 · $1 个按设计保留");
   P(/^(\S+) · tell$/, "$1 · 特征");
-  P(/^uid 2000 sees (\d+) nomount_\* mount\(s\)$/, "uid 2000 看到 $1 个 nomount_* 挂载");
   P(/^from (.+?)( · module no longer installed)?$/, (m, a, b) => "来自 " + owners(a) + (b ? " · 模块已不再安装" : ""));
   P(/^(\d+) finding\(s\) in the mount table$/, "挂载表中有 $1 项发现");
   P(/^(\d+) real binds? any app can read$/, "$1 个任何应用都能读到的真实 bind 挂载");
-  P(/^(\d+) mounts? hidden from non-root$/, "$1 个挂载对非 root 隐藏");
   P(/^Mountless · (\d+) my_\* binds?$/, "无挂载 · $1 个 my_* bind 挂载");
   P(/^Mountless · (\d+) mounts? by design$/, "无挂载 · $1 个挂载按设计保留");
   P(/^the Suite adds none it can avoid; (\d+) left in place on purpose$/, "Suite 没有添加任何可避免的挂载；$1 个是有意保留的");
@@ -632,6 +649,9 @@
   P(/^safety check: (.*)$/, (m, a) => "安全检查：" + a);
   P(/^(?:It covers (\d+) apps? right now\. )?Every app it covers that is not also on your own hide list sees your injected files again the moment it next looks\.$/,
     (m, n) => (n ? "它当前覆盖 " + n + " 个应用。" : "") + "它覆盖的每个应用，只要不在你自己的隐藏列表中，下次查看时都会重新看到你注入的文件。");
+  P(/^Every file your modules add outside my_\* partitions disappears .* a reboot restores all of it\. (?:The (\d+) paths? you hid in Hiding → Hidden paths becomes? visible to every app until you tap Reload\.|(Any path you hid in Hiding → Hidden paths becomes visible to every app until you tap Reload\.))$/,
+    (m, n, any) => CLEAR_ZH + "\n\n" + (n ? "你在 隐藏 → 隐藏路径 中隐藏的 " + n + " 个路径" : "你在 隐藏 → 隐藏路径 中隐藏的路径") +
+      "在你点击重新加载之前会对所有应用可见。");
   P(/^Rules cleared \(kept (\d+) my_\* rule\(s\) until the next boot\), but the hide list could not be re-applied: those apps are not hidden$/,
     "规则已清除（保留 $1 条 my_* 规则到下次开机），但无法重新应用隐藏列表：这些应用没有被隐藏");
   P(/^Already absorbed · (\d+)$/, "已吸收 · $1");
@@ -643,7 +663,28 @@
   P(/^Could not re-arm the guard; it is still parked\. ?(.*)$/, (m, a) => "无法重新启用保护；Suite 仍处于停用状态。" + t(a));
   P(/^Remove (.+), the rule hiding this app$/, "移除隐藏此应用的规则 $1");
   P(/^also covered by (.+)$/, "也被 $1 覆盖");
-  P(/^Hidden apps · (\d+)$/, "已隐藏的应用 · $1");
+  P(/^Hidden apps · (\d+)(?: of (\d+) · (\d+) to apply)?$/, (m, a, b, c) =>
+    "已隐藏的应用 · " + a + (b ? " / " + b + " · " + c + " 个待应用" : ""));
+  P(/^via (\S+)$/, "来自 $1");
+  P(/^pattern refused: (.*)$/, "通配符被拒绝：$1");
+  P(/^could not resolve: (.*)$/, "无法解析：$1");
+  P(/^KernelSU is set to “Umount modules” for (\d+) apps?, but NoMount isn’t hiding from (it|them)\.$/,
+    (m, n, who) => "KernelSU 对 " + n + " 个应用设置了“卸载模块”，但 NoMount 没有对" + (who === "it" ? "它" : "它们") + "隐藏。");
+  P(/^Add these (\d+) apps$/, "添加这 $1 个应用");
+  P(/^Hide from these (\d+) apps\?$/, "对这 $1 个应用隐藏？");
+  P(/^Hide from (\S+)\?$/, "对 $1 隐藏？");
+  P(/^Hide all (\d+)$/, "全部隐藏（$1 个）");
+  P(/^Each one is added to your hide list, the same as Hide from app\. They see the stock ROM, so your module changes don't apply inside them\.( KernelSU's global “umount modules by default” is on, so this is nearly every app on the phone\.)?( .*)?$/,
+    (m, g, list) => "每个应用都会加入你的隐藏列表，与“对应用隐藏”相同。它们会看到原厂 ROM，所以你的模块改动在它们内部不生效。" +
+      (g ? "KernelSU 的全局“默认卸载模块”已开启，所以这几乎是手机上的所有应用。" : "") +
+      (list ? "\n\n" + list.trim().split(" ").join("\n") : ""));
+  P(/^(\S+) is hidden$/, "$1 已隐藏");
+  P(/^(\d+) apps are hidden$/, "$1 个应用已隐藏");
+  P(/^They now see the stock ROM, so your module changes don't apply inside them\. Any that are open keep what they already saw until they restart\.( .*)?$/,
+    (m, list) => "它们现在看到的是原厂 ROM，所以你的模块改动在它们内部不生效。正在运行的应用在重启之前会保留已经看到的内容。" +
+      (list ? "\n\n" + list.trim().split(" ").join("\n") : ""));
+  P(/^Could not restart: (.*)$/, "无法重启：$1");
+  P(/^(\d+) apps? match · type to filter$/, "$1 个应用匹配 · 输入以筛选");
   P(/^Could not be checked · (\d+)$/, "无法检查 · $1");
   P(/^Waiting · (\d+)$/, "等待中 · $1");
   P(/^(\d+) apps? · type to filter$/, "$1 个应用 · 输入以筛选");
@@ -683,11 +724,6 @@
   H(/^([^<>]*) Open <b>Checks<\/b>: it names each one, who caused it, and what you can do about it\.$/,
     "$1 请打开<b>检查</b>：它会列出每一项、由谁造成，以及你能怎么处理。");
   H(/^([^<>]*) Open <b>Checks<\/b>\.$/, "$1 请打开<b>检查</b>。");
-  H(/^Couldn’t drop to a non-root uid to verify here, and root sees (\d+) <code>nomount_\*<\/code> mount\(s\)\.$/,
-    "无法切换到非 root uid 进行验证，而 root 能看到 $1 个 <code>nomount_*</code> 挂载。");
-  H(/^Injections are mountless( and su is sucompat)?\. Any remaining <code>nomount_\*<\/code> mount is kernel-hidden from non-root readers of <code>\/proc\/\*\/mountinfo<\/code>; root still sees everything\.$/,
-    (m, su) => "注入是无挂载的" + (su ? "，su 为 sucompat" : "") +
-      "。剩余的 <code>nomount_*</code> 挂载由内核对读取 <code>/proc/*/mountinfo</code> 的非 root 进程隐藏；root 仍能看到全部。");
   H(/^Injections and RRO overlays are both Prism \(<b>no overlayfs<\/b>, no tmpfs\)( and su is sucompat)?\. Root and apps see the <b>same<\/b> mount table, so there is no gap to flag\.(?: Mount readings from the check ([^<>]*?)\.)?(.*)$/,
     function (m, su, age, tail) {
       const rest = howTail(norm(tail));
@@ -746,7 +782,7 @@
     return apply(RE_HTML, k) || told(k, function (h) { return trHtml(h) || tr(h); });
   }
 
-  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .bs, .mname, .usn, .rmname:not(.rmother), .ev, [translate=no]";
+  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .mname, .mid, .usn, .kgn, .rmname:not(.rmother), .ev, [translate=no]";
   const INLINE = { B: 1, CODE: 1, I: 1, EM: 1, STRONG: 1, BR: 1, SMALL: 1 };
   const ATTRS = ["title", "placeholder", "aria-label"];
 

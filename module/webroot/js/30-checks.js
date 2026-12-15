@@ -92,22 +92,24 @@
     return !!g && g.verdict === "fail";
   }
 
+  // One ordered scale, with the CLI's and the copied report's own word beside each.
   const VERDICT_LABEL = {
-    fail: "worth knowing",
-    reboot: "reboot to finish",
-    warn: "worth a look",
-    unmeasured: "not measured",
-    note: "for information",
+    fail: "Needs action · FAIL",
+    reboot: "Reboot to finish · REBOOT",
+    warn: "Check this · WARN",
+    unmeasured: "Not measured · UNMEASURED",
+    note: "Info · NOTE",
   };
-
+  function verdictLabel(c) {
+    return VERDICT_LABEL[c.verdict] || String(c.verdict || "").toUpperCase();
+  }
   // Only a finding that carries an oracle - a named way an app would actually observe it - may
   // claim a detector can see it. Half the warn findings are not visibility problems at all
   // ("module content not served", "planned rule not live", "target claimed twice"), and
   // stamping them all with the detector line told the user they were exposed by something no
   // app can look at, directly above evidence saying the files are served by nothing.
-  function verdictLabel(c) {
-    if ((c.verdict === "warn" || c.verdict === "fail") && c.oracle) return "a detector can see this";
-    return VERDICT_LABEL[c.verdict] || c.verdict;
+  function detectorSees(c) {
+    return (c.verdict === "warn" || c.verdict === "fail") && !!c.oracle;
   }
   function isAttention(v) { return v === "fail" || v === "reboot" || v === "warn"; }
 
@@ -181,9 +183,17 @@
 
   let CHECK_RUNNING = null;
   let CHECK_AGAIN = false;
+  // Bumped by every action that changes what a check would find.
+  let DIRTY_GEN = 0, CHECK_PASS_GEN = -1;
+  const FRESH_KEY = "nm_check_state";
+  function markDirty() {
+    DIRTY_GEN++;
+    try { localStorage.removeItem(FRESH_KEY); } catch (e) {}
+  }
   async function runCheck(btn) {
     const done = busy(btn, "Checking...");
-    if (CHECK_RUNNING) CHECK_AGAIN = true;
+    // The check in flight answers this tap too, unless something changed after it started.
+    if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
     else CHECK_RUNNING = checkLoop(checkPass);
     try { await CHECK_RUNNING; } finally { done(); }
   }
@@ -191,6 +201,7 @@
     try {
       do {
         CHECK_AGAIN = false;
+        CHECK_PASS_GEN = DIRTY_GEN;
         await pass();
         pass = checkPass;
       } while (CHECK_AGAIN);
@@ -209,7 +220,9 @@
   // page's shell -- which carries the manager app's seccomp filter, cannot drop uid, and
   // leaves a SIGSYS tombstone per probe. 20s did exactly that on a slow device. Wait past
   // the watcher's own budget instead, so the fallback only fires when it really died.
-  const CHECK_WAIT_MS = 500, CHECK_WAIT_TRIES = 200;
+  // 0.5 s while the request may still be pending, then backing off to 2 s: ~70 polls, not 200.
+  const CHECK_WAIT_BUDGET_MS = 100000;
+  function checkWaitMs(i) { return i < 10 ? 500 : i < 30 ? 1000 : 2000; }
 
   // Absolute toybox paths, not bare names: this pane's exec environment is the one whose
   // missing PATH made `su 2000 -c stat` exit 127 and report the canary as unmeasurable.
@@ -241,8 +254,10 @@
                     "/system/bin/touch " + CHECK_REQ)).errno !== 0) {
       return null;
     }
-    for (let i = 0; i < CHECK_WAIT_TRIES; i++) {
-      await new Promise((r) => setTimeout(r, CHECK_WAIT_MS));
+    for (let i = 0, waited = 0; waited < CHECK_WAIT_BUDGET_MS; i++) {
+      const ms = checkWaitMs(i);
+      waited += ms;
+      await new Promise((r) => setTimeout(r, ms));
       const rep = await readCheckCache();
       if (rep && typeof rep.ts === "number" && rep.ts >= asked && ranSection(rep, "device")) {
         return rep;
@@ -250,7 +265,7 @@
       // checkwatch.sh removes the request as its first act, well before it starts the
       // check, so a request still on disk after ~5s means nothing is consuming requests.
       // One it consumed and refused leaves `declined` instead. Either way the caller falls
-      // back now, not at try 200.
+      // back now, not at the end of the budget.
       if (i < 10) {
         const st = ((await exec("[ -e " + CHECK_REQ + " ] && echo pending; " +
           "/system/bin/cat /data/adb/nomount/request/declined 2>/dev/null")).stdout || "").trim();
@@ -276,21 +291,71 @@
     return rep;
   }
 
+  // Everything a check reads that can change within a boot, as one hash: the engine's rules,
+  // hidden uids and cloaks, the mount table, the module set, and the Suite's own state files
+  // (not the report, its logs or its locks). null when it could not be taken.
+  async function stateStamp() {
+    const bin = await nmc();
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; N=/data/adb/nomount; { " +
+      "cat /proc/sys/kernel/random/boot_id; " +
+      `${shq(bin)} list; ${shq(bin)} l u; ${shq(bin)} l g; ${shq(bin)} l p; ` +
+      "cat /proc/self/mountinfo; " +
+      "ls -d /data/adb/modules/* /data/adb/modules/*/disable /data/adb/modules/*/remove " +
+      "/data/adb/modules/*/skip_mount /data/adb/modules_update/*; " +
+      'for f in $N/*; do case "${f##*/}" in audit.json*|health.txt*|boot.log*|kmsg*|*.new|*.lock|request|report) continue;; esac; ' +
+      'stat -c "%n %s %Y" "$f"; done; } 2>&1 | md5sum');
+    const h = (r.stdout || "").trim().split(/\s+/)[0];
+    return r.errno === 0 && /^[0-9a-f]{32}$/.test(h) ? h : null;
+  }
+  // A report this page asked for, kept with the state on both sides of it. A report that was
+  // not made now, or a state that moved while it ran, is not remembered.
+  async function fetchAndStamp() {
+    const gen = DIRTY_GEN, t0 = Math.floor(Date.now() / 1000);
+    const before = await stateStamp();
+    const rep = await fetchCheckReport();
+    if (!rep || rep.error) return rep;
+    const after = before ? await stateStamp() : null;
+    try {
+      if (before && before === after && gen === DIRTY_GEN && typeof rep.ts === "number" && rep.ts >= t0) {
+        localStorage.setItem(FRESH_KEY, JSON.stringify({ ts: rep.ts, fp: after }));
+      } else {
+        localStorage.removeItem(FRESH_KEY);
+      }
+    } catch (e) {}
+    return rep;
+  }
+
   async function checkPass() {
     $("findlist").innerHTML = '<div class="empty">Checking...</div>';
-    const rep = await fetchCheckReport();
+    const rep = await fetchAndStamp();
     if (rep && !rep.error) CHECK = rep;
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
     refreshStealth(); refreshStatus(); paintModuleMetric();
   }
 
-  const CHECK_FRESH_SECS = 60;
+  const CHECK_FRESH_SECS = 60, CHECK_SAME_STATE_SECS = 900;
+  // Skip the automatic check for a report under a minute old, or for the last report this page
+  // asked for, when it is complete, under 15 minutes old, and the device state hashes the same
+  // as when it was made. Any doubt runs the check.
+  async function cachedIsFresh() {
+    if (!CHECK || typeof CHECK.ts !== "number" || !CHECK.ts || !ranSection(CHECK, "device")) return false;
+    const age = Math.floor(Date.now() / 1000) - CHECK.ts;
+    if (age < CHECK_FRESH_SECS) return true;
+    if (age >= CHECK_SAME_STATE_SECS) return false;
+    const s = CHECK.summary || {};
+    if (s.complete === false || (s.unmeasured || 0) > 0) return false;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(FRESH_KEY) || "null"); } catch (e) {}
+    if (!saved || saved.ts !== CHECK.ts || !saved.fp) return false;
+    const gen = DIRTY_GEN;
+    const now = await stateStamp();
+    return gen === DIRTY_GEN && now === saved.fp;
+  }
   async function autoCheck() {
     if (CHECK_RUNNING) return;
-    const ts = CHECK && typeof CHECK.ts === "number" ? CHECK.ts : 0;
-    const fresh = ts && (Math.floor(Date.now() / 1000) - ts) < CHECK_FRESH_SECS;
-    if (fresh && ranSection(CHECK, "device")) return;
+    if (await cachedIsFresh()) return;
+    if (CHECK_RUNNING) return;
     CHECK_RUNNING = checkLoop(autoPass);
     paintHealthLine(CHECK);
     await CHECK_RUNNING;
@@ -298,7 +363,7 @@
   }
   async function autoPass() {
     try {
-      const r = await fetchCheckReport();
+      const r = await fetchAndStamp();
       if (r && !r.error) {
         CHECK = r; renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
       }
@@ -368,6 +433,10 @@
           gr.map(checkRow).join("")
         : "";
     };
+    const groups = function (gr) {
+      return group("Needs action", gr.filter(function (c) { return c.verdict !== "warn"; })) +
+        group("Check this", gr.filter(function (c) { return c.verdict === "warn"; }));
+    };
 
     if (down || guardTripped(r)) {
       sub.textContent = down
@@ -383,7 +452,7 @@
           : "Re-arm it in Bootloop guard below, then reboot.") +
         '</div><div class="fmeta"><span class="tag info">' +
         (down ? "engine down" : "guard tripped") + "</span></div></div>" +
-        group("Worth knowing", attention);
+        groups(attention);
       return;
     }
     if (!rows.length && ranSection(r, "device")) {
@@ -430,7 +499,7 @@
         'data-act="runCheck">Run them now</button></div></div>';
     }
     list.innerHTML = head +
-      group("Worth knowing", attention) +
+      groups(attention) +
       (unmeasured.length ? '<div class="fgroup">Not measured <span class="cnt">' +
         unmeasured.length + "</span></div>" + unmHead + unmeasured.map(checkRow).join("")
         : unmHead);
@@ -454,9 +523,10 @@
     if (c.owner) b.push('<div class="fowner">From: <b>' + esc(c.owner) + "</b></div>");
     b.push('<div class="fmeta"><span class="tag ' + (c.verdict === "note" ? "off" : "info") + '">' +
            esc(verdictLabel(c)) + "</span>" +
+           (detectorSees(c) ? '<span class="tag info">a detector can see this</span>' : "") +
            '<span class="tag off">' + esc(c.section || "") + "</span>" +
            (c.verdict === "reboot"
-             ? '<button class="act sec u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
+             ? '<button class="act u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
            "</div>");
     b.push('<details><summary>What was measured</summary><div class="ev">' +
            esc(redactUids(c.evidence || "(nothing recorded)")) +
@@ -587,8 +657,10 @@
     const r = await nm("verify");
     const txt = (r.stdout || "") + (r.stderr || "");
     _healthShow(txt);
-    if (r.errno !== 0 || !txt.trim()) toast("Verify did not run", "bad");
-    else if (/DRIFT/.test(txt)) toast("Drift from snapshot · see output", "bad");
+    // A newer CLI exits 2 on drift; an older one exits 0 and only says so.
+    const drift = /DRIFT|\b[1-9]\d* field\(s\) drifted/.test(txt);
+    if ((r.errno !== 0 && !(r.errno === 2 && drift)) || !txt.trim()) toast("Verify did not run", "bad");
+    else if (drift) toast("Drift from snapshot · see output", "bad");
     else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Take a snapshot first", "");
     else if (/no drift/.test(txt)) toast("Matches snapshot", "ok");
     else toast("Verify gave no verdict · see output", "");
@@ -645,7 +717,7 @@
       if (txt) {
         card.classList.remove("u-hide");
         $("incidentout").textContent = txt;
-        $("incchip").textContent = "previous incident · guard re-armed";
+        $("incchip").textContent = "previous · re-armed";
         $("incnote").textContent =
           "Kept from the boot that tripped the guard, which has since been re-armed. Not live state.";
       } else {

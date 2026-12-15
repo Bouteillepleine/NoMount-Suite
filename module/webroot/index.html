@@ -23,7 +23,7 @@
     </div>
     <div class="brand">
       <h1>NoMount Suite</h1>
-      <p><span class="ver tip" id="ver">v...</span> · <span id="hdreng">engine ...</span><span
+      <p><span class="ver tip" id="ver" tabindex="0" role="button">v...</span> · <span id="hdreng">engine ...</span><span
         class="stage" id="vstage" hidden> · staged</span></p>
     </div>
     <div class="hbtns">
@@ -39,12 +39,12 @@
 
   <div class="banner" id="incwarn" hidden></div>
 
-  <section class="tab on" id="tab-status">
+  <section class="tab on" id="tab-status" role="tabpanel" aria-labelledby="nb-status">
   <div class="banner" id="banner" hidden>Open this page from the KernelSU / APatch manager's WebUI to control the module.</div>
 
   <div class="card hero">
     <div class="statusline">
-      <span class="dot off" id="dot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3 7.5-7 9-4-1.5-7-4-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg></span>
+      <span class="dot off" id="dot" role="img" aria-label="Checking"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3 7.5-7 9-4-1.5-7-4-7-9V7z"/><path class="g-ok" d="M9 12l2 2 4-4"/><path class="g-attn" d="M12 8v4.2M12 15.6v.01"/><path class="g-down" d="M4.5 4.5l15 15"/></svg></span>
       <span class="st" id="state">Checking...</span>
       <span class="sub" id="substate"></span>
     </div>
@@ -59,9 +59,9 @@
       <span class="hl-go">›</span>
     </button>
     <div class="metrics">
-      <div class="metric"><div class="k">Injection rules</div><div class="v" id="mRules"> - </div></div>
-      <div class="metric"><div class="k">RRO overlays</div><div class="v" id="mOv"> - </div></div>
-      <div class="metric"><div class="k">Root · su</div><div class="v" id="mSu"> - </div></div>
+      <div class="metric"><div class="k">Files served</div><div class="v" id="mRules"> - </div></div>
+      <div class="metric"><div class="k">Theme overlays</div><div class="v" id="mOv"> - </div></div>
+      <div class="metric"><div class="k">su</div><div class="v" id="mSu"> - </div></div>
       <div class="metric tap" role="button" tabindex="0"
            data-act="showTab" data-arg="rules" data-target="nb-rules"
            data-act-key="activateOnEnter"
@@ -77,13 +77,9 @@
       </button>
     </div>
     <p class="note u-m8x">Installed or removed a module? Tap Reload, no reboot needed.</p>
-    <div class="btns u-mt9">
-      <button class="act danger u-btn-tight" data-act="clearRules">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
-        Clear rules
-      </button>
-    </div>
   </div>
+
+  <div class="banner" id="ksuGapS" hidden></div>
 
   <div class="sec"><i></i><b>Posture</b></div>
   <div class="card collapsed" id="cardPosture">
@@ -106,13 +102,13 @@
 
   </section>
 
-  <section class="tab" id="tab-hiding">
+  <section class="tab" id="tab-hiding" role="tabpanel" aria-labelledby="nb-hiding">
 
-  <div class="sec"><i></i><b>Who sees stock</b></div>
+  <div class="sec"><i></i><b>Apps to hide from</b></div>
   <div class="card" id="cardPerUID">
     <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleCard" data-act-key="activateOnEnter">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>
-      <h2>Per-UID hiding</h2><span class="chip" id="uidchip"> - </span><span class="chev">›</span>
+      <h2>Hidden apps</h2><span class="chip" id="uidchip"> - </span><span class="chev">›</span>
     </div>
     <div class="uidbar">
       <div class="pkgwrap">
@@ -138,18 +134,19 @@
 
     <details class="ndet">
       <summary>What hiding covers</summary>
-      <p class="note">Shows the app the stock filesystem. Use a <b>package name</b>, not a UID.</p>
+      <p class="note">Shows the app the stock filesystem. Use its <b>package name</b>, e.g. <code>com.bank.app</code>.</p>
       <p class="note"><b>Scan</b> suggests; you pick.</p>
-      <p class="note"><b>Globs</b>: <code>*.duckdetector</code>. Ends only, 4+ literals.</p>
+      <p class="note"><b>Globs</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.</p>
     </details>
 
     <div class="subsec">
-      <div class="subsec-h">KernelSU DenyList</div>
+      <div class="subsec-h">Apps set to “Umount modules” in KernelSU</div>
       <div class="seg" id="ksuSeg" role="radiogroup" aria-label="Whether the hide list follows KernelSU's DenyList">
         <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="on" data-act="setKsuSource" data-arg="on">Follow</button>
         <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="off" data-act="setKsuSource" data-arg="off">Ignore</button>
       </div>
       <div class="segstate" id="ksuState">Reading...</div>
+      <div class="banner" id="ksuGapH" hidden></div>
       <details class="ndet">
         <summary>Why not automatic</summary>
         <p class="note">Injections aren't mounts, so the DenyList does nothing alone. <b>Follow</b> asks the kernel per app.</p>
@@ -174,7 +171,7 @@
     </div>
   </div>
 
-  <div class="sec"><i></i><b>What disappears</b></div>
+  <div class="sec"><i></i><b>Hide a ROM file from all apps</b></div>
   <div class="card">
     <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleWhiteouts" data-act-key="activateOnEnter">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M3 3l18 18"/></svg>
@@ -199,7 +196,7 @@
   </div>
 
   </section>
-  <section class="tab" id="tab-rules">
+  <section class="tab" id="tab-rules" role="tabpanel" aria-labelledby="nb-rules">
   <div class="sec"><i></i><b>Served content</b></div>
   <div class="card">
     <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleRules" data-act-key="activateOnEnter">
@@ -224,6 +221,12 @@
     <div class="list u-hide" id="vfsdirs"></div>
     <div class="list u-hide" id="vfsfull"></div>
     <span id="vfscount" hidden>0</span>
+    <div class="btns u-hide u-mt9" id="ruleclearbar">
+      <button class="act danger u-btn-tight" data-act="clearRules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+        Clear rules
+      </button>
+    </div>
   </div>
 
   <div class="sec"><i></i><b>Mounts and modules</b></div>
@@ -259,7 +262,7 @@
 
   </section>
 
-  <section class="tab" id="tab-diag">
+  <section class="tab" id="tab-diag" role="tabpanel" aria-labelledby="nb-diag">
 
   <div class="sec"><i></i><b>Diagnosis</b></div>
   <div class="card" id="cardChecks">
@@ -292,7 +295,7 @@
       <pre class="rules u-hide" id="healthout">...</pre>
       <div class="u-hide" id="bootlogbox">
         <p class="note">The last 200 lines of <code>/data/adb/nomount/boot.log</code>. Copy leaves app names out.</p>
-        <div class="btns"><button class="act sec" data-act="copyBootLog">Copy boot log</button></div>
+        <div class="btns"><button class="act" data-act="copyBootLog">Copy boot log</button></div>
         <pre class="rules" id="bootlogout"></pre>
       </div>
       <details class="ndet">
@@ -326,9 +329,9 @@
       <span class="sub">trips at boot #3</span>
     </div>
     <div class="btns">
-      <button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm &amp; enable</button>
+      <button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm</button>
       <button class="act u-hide" id="greboot" data-act="rebootDevice">Reboot</button>
-      <button class="act sec u-hide" id="gbootlog" data-act="showBootLog">Boot log</button>
+      <button class="act u-hide" id="gbootlog" data-act="showBootLog">Boot log</button>
     </div>
   </div>
 
@@ -364,7 +367,7 @@
 
 </section>
 
-  <div class="foot">NoMount Suite · Prism engine via netlink <code>nm</code><br/><span id="footver"></span></div>
+  <div class="foot"><span id="footver"></span></div>
 </div>
 
 <svg width="0" height="0" aria-hidden="true" focusable="false" class="u-abs">
@@ -384,19 +387,19 @@
 <nav class="navwrap" role="tablist" aria-label="Sections">
   <div class="nav">
     <span class="navpill noanim" id="navpill"></span>
-    <button class="navb on" id="nb-status" role="tab" aria-selected="true" data-act="showTab" data-arg="status">
+    <button class="navb on" id="nb-status" role="tab" aria-selected="true" aria-controls="tab-status" tabindex="0" data-act="showTab" data-arg="status" data-act-key="navKey">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3 7.5-7 9-4-1.5-7-4-7-9V7z"/></svg>
       <span>Status</span>
     </button>
-    <button class="navb" id="nb-hiding" role="tab" aria-selected="false" data-act="showTab" data-arg="hiding">
+    <button class="navb" id="nb-hiding" role="tab" aria-selected="false" aria-controls="tab-hiding" tabindex="-1" data-act="showTab" data-arg="hiding" data-act-key="navKey">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 9 6 9 6a15 15 0 0 1-3 3.6"/><path d="M6.2 6.5A15 15 0 0 0 3 12s3 6 9 6a9.6 9.6 0 0 0 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>
       <span>Hiding</span>
     </button>
-    <button class="navb" id="nb-rules" role="tab" aria-selected="false" data-act="showTab" data-arg="rules">
+    <button class="navb" id="nb-rules" role="tab" aria-selected="false" aria-controls="tab-rules" tabindex="-1" data-act="showTab" data-arg="rules" data-act-key="navKey">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
       <span>Rules</span>
     </button>
-    <button class="navb" id="nb-diag" role="tab" aria-selected="false" data-act="showTab" data-arg="diag">
+    <button class="navb" id="nb-diag" role="tab" aria-selected="false" aria-controls="tab-diag" tabindex="-1" data-act="showTab" data-arg="diag" data-act-key="navKey">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4l-5 9a4 4 0 0 0 3.5 5h9A4 4 0 0 0 20 16l-5-9V3"/><path d="M8 3h8"/></svg>
       <span>Checks</span>
     </button>

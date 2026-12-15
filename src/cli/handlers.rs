@@ -586,17 +586,18 @@ fn report_ksu_source(nm: &Nm) -> Result<()> {
     match blocklist::ksu_denylist(&installed) {
         Some(hits) => {
             println!("DenyList covers\t{} of {total} installed package(s)", hits.len());
-            if following {
-                let live = nm.uid_list_live().unwrap_or_default();
-                for (key, uid) in &hits {
-                    let pkg = blocklist::ksu_pkg(key).unwrap_or(key.as_str());
-                    let state = if live.iter().any(|u| appid(*u) == appid(*uid)) {
-                        "live"
-                    } else {
-                        "not applied"
-                    };
-                    println!("  {pkg}\tuid {uid} · {state}");
-                }
+            // Listed whether or not it is followed: an app set to "Umount modules" in
+            // KernelSU and not hidden here is the case the WebUI offers to fix.
+            let live = nm.uid_list_live().ok();
+            for (key, uid) in &hits {
+                let pkg = blocklist::ksu_pkg(key).unwrap_or(key.as_str());
+                let state = match &live {
+                    Some(l) if l.iter().any(|u| appid(*u) == appid(*uid)) => "live",
+                    Some(_) if following => "not applied",
+                    Some(_) => "not hidden",
+                    None => "unknown",
+                };
+                println!("  {pkg}\tuid {uid} · {state}");
             }
         }
         None => println!("DenyList covers\tunreadable"),
