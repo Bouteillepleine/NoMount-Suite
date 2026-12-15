@@ -431,6 +431,16 @@ package_zip() {
     cp "$MODULE_DIR/module.prop" "$staging/module.prop"
 
     sed -i "s/^version=.*/version=${ZIP_VERSION}/" "$staging/module.prop"
+    # The installer compares the running engine against this release's, so a kernel engine
+    # older than the fixes listed for this release is named at install time.
+    local engine
+    engine=$(sed -n 's/^#define NM_MODULE_VERSION "\(.*\)"/\1/p' "$PROJECT_ROOT/hookless/src/nomount.h")
+    if [ -z "$engine" ]; then
+        echo "fatal: no NM_MODULE_VERSION in hookless/src/nomount.h" >&2
+        rm -rf "$staging"
+        exit 1
+    fi
+    echo "engineBuild=$engine" >> "$staging/module.prop"
 
     # The two flavors are different artifacts and need different OTA endpoints. Both used
     # to ship the SAME module.prop, so both pointed at update.json, which only ever names

@@ -144,8 +144,9 @@
     "Close": "关闭",
 
     "Engine unreachable": "引擎无法访问",
-    "SELinux denied this page the netlink socket, so the engine could not answer. Injections may well be live - run `nomount check` from a terminal to be sure.":
-      "SELinux 拒绝了此页面使用 netlink 套接字，所以引擎无法应答。注入很可能仍在生效 - 请在终端运行 `nomount check` 确认。",
+    "SELinux denied this page the netlink socket, so the engine could not answer. Injections may well be live. The check in Checks runs outside this page and can tell.":
+      "SELinux 拒绝了此页面使用 netlink 套接字，所以引擎无法应答。注入很可能仍在生效。“检查”中的检查在此页面之外运行，可以确认。",
+    "Open Checks": "打开检查",
     "Engine module not loaded": "引擎模块未加载",
     "the NoMount module did not load on this kernel, so nothing is being injected. Get the LKM release that matches this kernel, or put a nomount.ko built for it at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
       "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请获取与此内核匹配的 LKM 版本，或把为它构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
@@ -165,7 +166,7 @@
     "No root manager": "没有 root 管理器",
     "this page only works inside a root manager's WebUI, which runs its commands.":
       "此页面只能在 root 管理器的 WebUI 中使用，由它来执行命令。",
-    "the engine did not answer. Check dmesg for a nomount line at boot.": "引擎没有应答。请在 dmesg 中查找开机时的 nomount 行。",
+    "the engine did not answer. boot.log may say why.": "引擎没有应答。boot.log 可能会说明原因。",
     "Suite not running": "Suite 未运行",
     "Disabled": "已停用",
     "the bootloop guard tripped. Re-arm it in Checks → Bootloop guard, then reboot.":
@@ -407,10 +408,23 @@
     "Rules cleared": "规则已清除",
     "Rules cleared, but the hide list could not be re-applied: those apps are not hidden": "规则已清除，但无法重新应用隐藏列表：这些应用没有被隐藏",
     "Re-arm the bootloop guard?": "重新启用开机循环保护？",
-    "The record of the boot that failed is kept as incident.prev, and Copy incident on the card still works until the next one. The Suite stays off until you reboot.":
-      "失败那次开机的记录会保存为 incident.prev，卡片上的“复制故障记录”在下一次故障前仍然可用。Suite 会保持关闭，直到你重启。",
+    "The record of the boot that failed is kept as incident.prev, and Copy incident on the card still works until the next one. The Suite stays off until you reboot, and if that boot fails, it parks again.":
+      "失败那次开机的记录会保存为 incident.prev，卡片上的“复制故障记录”在下一次故障前仍然可用。Suite 会保持关闭，直到你重启；如果那次开机失败，它会再次暂停。",
     "Re-arm": "重新启用",
     "Guard re-armed · reboot to re-enable": "保护已重新启用 · 重启后生效",
+    "Reboot now?": "现在重启？",
+    "The phone restarts straight away; anything unsaved in other apps is lost.": "手机会立即重启；其他应用中未保存的内容会丢失。",
+    "The guard is re-armed. The Suite comes back on at the next boot. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "保护已重新启用，Suite 会在下次开机时恢复。手机会立即重启；其他应用中未保存的内容会丢失。",
+    "Reboot": "重启",
+    "Could not reboot from here. Use the power menu.": "无法在此重启，请使用电源菜单。",
+    "Boot log": "开机日志",
+    "Copy boot log": "复制开机日志",
+    "Boot log copied, app names left out.": "开机日志已复制，已略去应用名称。",
+    "Clipboard unavailable. Long-press the log to select it.": "剪贴板不可用。请长按日志进行选择。",
+    "Re-armed · reboot to re-enable": "已重新启用 · 重启后生效",
+    "Parked for this boot · Volume Up was held": "本次开机已暂停 · 开机时按住了音量加键",
+    "Armed · on probation, one failed boot parks it": "已启用 · 试用期内，一次开机失败即暂停",
 
     "Enter a package name or UID": "请输入包名或 UID",
     "Letters, digits, dots, underscores, and * for a glob": "只能使用字母、数字、点、下划线，以及用作通配符的 *",
@@ -503,10 +517,12 @@
     "external <small>unmanaged</small>": "外部 <small>未受管理</small>",
     "There are no mounts because there is nothing being served. This card cannot say anything about how you look to an app until the engine answers. Open <b>Checks</b>.":
       "没有挂载，是因为没有提供任何内容。在引擎应答之前，此卡片无法判断你在应用眼中的样子。请打开<b>检查</b>。",
-    "None of the readings on this card ran here, so this says nothing either way - it is not a clean result. This is usually a shell with no <code>PATH</code>. Run <code>nomount check</code> from a terminal.":
-      "此卡片上的读数都没有运行，所以无法得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。请在终端运行 <code>nomount check</code>。",
-    "The rows that read a value are shown; without the mount count this says nothing either way about mounts - it is not a clean result. This is usually a shell with no <code>PATH</code>. Run <code>nomount check</code> from a terminal.":
-      "已显示读到数值的行；没有挂载数量，就无法对挂载得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。请在终端运行 <code>nomount check</code>。",
+    "None of the readings on this card ran here, so this says nothing either way - it is not a clean result. This is usually a shell with no <code>PATH</code>. The check in Checks runs outside this page and measures the same thing.":
+      "此卡片上的读数都没有运行，所以无法得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。“检查”中的检查在此页面之外运行，测量的是同样的内容。",
+    "The rows that read a value are shown; without the mount count this says nothing either way about mounts - it is not a clean result. This is usually a shell with no <code>PATH</code>. The check in Checks runs outside this page and measures the same thing.":
+      "已显示读到数值的行；没有挂载数量，就无法对挂载得出任何结论 - 这不代表结果干净。通常是 shell 没有 <code>PATH</code>。“检查”中的检查在此页面之外运行，测量的是同样的内容。",
+    "The last 200 lines of <code>/data/adb/nomount/boot.log</code>. Copy leaves app names out.":
+      "<code>/data/adb/nomount/boot.log</code> 的最后 200 行。复制时会略去应用名称。",
     "A live non-root check sees <code>nomount_*</code> mounts. This build is <b>fully mountless</b> (Prism RRO). If you see this, an older overlay build is still active; reboot.":
       "非 root 实时检查看到了 <code>nomount_*</code> 挂载。此版本是<b>完全无挂载</b>的（Prism RRO）。如果看到这个，说明旧的 overlay 版本仍在生效；请重启。",
     "Nothing has read the mount table here yet, so this says nothing either way. Open <b>Checks</b>.":

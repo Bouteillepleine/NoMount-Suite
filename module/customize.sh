@@ -2,6 +2,43 @@
 ui_print "- Installing NoMount metamodule"
 ui_print "- version $(grep_prop version "$MODPATH/module.prop")"
 
+# 0 when dotted version $1 is older than $2.
+_nm_older() {
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+        for (i = 1; i <= k; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 }
+        exit 1 }'
+}
+_zflav=00_
+grep -q 'update-lkm.json' "$MODPATH/module.prop" 2>/dev/null && _zflav=01_
+_zeng=$(grep_prop engineBuild "$MODPATH/module.prop")
+if [ "$_zflav" = 01_ ]; then
+    ui_print "- 01_ zip: carries the engine as a module, for kernels without it"
+else
+    ui_print "- 00_ zip: the engine has to be built into the kernel"
+fi
+_live=/data/adb/modules/meta-nomount/module.prop
+if [ -f "$_live" ]; then
+    _lf=00_
+    grep -q 'update-lkm.json' "$_live" 2>/dev/null && _lf=01_
+    _lv=$(grep_prop version "$_live")
+    ui_print "- Updating from ${_lv:-an unknown version} ($_lf zip)"
+    _lc=$(grep_prop versionCode "$_live")
+    _nc=$(grep_prop versionCode "$MODPATH/module.prop")
+    case "$_lc:$_nc" in
+        *[!0-9:]*|:*|*:) ;;
+        *) [ "$_nc" -lt "$_lc" ] && ui_print "! This is OLDER than the installed ${_lv:-version} (a downgrade)" ;;
+    esac
+    # The 00_ zip still loads a kept engine module, but nothing refreshes it after a kernel update.
+    if [ "$_lf" = 01_ ] && [ "$_zflav" = 00_ ] && [ -e /data/adb/nomount/nomount.ko.bundled ]; then
+        ui_print "! Switching from 01_ to 00_: the engine module kept at"
+        ui_print "! /data/adb/nomount/nomount.ko still loads, but nothing"
+        ui_print "! updates it any more. 00_ is for kernels with NoMount built in."
+    fi
+    unset _lf _lv _lc _nc
+fi
+unset _live
+
 SUMS="$MODPATH/nomount.sha256sums"
 if [ -f "$SUMS" ]; then
     if command -v sha256sum >/dev/null 2>&1; then
@@ -159,6 +196,16 @@ if [ -x "$_nm" ]; then
             fi
         else
             ui_print "- Prism engine: v${_ev} (${_eb:+build $_eb, }responding)"
+            if [ -n "$_eb" ] && [ -n "$_zeng" ] && _nm_older "$_eb" "$_zeng"; then
+                if [ "$_zflav" = 01_ ]; then
+                    ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
+                    ui_print "   replaced at the next boot; one built into the kernel needs"
+                    ui_print "   a kernel rebuilt with it for this release's engine fixes."
+                else
+                    ui_print "- ℹ️  This release's engine is build $_zeng, newer than the"
+                    ui_print "   kernel's: its engine fixes need a kernel rebuilt with it."
+                fi
+            fi
         fi
         # The bundled modules are NOT dropped here any more. That used to happen
         # whenever lsmod showed no nomount line, read as "the engine is built
@@ -241,37 +288,9 @@ NMDIR=/data/adb/nomount
 mkdir -p "$NMDIR"
 set_perm "$NMDIR" 0 0 0700 u:object_r:adb_data_file:s0
 
-_bak=/data/adb/nomount.bak
-if [ -d "$_bak" ]; then
-    _rn=0
-    _fail=0
-    # KEEP IN SYNC with the stash list in uninstall.sh and lib.sh's nm_consume_stash().
-    for _f in uidhide uidhide.conf uidhide.cache blocklist my_hookless \
-              absorb-skip.txt whiteouts.txt snapshot.txt spoof.conf \
-              uidconceal ghostpaths kmsg incident.log incident.prev nomount.ko \
-              absorbed.list binds.list absorbed-tmpfs.list apkstate.list \
-              apkscope public.txt accepted.list absorb-skip; do
-        [ -e "$_bak/$_f" ] || continue
-        [ -e "$NMDIR/$_f" ] && continue
-        if cp -p "$_bak/$_f" "$NMDIR/$_f" 2>/dev/null; then
-            set_perm "$NMDIR/$_f" 0 0 0600 u:object_r:adb_data_file:s0
-            _rn=$((_rn + 1))
-        else
-            rm -f "$NMDIR/$_f" 2>/dev/null
-            _fail=$((_fail + 1))
-        fi
-    done
-    unset _f
-    [ "$_rn" -gt 0 ] && ui_print "- Restored $_rn setting(s) kept from your previous install"
-    if [ "$_fail" -eq 0 ]; then
-        rm -rf "$_bak"
-    else
-        ui_print "- ! $_fail setting(s) could not be restored; keeping $_bak"
-        ui_print "  Free some space and reboot - they are recovered on the next boot."
-    fi
-    unset _rn _fail
-fi
-unset _bak
+# Settings live here, outside the module, so an update keeps them as they are. A stash only
+# an old uninstall.sh made is left for the user to look at.
+[ -d /data/adb/nomount.bak ] && ui_print "- ℹ️  Settings kept by an older install are in /data/adb/nomount.bak"
 CONF="$NMDIR/spoof.conf"
 [ -f "$CONF" ] && set_perm "$CONF" 0 0 0600 u:object_r:adb_data_file:s0
 
@@ -333,7 +352,12 @@ if [ ! -f "$NMDIR/absorb-skip.txt" ]; then
     } > "$NMDIR/absorb-skip.txt"
 fi
 set_perm "$NMDIR/absorb-skip.txt" 0 0 0600 u:object_r:adb_data_file:s0
-rm -f "$NMDIR/bootcount"
+# New code is on probation: one failed boot parks it, instead of the two a fresh counter
+# allows. A clean boot clears both.
+echo 1 > "$NMDIR/bootcount"
+: > "$NMDIR/probation"
+set_perm "$NMDIR/bootcount" 0 0 0600 u:object_r:adb_data_file:s0
+set_perm "$NMDIR/probation" 0 0 0600 u:object_r:adb_data_file:s0
 
 if [ -e "$NMDIR/disabled" ]; then
     ui_print "- ℹ️  The Suite is disabled on this device - it will inject nothing at boot."

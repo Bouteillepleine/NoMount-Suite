@@ -87,7 +87,8 @@
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
           "SELinux denied this page the netlink socket, so the engine could not answer. " +
-          "Injections may well be live - run `nomount check` from a terminal to be sure.";
+          "Injections may well be live. The check in Checks runs outside this page and can tell.";
+        addAction($("substate"), "showTab", "Open Checks", "diag", "nb-diag");
       } else if (/no NoMount engine/.test(e) && (await zipVariant()) === "lkm") {
         if (gen !== STATUS_GEN) return 0;
         // The LKM zip carries the engine as a module, so the kernel is not the thing to
@@ -97,6 +98,7 @@
           "the NoMount module did not load on this kernel, so nothing is being injected. " +
           "Get the LKM release that matches this kernel, or put a nomount.ko built for it " +
           "at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.";
+        addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e)) {
         $("state").textContent = "No kernel driver";
         $("substate").textContent =
@@ -124,6 +126,7 @@
         $("substate").textContent =
           "the engine is up but refused the rule list (errno " + refusedErrno[1] + "), so " +
           "what it serves is unknown. Press refresh to ask again; boot.log or dmesg may say why.";
+        addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no webui env/.test(e)) {
         $("state").textContent = "No root manager";
         $("substate").textContent =
@@ -131,7 +134,8 @@
       } else if (/cannot open the NoMount netlink socket/.test(e)) {
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
-          "the engine did not answer. Check dmesg for a nomount line at boot.";
+          "the engine did not answer. boot.log may say why.";
+        addAction($("substate"), "showBootLog", "Boot log");
       } else {
         $("state").textContent = "Suite not running";
         $("substate").textContent =
@@ -188,6 +192,7 @@
       }
       $("substate").textContent = bits.length ? "modules injected · " + bits.join(" · ")
                                               : "modules injected";
+      if (pendingMy > 0) addAction($("substate"), "rebootDevice", "Reboot");
       // Green means measured and nothing to look at; a finding is attention, not clean.
       HERO_CLEAN = pending === 0 && attn === 0;
       paintHeroDot();
@@ -404,8 +409,8 @@
           ? "None of the readings on this card ran here, so this says nothing either way - "
           : "The rows that read a value are shown; without the mount count this says nothing " +
             "either way about mounts - ") +
-        "it is not a clean result. This is usually a shell with no <code>PATH</code>. Run " +
-        "<code>nomount check</code> from a terminal.");
+        "it is not a clean result. This is usually a shell with no <code>PATH</code>. The " +
+        "check in Checks runs outside this page and measures the same thing.");
     } else if (appNm > 0) {
       say("info", "Mount visible to apps", "uid 2000 sees " + appNm + " nomount_* mount(s)",
         "A live non-root check sees <code>nomount_*</code> mounts. This build is <b>fully " +
@@ -477,6 +482,18 @@
     const ar = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       '[ -z "$b" ] || [ "$(/system/bin/cat /data/adb/nomount/guard.ts 2>/dev/null)" = "$b" ] ' +
       "&& echo 1 || echo 0");
+    // probation holds the boot_id of the boot that re-armed it; disabled.once the boot that
+    // Volume Up parked.
+    const pr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
+      "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); " +
+      "o=$(/system/bin/cat $N/disabled.once 2>/dev/null); " +
+      'echo "$([ -e $N/probation ] && echo 1 || echo 0)' +
+      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)' +
+      '$([ -n "$b" ] && [ "$o" = "$b" ] && echo 1 || echo 0)"');
+    const pf = pr.errno === 0 ? pr.stdout.trim() : "000";
+    const onProbation = pf[0] === "1", rearmedNow = pf[1] === "1", volupNow = pf[2] === "1";
+    $("greboot").classList.add("u-hide");
+    $("gbootlog").classList.add("u-hide");
     if (dr.errno !== 0) {
       $("gchip").textContent = "?";
       $("gstate").textContent = "Unknown · could not read the guard";
@@ -495,16 +512,25 @@
       refreshStealth();
     }
     $("gchip").textContent = "boot " + (cr.errno !== 0 ? "?" : c === "" ? "0" : c) + "/3";
-    if (disabled) {
+    if (disabled && volupNow) {
+      $("gstate").textContent = "Parked for this boot · Volume Up was held";
+      $("gdot").className = "dot info"; $("rearm").classList.add("u-hide");
+    } else if (disabled) {
       $("gstate").textContent = "Tripped · disabled"; $("gdot").className = "dot info"; $("rearm").classList.remove("u-hide");
       expandCard("cardGuard");
       expandCard("incidentcard");
+    } else if (rearmedNow) {
+      $("gstate").textContent = "Re-armed · reboot to re-enable"; $("gdot").className = "dot info";
+      $("rearm").classList.add("u-hide"); $("greboot").classList.remove("u-hide");
     } else if (ar.errno !== 0) {
       $("gstate").textContent = "Unknown · could not read the guard"; $("gdot").className = "dot";
       $("rearm").classList.add("u-hide");
     } else if (ar.stdout.trim() !== "1") {
       $("gstate").textContent = "Not armed this boot · boot.log says why"; $("gdot").className = "dot";
-      $("rearm").classList.add("u-hide");
+      $("rearm").classList.add("u-hide"); $("gbootlog").classList.remove("u-hide");
+    } else if (onProbation) {
+      $("gstate").textContent = "Armed · on probation, one failed boot parks it";
+      $("gdot").className = "dot ok"; $("rearm").classList.add("u-hide");
     } else {
       $("gstate").textContent = "Armed"; $("gdot").className = "dot ok"; $("rearm").classList.add("u-hide");
     }

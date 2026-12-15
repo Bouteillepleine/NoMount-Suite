@@ -135,6 +135,9 @@ pub enum GuardAction {
     Status,
     /// Clear the park and the counter (the record is kept as incident.prev); reboot after
     Rearm,
+    /// Exit 0 when Volume Up is held right now (post-fs-data: park for this boot only)
+    #[command(hide = true)]
+    Volup,
 }
 
 #[derive(Subcommand)]
