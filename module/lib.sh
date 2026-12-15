@@ -792,7 +792,7 @@ nm_metamodule_holder() {
 # Never over a record of the guard firing: that one names what crashed, and this says only
 # that the manager ran no boot entry point.
 nm_incident_no_entry() {
-    grep -qE '^(bootcount=|reason=system_server)' "$NMDIR/incident.log" 2>/dev/null && return 0
+    grep -qE "^(bootcount=|reason=system_server|reason=the installer's)" "$NMDIR/incident.log" 2>/dev/null && return 0
     grep -q '^reason=no boot entry point' "$NMDIR/incident.log" 2>/dev/null || nm_incident_rotate
     _ne_other=$(nm_metamodule_holder)
     {

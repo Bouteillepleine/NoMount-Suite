@@ -219,6 +219,9 @@ check "a guard trip's incident survives" "$(grep -c '^bootcount=3' "$NMDIR/incid
 fresh; boot foreground; soft 4 >/dev/null
 nm_incident_no_entry
 check "  and so does a crash loop's" "$(grep -c '^reason=system_server' "$NMDIR/incident.log")" "1"
+fresh; echo "reason=the installer's live load of the engine module never finished (x)" > "$NMDIR/incident.log"
+nm_incident_no_entry
+check "  and so does an installer park's" "$(grep -c "^reason=the installer's" "$NMDIR/incident.log")" "1"
 fresh; nm_incident_no_entry
 check "with no record, it writes its own" "$(grep -c '^reason=no boot entry point' "$NMDIR/incident.log")" "1"
 echo "reason=engine did not run: x" > "$NMDIR/incident.log"; nm_incident_no_entry
