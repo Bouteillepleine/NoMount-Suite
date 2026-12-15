@@ -10,4 +10,5 @@ mkdir -p "$NMDIR" && chmod 0700 "$NMDIR" 2>/dev/null
 
 nm_set_bin
 
+nm_stage early-absorb
 nm_early_absorb

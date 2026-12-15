@@ -664,7 +664,8 @@
     // still required.
     if (r.errno === 0 && /REBOOT REQUIRED/.test(out)) {
       REBOOT_NOTICE = "⚠️ A system APK changed. <b>reboot to finish</b>. " +
-        "Until then, apps over those APKs can force-close.";
+        "Until then, apps over those APKs can force-close. " +
+        '<button class="act sec u-btn-tight" data-act="rebootDevice">Reboot</button>';
       refreshIncident();
     }
   }
@@ -694,7 +695,8 @@
     if (!(await confirmAction(
       "Re-arm the bootloop guard?",
       "The record of the boot that failed is kept as incident.prev, and Copy incident on the " +
-      "card still works until the next one. The Suite stays off until you reboot.",
+      "card still works until the next one. The Suite stays off until you reboot, and if " +
+      "that boot fails, it parks again.",
       "Re-arm"))) return;
     btn.disabled = true;
     // Branch on the result. The toast is what the user reads before rebooting, so
@@ -704,6 +706,9 @@
     const r = await nm("guard rearm");
     if (r.errno === 0) {
       toast("Guard re-armed · reboot to re-enable", "ok");
+      btn.disabled = false; refreshGuard(); refreshIncident();
+      rebootDevice(null, "The guard is re-armed. The Suite comes back on at the next boot.");
+      return;
     } else {
       toast("Could not re-arm the guard; it is still parked. " +
             ((r.stderr || "").trim().split("\n")[0] || "the delete was refused"), "bad");

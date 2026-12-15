@@ -47,8 +47,9 @@ _soft=0
 i=0
 booted=0
 _parked=""
+nm_stage waiting-for-boot-completed
 while [ "$i" -lt 450 ]; do
-    if [ "$(getprop sys.boot_completed)" = "1" ]; then booted=1; break; fi
+    if [ "$(getprop sys.boot_completed)" = "1" ]; then booted=1; nm_stage boot-completed; nm_history_reason; break; fi
     _ssc=$(getprop sys.system_server.start_count)
     if [ "$_soft" = 1 ] && nm_guard_soft_loop "$_ssc"; then
         _soft=0
@@ -273,6 +274,7 @@ nm_svc_card() {
 }
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hookran" = 1 ]; then
+    nm_stage reload
     _rl_all=$(nmto 60 "$BIN" reload 2>&1)
     _rl_rc=$?
     _rl=$(_rl_summary "$_rl_all")
@@ -290,6 +292,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
 fi
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hookran" = 1 ]; then
+    nm_stage absorb
     _ab_all=$(nmto 90 "$BIN" absorb 2>&1)
     _ab_rc=$?
     nmlog_absorb_notes "$_ab_all"
@@ -306,6 +309,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     (
         sleep 45
         nm_guard_late_hold "$_guard_count" "$$"
+        nm_stage late
         # This subshell owns the counter reset, because it outlives the foreground script
         # by ~40s and installs rules the whole way: resetting downstream of boot_completed
         # but upstream of THIS pass left every crash in it happening at count 1, and the
@@ -388,6 +392,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] \
 fi
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ]; then
+    nm_stage ghost
     _gh=$(nmto 60 "$BIN" ghost sync 2>&1)
     _gh_rc=$?
     if [ "$_gh_rc" -eq 124 ]; then
@@ -426,7 +431,9 @@ fi
 # again only while its own passes run (nm_guard_late_hold), then clears it. Holding the
 # count from boot to the end of the late pass parked a healthy Suite after two reboots.
 if [ "$booted" = "1" ] && [ "${_late_owns_reset:-0}" != 1 ]; then
-    rm -f "$NMDIR/bootcount"
+    rm -f "$NMDIR/bootcount" "$NMDIR/probation"
+    nm_stage finished
+    nm_lastgood_write
     nmlog "boot completed and the late passes returned, guard counter reset"
 elif [ "$booted" = "1" ]; then
     nm_guard_fg_done

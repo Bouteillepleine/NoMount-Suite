@@ -24,8 +24,6 @@ nm_boot_log_rotate
 rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
     "$NMDIR/.checkwatch.pid" 2>/dev/null
 
-nm_consume_stash
-
 cat /proc/sys/kernel/random/boot_id > "$NMDIR/mountpass.ts" 2>/dev/null \
     || nmlog "⚠ could not stamp mountpass.ts - service.sh will report that no boot entry point ran"
 
@@ -81,7 +79,10 @@ fi
 # trap stays as the safety net for the paths that exit before reaching this.
 nm_notify_mounted
 
+# In the background: if ksud waits for this script to exit, the card is boot time spent on
+# a line service.sh rewrites anyway. fd 9 is the mount lock: not this block's to hold.
 {
+    exec 9>&-
     _nmods=0
     if [ ! -e "$NMDIR/disabled" ]; then
     nm_rule_counts
@@ -118,6 +119,6 @@ nm_notify_mounted
         _desc="✅ $_rules rules · $_rro RRO$_wof · $_mods modules · mountless"
     fi
     nm_card "$_desc" || nmlog "⚠ could not write the module description card (manager slow or refused)"
-}
+} </dev/null >/dev/null 2>&1 &
 
 exit 0

@@ -67,6 +67,9 @@ pub fn run_status() -> Result<()> {
     };
     println!("guard: {state}");
     println!("boot counter: {count} (parks at 3)");
+    if !parked && read("probation").is_some() {
+        println!("probation: re-armed or installed since the last clean boot, so one failed boot parks it");
+    }
     let incident = read_incident();
     if parked {
         println!("why: {}", park_reason(incident.as_deref()));
@@ -80,7 +83,7 @@ pub fn run_status() -> Result<()> {
                     .map_or("time not recorded", |w| w.split(" epoch=").next().unwrap_or(w))
             );
         }
-        for key in ["hint", "after_park", "zygisk_modules"] {
+        for key in ["hint", "since_last_good", "after_park", "zygisk_modules"] {
             if let Some(v) = incident_field(i, key) {
                 println!("{key}: {v}");
             }
@@ -90,7 +93,8 @@ pub fn run_status() -> Result<()> {
     Ok(())
 }
 
-/// Clears the marker and the counter. The record moves to incident.prev so the next
+/// Clears the marker and starts a probation: counter 1, so one failed boot parks it again
+/// rather than two. A clean boot clears both. The record moves to incident.prev so the next
 /// incident cannot overwrite the only copy of this one.
 pub fn run_rearm() -> Result<()> {
     let dir = Path::new(NMDIR);
@@ -100,7 +104,7 @@ pub fn run_rearm() -> Result<()> {
             bail!("could not move incident.log to incident.prev ({e}); the guard is still parked");
         }
     }
-    for name in ["disabled", "bootcount"] {
+    for name in ["disabled", "disabled.once", "bootcount"] {
         let p = dir.join(name);
         let gone = match std::fs::symlink_metadata(&p) {
             Err(_) => Ok(()),
@@ -111,13 +115,60 @@ pub fn run_rearm() -> Result<()> {
             bail!("could not remove {} ({e}); the guard is still parked", p.display());
         }
     }
-    println!("guard re-armed - reboot to re-enable the Suite");
+    // After `disabled` is gone, so a failure here leaves an armed guard, only without the
+    // shorter fuse. probation holds this boot's id: the WebUI reads it as "reboot pending".
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let probation = crate::statefile::write_atomic(dir.join("bootcount"), b"1\n")
+        .and_then(|()| crate::statefile::write_atomic(dir.join("probation"), boot_id.trim().as_bytes()));
+    match probation {
+        Ok(()) => println!(
+            "guard re-armed - reboot to re-enable the Suite. If that boot fails, the next one parks it again."
+        ),
+        Err(e) => println!(
+            "guard re-armed - reboot to re-enable the Suite (could not start the one-boot probation: {e})"
+        ),
+    }
     Ok(())
+}
+
+const KEY_VOLUMEUP: usize = 115;
+
+/// Whether Volume Up is down right now. EVIOCGKEY reads each input device's key state
+/// directly, so there is no event to wait for.
+pub fn volume_up_held() -> bool {
+    let Ok(dir) = std::fs::read_dir("/dev/input") else {
+        return false;
+    };
+    dir.flatten().any(|e| {
+        e.file_name().to_str().is_some_and(|n| n.starts_with("event")) && key_down(&e.path(), KEY_VOLUMEUP)
+    })
+}
+
+/// EVIOCGKEY(len): _IOC(_IOC_READ, 'E', 0x18, len).
+fn eviocgkey(len: usize) -> u32 {
+    (2 << 30) | ((len as u32) << 16) | (u32::from(b'E') << 8) | 0x18
+}
+
+fn key_down(path: &Path, key: usize) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) else {
+        return false;
+    };
+    // KEY_MAX is 0x2ff: 768 bits.
+    let mut bits = [0u8; 96];
+    let n = unsafe { libc::ioctl(f.as_raw_fd(), eviocgkey(bits.len()) as _, bits.as_mut_ptr()) };
+    n > 0 && key / 8 < n as usize && bits[key / 8] & (1 << (key % 8)) != 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviocgkey_matches_the_kernel_header() {
+        assert_eq!(eviocgkey(96), 0x8060_4518);
+    }
 
     #[test]
     fn reason_comes_from_the_record() {

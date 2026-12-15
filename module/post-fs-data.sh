@@ -18,7 +18,8 @@ nm_boot_log_rotate
 # one the page took a live reused pid for the watcher.
 rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
     "$NMDIR/.checkwatch.pid" 2>/dev/null
-nm_consume_stash
+nm_set_bin
+nm_volup_park
 nm_lkm_boot_load
 if [ -n "$KSU" ] || [ -n "$APATCH" ]; then
     nmlog "KSU/APatch detected - the metamodule hook (metamount.sh) owns this boot"
@@ -30,7 +31,6 @@ cat /proc/sys/kernel/random/boot_id > "$NMDIR/mountpass.ts" 2>/dev/null \
 
 nm_state_dir_repair
 
-nm_set_bin
 chmod 0755 "$BIN" "$NM_BIN" 2>/dev/null
 
 if ! ( : >> "$NMDIR/.mount.lock" ) 2>/dev/null; then

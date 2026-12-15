@@ -104,40 +104,6 @@ nm_state_dir_repair() {
     return 0
 }
 
-nm_consume_stash() {
-    _bak=/data/adb/nomount.bak
-    [ -d "$_bak" ] || { unset _bak; return 0; }
-    _rn=0
-    _fail=0
-    # KEEP IN SYNC with the stash list in uninstall.sh and the restore in customize.sh.
-    for _f in uidhide uidhide.conf uidhide.cache blocklist my_hookless \
-              absorb-skip.txt whiteouts.txt snapshot.txt spoof.conf \
-              uidconceal ghostpaths kmsg incident.log incident.prev nomount.ko \
-              absorbed.list binds.list absorbed-tmpfs.list apkstate.list \
-              apkscope public.txt accepted.list absorb-skip; do
-        [ -e "$_bak/$_f" ] || continue
-        [ -e "$NMDIR/$_f" ] && continue
-        if cp -p "$_bak/$_f" "$NMDIR/$_f" 2>/dev/null; then
-            chmod 0600 "$NMDIR/$_f" 2>/dev/null
-            chcon u:object_r:adb_data_file:s0 "$NMDIR/$_f" 2>/dev/null
-            _rn=$((_rn + 1))
-        else
-            rm -f "$NMDIR/$_f" 2>/dev/null
-            _fail=$((_fail + 1))
-        fi
-    done
-    if [ "$_rn" -gt 0 ]; then
-        nmlog "restored $_rn setting(s) from a stash left by an unfinished install"
-    fi
-    if [ "$_fail" -eq 0 ]; then
-        rm -rf "$_bak" 2>/dev/null
-    else
-        nmlog "⚠ $_fail stashed setting(s) could not be restored - KEEPING $_bak so they are not lost; free some space and reboot"
-    fi
-    unset _bak _rn _fail _f
-    return 0
-}
-
 # How many rules a partial pass (exit 3) says it could not apply.
 nm_fail_count() {
     printf '%s\n' "$1" | sed -n 's/^nomount: WARNING \([0-9]*\) rule.*/\1/p' | head -1
@@ -207,6 +173,115 @@ nm_incident_tombstone() {
     return 0
 }
 
+# Where this boot got to, for the next boot to read if this one never finishes. The first
+# stage of a boot moves the last boot's record aside: the engine module loads before the
+# guard counts the boot, and a panic there is exactly the stage worth keeping.
+nm_stage() {
+    _st_cur=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    _st_b=""
+    [ -f "$NMDIR/stage" ] && read -r _st_b _st_s < "$NMDIR/stage"
+    [ -n "$_st_b" ] && [ "$_st_b" != "$_st_cur" ] && mv -f "$NMDIR/stage" "$NMDIR/stage.prev" 2>/dev/null
+    echo "$_st_cur $1" > "$NMDIR/stage" 2>/dev/null
+    unset _st_cur _st_b _st_s
+}
+
+# Called once per boot when the guard counts it: the previous boot's last stage and why
+# the device restarted, capped at five lines, so a park shows a pattern rather than a count.
+nm_stage_history() {
+    _sh_boot=""; _sh_stage=""
+    [ -f "$NMDIR/stage" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage"
+    if [ "$_sh_boot" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
+        _sh_boot=""; _sh_stage=""
+        [ -f "$NMDIR/stage.prev" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage.prev"
+    fi
+    _sh_panic=no
+    grep -qsE 'Kernel panic|Internal error|BUG:|watchdog' /sys/fs/pstore/console-ramoops* \
+        /sys/fs/pstore/dmesg-ramoops* 2>/dev/null && _sh_panic=yes
+    _sh_why=$(getprop ro.boot.bootreason 2>/dev/null)
+    [ -n "$_sh_why" ] || cat "$NM_BOOT_ID" > "$NMDIR/.history_reason" 2>/dev/null
+    {
+        tail -n 4 "$NMDIR/guard.history" 2>/dev/null
+        echo "boot $1: the boot before reached ${_sh_stage:-no recorded stage}; bootreason=${_sh_why:-?}; kernel panic in pstore: $_sh_panic"
+    } > "$NMDIR/guard.history.nm$$" 2>/dev/null && mv -f "$NMDIR/guard.history.nm$$" "$NMDIR/guard.history"
+    unset _sh_boot _sh_stage _sh_panic _sh_why
+}
+
+# The OP11 sets ro.boot.bootreason only after post-fs-data, so this boot's history line
+# gets it once the boot completes.
+nm_history_reason() {
+    [ -f "$NMDIR/.history_reason" ] || return 0
+    [ "$(cat "$NMDIR/.history_reason")" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] || { rm -f "$NMDIR/.history_reason"; return 0; }
+    _hr=$(getprop ro.boot.bootreason 2>/dev/null | tr -cd 'A-Za-z0-9,._:-')
+    [ -n "$_hr" ] || _hr=$(getprop sys.boot.reason 2>/dev/null | tr -cd 'A-Za-z0-9,._:-')
+    [ -n "$_hr" ] || { unset _hr; return 0; }
+    rm -f "$NMDIR/.history_reason"
+    awk -v r="$_hr" '{ l[NR] = $0 } END { if (NR) sub(/bootreason=\?;/, "bootreason=" r ";", l[NR]); for (i = 1; i <= NR; i++) print l[i] }' \
+        "$NMDIR/guard.history" > "$NMDIR/guard.history.nm$$" 2>/dev/null && mv -f "$NMDIR/guard.history.nm$$" "$NMDIR/guard.history"
+    unset _hr
+}
+
+# What a good boot ran on, one key=value per line. An empty value means "could not read".
+nm_boot_snapshot() {
+    echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
+    echo "kernel=$(uname -r)"
+    echo "fingerprint=$(getprop ro.build.fingerprint 2>/dev/null)"
+    echo "art=$(sed -n '/moduleName="com.android.art"/{/isActive="true"/s/.*versionCode="\([0-9]*\)".*/\1/p}' /apex/apex-info-list.xml 2>/dev/null | head -1)"
+    for _bs in "$NM_MODULES"/*/module.prop; do
+        [ -f "$_bs" ] || continue
+        _bd=${_bs%/module.prop}
+        { [ -f "$_bd/disable" ] || [ -f "$_bd/remove" ]; } && continue
+        echo "module.${_bd##*/}=$(sed -n 's/^versionCode=//p' "$_bs" | head -1)"
+    done
+    unset _bs _bd
+}
+
+# Only a boot that served counts as good: a parked one says nothing about the Suite.
+nm_lastgood_write() {
+    [ -e "$NMDIR/disabled" ] && return 0
+    nm_boot_snapshot > "$NMDIR/lastgood.nm$$" 2>/dev/null && mv -f "$NMDIR/lastgood.nm$$" "$NMDIR/lastgood"
+}
+
+# The incident lines for a park: what changed since the last boot that finished, and the
+# boot history. Unreadable values are not counted as changes.
+nm_incident_since_good() {
+    if [ -s "$NMDIR/lastgood" ]; then
+        _sg=$(nm_boot_snapshot | awk -F= -v OFS== '
+            NR == FNR { k = $1; sub(/^[^=]*=/, ""); old[k] = $0; next }
+            { k = $1; sub(/^[^=]*=/, ""); seen[k] = 1
+              if (!(k in old)) { out = out sep k " new"; sep = "; "; if (k !~ /^module\./) core = 1 }
+              else if ($0 != "" && old[k] != "" && $0 != old[k]) { out = out sep k " " old[k] " -> " $0; sep = "; "; if (k == "suite" || k == "kernel") us = 1 } }
+            END { for (k in old) if (!(k in seen) && k ~ /^module\./) { out = out sep k " gone"; sep = "; " }
+                  if (out == "") print "none"
+                  else print out (us ? "" : "; the Suite and kernel are unchanged, so probably not the Suite") }
+        ' "$NMDIR/lastgood" -)
+        echo "since_last_good=$_sg"
+        unset _sg
+    fi
+    if [ -s "$NMDIR/guard.history" ]; then
+        echo "previous_boots:"
+        sed 's/^/  /' "$NMDIR/guard.history"
+    fi
+}
+
+# A kernel panic or watchdog from the boot that died, if the kernel kept one in pstore.
+nm_incident_pstore() {
+    _ps=$(grep -hsE 'Kernel panic|Internal error|BUG:|watchdog|nomount' /sys/fs/pstore/console-ramoops* \
+        /sys/fs/pstore/dmesg-ramoops* 2>/dev/null | head -n 20)
+    if [ -n "$_ps" ]; then
+        echo "pstore:"
+        printf '%s\n' "$_ps" | sed 's/^/  /'
+    fi
+    unset _ps
+}
+
+# Keeps the last three records, so a recurring cause shows as a pattern.
+nm_incident_rotate() {
+    [ -s "$NMDIR/incident.log" ] || return 0
+    mv -f "$NMDIR/incident.2" "$NMDIR/incident.3" 2>/dev/null
+    mv -f "$NMDIR/incident.1" "$NMDIR/incident.2" 2>/dev/null
+    mv -f "$NMDIR/incident.log" "$NMDIR/incident.1" 2>/dev/null
+}
+
 # Enabled modules that load code into apps or system_server.
 nm_incident_zygisk() {
     for m in "$NM_MODULES"/*/; do
@@ -217,11 +292,12 @@ nm_incident_zygisk() {
 }
 
 # The first frame of the crashing thread that runs code the Suite never puts there: dex
-# loaded from memory (how Zygisk modules load Java) or anything under /data/adb.
+# loaded from memory (how Zygisk modules load Java), anything under /data/adb, or code no
+# file backs at all (<unknown>, <anonymous:...>), which is where an injector's own code runs.
 nm_crash_injected_frame() {
     awk '/^backtrace:/ { b = 1; next }
          b && /^[[:space:]]*$/ { exit }
-         b && /\[anon:dalvik-DEX data\]|\/data\/adb\// { sub(/^[[:space:]]+/, ""); print; exit }' "$1" 2>/dev/null
+         b && /\[anon:dalvik-DEX data\]|\/data\/adb\/|<unknown>|<anonymous:/ { sub(/^[[:space:]]+/, ""); print; exit }' "$1" 2>/dev/null
 }
 
 # Same question for a Java crash of system_server, which leaves no tombstone.
@@ -243,7 +319,12 @@ nm_incident_evidence() {
     [ -z "$_f" ] && [ "${1:-0}" = 1 ] && _f=$(nm_crash_injected_java)
     if [ -n "$_f" ]; then
         _p=$([ -n "$_t" ] && sed -n 's/.*>>> \(.*\) <<<.*/\1/p' "$_t" 2>/dev/null | head -1)
-        echo "hint=${_p:-system_server} crashed in code another module loaded, not in a file the Suite serves (the Suite loads no code)${_z:+. Likely cause, one of: $_z}"
+        case "$_f" in
+            *'<unknown>'*|*'<anonymous:'*)
+                echo "hint=${_p:-system_server} crashed in code no file backs (code injected into it, or a corrupt stack), not in a file the Suite serves (the Suite loads no code)${_z:+. Likely cause, one of: $_z}" ;;
+            *)
+                echo "hint=${_p:-system_server} crashed in code another module loaded, not in a file the Suite serves (the Suite loads no code)${_z:+. Likely cause, one of: $_z}" ;;
+        esac
         echo "  $_f"
     fi
     unset _z _f _t _p
@@ -257,6 +338,32 @@ nm_set_bin() {
     BIN="$MODDIR/bin/$ABI/nomount"
     NM_BIN="$MODDIR/bin/$ABI/nm"
     export NM_BIN
+}
+
+# Volume Up held as post-fs-data runs parks the Suite for this boot only, to answer "is it
+# the Suite?" without recovery or two failed boots. The boot after unparks by itself. Never
+# lifts a park it did not make. Vol-Down stays the managers' safe mode.
+nm_volup_park() {
+    _vb=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    [ -n "$_vb" ] || return 0
+    if [ -f "$NMDIR/disabled.once" ] && [ "$(cat "$NMDIR/disabled.once" 2>/dev/null)" != "$_vb" ]; then
+        rm -f "$NMDIR/disabled.once" "$NMDIR/disabled"
+        nmlog "the one-boot park from Volume Up is over - serving again"
+    fi
+    if [ ! -e "$NMDIR/disabled" ] && [ -x "$BIN" ] && "$BIN" guard volup 2>/dev/null; then
+        echo "$_vb" > "$NMDIR/disabled.once"
+        touch "$NMDIR/disabled"
+        {
+            echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
+            echo "reason=parked by Volume Up for one boot - the next boot serves again"
+            echo "kernel=$(uname -r)"
+            echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
+        } > "$NMDIR/incident.nm$$" 2>/dev/null
+        nm_incident_rotate
+        mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
+        nmlog "⏸ Volume Up held at boot - parked for this boot only, nothing is served"
+    fi
+    unset _vb
 }
 
 # Load the engine module on a kernel that does not carry NoMount built in.
@@ -278,6 +385,7 @@ nm_lkm_save_guards() {
 
 nm_lkm_boot_load() {
     [ -f "$MODDIR/lkm-load.sh" ] || return 0
+    nm_stage lkm-load
     # customize.sh writes this before its live insmod and removes it after. Still here means
     # the kernel went down loading the module: park now, rather than crash two more boots
     # before the counter trips with a reason that says nothing about the installer.
@@ -292,7 +400,10 @@ nm_lkm_boot_load() {
                 echo "hint=Re-arm to try it once more at boot, or use a kernel with NoMount built in and the 00_ zip"
                 echo "kernel=$(uname -r)"
                 echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
-            } > "$NMDIR/incident.log" 2>/dev/null
+                nm_incident_pstore
+            } > "$NMDIR/incident.nm$$" 2>/dev/null
+            nm_incident_rotate
+            mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
             nmlog "⛔ the installer's live load of the engine module never finished ($_ii) - parked instead of loading it again"
         fi
         unset _ii
@@ -397,6 +508,7 @@ nm_delink_ksud() {
 }
 
 nm_mount_pass() {
+    nm_stage mount-pass
     _mout="$(nmto 60 "$BIN" mount 2>&1)"
     _mrc=$?
     _pass_ran=1
@@ -504,9 +616,15 @@ nm_guard_arm() {
         unset _gid
         return 0
     fi
+    # Parked by Volume Up: the Suite serves nothing this boot, so the boot says nothing about it.
+    if [ -n "$_gid" ] && [ "$(cat "$NMDIR/disabled.once" 2>/dev/null)" = "$_gid" ]; then
+        unset _gid
+        return 0
+    fi
     COUNT=$(cat "$NMDIR/bootcount" 2>/dev/null || echo 0)
     case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
     COUNT=$((COUNT + 1))
+    nm_stage_history "$COUNT"
     echo "$COUNT" > "$NMDIR/bootcount"
     [ "$COUNT" = 1 ] && stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
     if [ "$(cat "$NMDIR/bootcount" 2>/dev/null)" != "$COUNT" ]; then
@@ -536,6 +654,9 @@ nm_guard_bump() {
     fi
     [ "$COUNT" -lt "$GUARD_MAX" ] && return 0
 
+    _gprob=0
+    [ -e "$NMDIR/probation" ] && _gprob=1
+    rm -f "$NMDIR/probation"
     nmlog "bootloop guard tripped (count=$COUNT, seen at $1) -> self-disabling"
     touch "$NMDIR/disabled" 2>/dev/null \
         || nmlog "⚠ could not create $NMDIR/disabled - the guard tripped but cannot self-disable"
@@ -544,13 +665,23 @@ nm_guard_bump() {
     # count says anything about the boots that failed.
     {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
-        echo "reason=the last $((COUNT - 1)) boots did not finish (boot counter $COUNT, parks at $GUARD_MAX)"
+        if [ "$_gprob" = 1 ]; then
+            echo "reason=the boot after a re-arm or an install did not finish (on probation, one failed boot parks it)"
+            echo "probation=1"
+        else
+            echo "reason=the last $((COUNT - 1)) boots did not finish (boot counter $COUNT, parks at $GUARD_MAX)"
+        fi
         echo "bootcount=$COUNT guard_max=$GUARD_MAX"
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "modules_enabled=$(nm_incident_modules)"
+        nm_incident_since_good
+        nm_incident_pstore
         nm_incident_evidence 0
-    } > "$NMDIR/incident.log" 2>/dev/null
+    } > "$NMDIR/incident.nm$$" 2>/dev/null
+    nm_incident_rotate
+    mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
+    unset _gprob
     return 2
 }
 
@@ -582,8 +713,11 @@ nm_guard_soft_loop() {
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "rules_at_trip=$(nmto 15 "$NM_BIN" list 2>/dev/null | wc -l)"
         echo "modules_enabled=$(nm_incident_modules)"
+        nm_incident_since_good
         nm_incident_evidence 1
-    } > "$NMDIR/incident.log" 2>/dev/null
+    } > "$NMDIR/incident.nm$$" 2>/dev/null
+    nm_incident_rotate
+    mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
     nmto 15 "$NM_BIN" clear >/dev/null 2>&1 \
         || nmlog "⚠ could not clear the engine's rules - they stay served until the next boot, which comes up parked"
     # clear drops the rules and hidden uids only. The ghost tables and the maps cloak are
@@ -606,6 +740,7 @@ nm_guard_soft_loop() {
 # installs rules too, so it holds the count again while it runs, and only after this
 # marker - a slow foreground would otherwise clear the hold it had just taken.
 nm_guard_fg_done() {
+    nm_stage foreground-done
     rm -f "$NMDIR/bootcount"
     : > "$NMDIR/.guard_fg"
 }
@@ -631,7 +766,9 @@ nm_guard_late_hold() {
 }
 
 nm_guard_late_release() {
-    rm -f "$NMDIR/bootcount" "$NMDIR/.guard_fg"
+    rm -f "$NMDIR/bootcount" "$NMDIR/.guard_fg" "$NMDIR/probation"
+    nm_stage finished
+    nm_lastgood_write
 }
 
 nm_guard_armed() {
@@ -654,7 +791,8 @@ nm_metamodule_holder() {
 # Never over a record of the guard firing: that one names what crashed, and this says only
 # that the manager ran no boot entry point.
 nm_incident_no_entry() {
-    grep -qE '^(bootcount=|reason=system_server)' "$NMDIR/incident.log" 2>/dev/null && return 0
+    grep -qE "^(bootcount=|reason=system_server|reason=the installer's)" "$NMDIR/incident.log" 2>/dev/null && return 0
+    grep -q '^reason=no boot entry point' "$NMDIR/incident.log" 2>/dev/null || nm_incident_rotate
     _ne_other=$(nm_metamodule_holder)
     {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
@@ -684,5 +822,7 @@ nm_incident_missing_binary() {
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "note=reinstall the module zip; a partial/permission-stripped extraction is the usual cause"
-    } > "$NMDIR/incident.log" 2>/dev/null
+    } > "$NMDIR/incident.nm$$" 2>/dev/null
+    nm_incident_rotate
+    mv -f "$NMDIR/incident.nm$$" "$NMDIR/incident.log" 2>/dev/null
 }

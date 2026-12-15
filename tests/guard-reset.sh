@@ -58,6 +58,73 @@ nm_guard_late_hold "$c" "$fg"
 check "a foreground that died without signalling: the hold still takes the count" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
 
 echo
+echo "probation after a re-arm or an install"
+probation() { fresh; echo 1 > "$NMDIR/bootcount"; : > "$NMDIR/probation"; }
+probation; boot foreground
+check "the first boot after it does not park" "$(tripped)" "armed"
+boot foreground
+check "  but one failed boot parks the next" "$(tripped)" "tripped"
+check "  and the incident says it was on probation" "$(grep -c '^probation=1' "$NMDIR/incident.log")" "1"
+probation; boot clean
+check "a clean boot ends the probation" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "off"
+boot foreground; boot foreground
+check "  and the usual two failed boots are back" "$(tripped)" "armed"
+
+echo
+echo "what a park records"
+fresh; boot clean
+check "a clean boot saves what it ran on" "$(sed -n 's/^suite=//p' "$NMDIR/lastgood")" "vtest"
+boot late; boot late; boot late
+check "a park lists what changed since the last good boot" \
+	"$(sed -n 's/^since_last_good=//p' "$NMDIR/incident.log")" "none"
+check "  and the stage each failed boot reached" "$(grep -c 'the boot before reached foreground-done' "$NMDIR/incident.log")" "2"
+fresh; boot clean; echo 'module.hookfw=3' >> "$NMDIR/lastgood"
+boot foreground; boot foreground; boot foreground
+check "a module gone since the last good boot, Suite unchanged: probably not us" \
+	"$(sed -n 's/^since_last_good=//p' "$NMDIR/incident.log")" \
+	"module.hookfw gone; the Suite and kernel are unchanged, so probably not the Suite"
+fresh; boot clean; echo 'version=vtest2' > "$MODDIR/module.prop"
+boot foreground; boot foreground; boot foreground
+check "  but not when the Suite itself changed" \
+	"$(sed -n 's/^since_last_good=//p' "$NMDIR/incident.log")" "suite vtest -> vtest2"
+echo 'version=vtest' > "$MODDIR/module.prop"
+rm -f "$NMDIR/disabled"; boot foreground; boot foreground; boot foreground
+check "a second park keeps the first record as incident.1" "$([ -s "$NMDIR/incident.1" ] && echo kept || echo lost)" "kept"
+
+echo
+echo "Volume Up at boot"
+mkdir -p "$WORK/volbin"
+printf '#!/bin/sh\n[ "$1 $2" = "guard volup" ] && [ -e "%s/held" ]\n' "$WORK" > "$WORK/volbin/nomount"
+chmod 0755 "$WORK/volbin/nomount"
+_savebin=${BIN-}; BIN="$WORK/volbin/nomount"
+volboot() { n=$((n + 1)); echo "boot-$n-$$" > "$NM_BOOT_ID"; nm_volup_park; nm_guard_bump test; }
+fresh; boot foreground; touch "$WORK/held"; volboot
+check "held: parks this boot" "$(tripped)" "tripped"
+check "  without counting it" "$(cat "$NMDIR/bootcount")" "1"
+check "  and says why" "$(sed -n 's/^reason=//p' "$NMDIR/incident.log")" \
+	"parked by Volume Up for one boot - the next boot serves again"
+rm -f "$WORK/held"; volboot
+check "the boot after serves again" "$(tripped)" "armed"
+check "  counting from where it was" "$(cat "$NMDIR/bootcount")" "2"
+fresh; boot foreground; boot foreground; boot foreground; touch "$WORK/held"; volboot; rm -f "$WORK/held"; volboot
+check "a park it did not make stays" "$([ -e "$NMDIR/disabled.once" ] && echo once || tripped)" "tripped"
+BIN=$_savebin; [ -n "$BIN" ] || unset BIN; rm -f "$WORK/held"
+
+echo
+echo "the crash hint"
+onetomb() { printf 'Cmdline: zygote64\npid: 1, tid: 1, name: main  >>> zygote64 <<<\nbacktrace:\n%s\n\nmemory map:\n' "$1" > "$WORK/onetomb"; }
+onetomb "      #00 pc 000000734761a8d8  <unknown>
+      #01 pc 0000000100005f94  <unknown>"
+check "names a frame no file backs" "$(nm_crash_injected_frame "$WORK/onetomb")" "#00 pc 000000734761a8d8  <unknown>"
+onetomb "      #00 pc 0000000000012345  /apex/com.android.runtime/lib64/bionic/libc.so (abort+164)
+      #01 pc 0000000000023456  /data/adb/modules/x/zygisk/arm64-v8a.so"
+check "  skips the system library to the injected one" "$(nm_crash_injected_frame "$WORK/onetomb")" \
+	"#01 pc 0000000000023456  /data/adb/modules/x/zygisk/arm64-v8a.so"
+onetomb "      #00 pc 0000000000012345  /apex/com.android.runtime/lib64/bionic/libc.so (abort+164)
+      #01 pc 0000000000001234  /memfd:jit-cache (deleted)"
+check "  and stays quiet for system code and JIT" "$(nm_crash_injected_frame "$WORK/onetomb")" ""
+
+echo
 echo "system_server crash loop inside one boot"
 soft() { nm_guard_soft_loop "$1" >/dev/null 2>&1 && echo parked || echo running; }
 incident() { [ -e "$NMDIR/incident.log" ] && echo written || echo none; }
@@ -152,6 +219,9 @@ check "a guard trip's incident survives" "$(grep -c '^bootcount=3' "$NMDIR/incid
 fresh; boot foreground; soft 4 >/dev/null
 nm_incident_no_entry
 check "  and so does a crash loop's" "$(grep -c '^reason=system_server' "$NMDIR/incident.log")" "1"
+fresh; echo "reason=the installer's live load of the engine module never finished (x)" > "$NMDIR/incident.log"
+nm_incident_no_entry
+check "  and so does an installer park's" "$(grep -c "^reason=the installer's" "$NMDIR/incident.log")" "1"
 fresh; nm_incident_no_entry
 check "with no record, it writes its own" "$(grep -c '^reason=no boot entry point' "$NMDIR/incident.log")" "1"
 echo "reason=engine did not run: x" > "$NMDIR/incident.log"; nm_incident_no_entry
@@ -231,6 +301,30 @@ check "  with an incident naming the installer" \
 	"$(grep -c "^reason=the installer's live load of the engine module never finished (build abc on 6.1.0)" "$NMDIR/incident.log")" "1"
 check "  and the marker is consumed" "$([ -e "$NMDIR/.install-insmod" ] && echo left || echo gone)" "gone"
 rm -f "$MODDIR/lkm-load.sh"
+echo
+echo "the boot reason, set after post-fs-data on some ROMs"
+mkdir -p "$WORK/gpbin"
+cat > "$WORK/gpbin/getprop" <<'FAKE'
+#!/bin/sh
+[ "$1" = ro.boot.bootreason ] && cat "$GP_REASON" 2>/dev/null
+exit 0
+FAKE
+chmod 0755 "$WORK/gpbin/getprop"
+_savepath=$PATH; PATH="$WORK/gpbin:$PATH"; GP_REASON="$WORK/gp.reason"; export GP_REASON
+fresh; : > "$GP_REASON"
+boot clean
+check "an unset reason is left open" "$(tail -n 1 "$NMDIR/guard.history" | grep -c 'bootreason=?;')" "1"
+echo 'reboot,shell' > "$GP_REASON"
+nm_history_reason
+check "  and filled once the boot completes" "$(tail -n 1 "$NMDIR/guard.history" | grep -c 'bootreason=reboot,shell;')" "1"
+check "  once" "$([ -e "$NMDIR/.history_reason" ] && echo left || echo gone)" "gone"
+echo 'kernel_panic' > "$GP_REASON"
+boot clean
+check "a reason set early is written at once" "$(tail -n 1 "$NMDIR/guard.history" | grep -c 'bootreason=kernel_panic;')" "1"
+nm_history_reason
+check "  and an earlier line is not rewritten" "$(grep -c 'bootreason=reboot,shell;' "$NMDIR/guard.history")" "1"
+PATH=$_savepath
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

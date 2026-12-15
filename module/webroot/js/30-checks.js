@@ -18,6 +18,38 @@
         "$1<redacted>");
   }
 
+  // boot.log quotes the hide list's own output, so every dotted name goes, not only the
+  // shapes an incident uses. Export withholds the whole file for the same reason.
+  function redactBootLog(s) {
+    return redactIncident(s).replace(/\b[A-Za-z]\w*(?:\.[A-Za-z]\w*)+\b/g, function (n) {
+      return /^(com\.android|android|ro|sys|persist|vendor|init)\./.test(n) ||
+        /\.(log|prop|sh|ko|list|json|conf|txt|xml|so|apk|zip|ts|cache|rc|img|bak|prev)$/.test(n)
+        ? n : "<app>";
+    });
+  }
+
+  async function showBootLog() {
+    showTab("diag", $("nb-diag"));
+    $("devtools").open = true;
+    const box = $("bootlogbox"), out = $("bootlogout");
+    out.textContent = "Reading...";
+    box.classList.remove("u-hide");
+    const r = await exec("/system/bin/tail -n 200 /data/adb/nomount/boot.log");
+    out.textContent = r.errno === 0 && (r.stdout || "").trim() ? r.stdout
+      : "boot.log could not be read" + ((r.stderr || "").trim() ? ": " + r.stderr.trim() : "");
+    try { box.scrollIntoView({ block: "start", behavior: "smooth" }); } catch (e) {}
+  }
+  async function copyBootLog() {
+    const t = ($("bootlogout").textContent || "").trim();
+    if (!t) return;
+    try {
+      await navigator.clipboard.writeText(redactBootLog(t));
+      toast("Boot log copied, app names left out.");
+    } catch (e) {
+      toast("Clipboard unavailable. Long-press the log to select it.");
+    }
+  }
+
   function parseJson(r) {
     const raw = (r.stdout || "").trim();
     if (!raw) return null;
@@ -422,7 +454,10 @@
     if (c.owner) b.push('<div class="fowner">From: <b>' + esc(c.owner) + "</b></div>");
     b.push('<div class="fmeta"><span class="tag ' + (c.verdict === "note" ? "off" : "info") + '">' +
            esc(verdictLabel(c)) + "</span>" +
-           '<span class="tag off">' + esc(c.section || "") + "</span></div>");
+           '<span class="tag off">' + esc(c.section || "") + "</span>" +
+           (c.verdict === "reboot"
+             ? '<button class="act sec u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
+           "</div>");
     b.push('<details><summary>What was measured</summary><div class="ev">' +
            esc(redactUids(c.evidence || "(nothing recorded)")) +
            (c.oracle ? "\n\nhow an app would use it: " + esc(c.oracle) : "") +
@@ -443,6 +478,9 @@
         '$(lsmod 2>/dev/null | grep -c -i kernelsu)"'
       );
       const q = (e.stdout || "").trim().split("|");
+      // The engine module loader logs every KMI it tried under post-fs-data.
+      const bl = await exec("/system/bin/grep -F '[post-fs-data]' /data/adb/nomount/boot.log " +
+                            "| /system/bin/tail -n 25");
       await zipVariant();
       const t = [
         "NoMount Suite " + SUITE_VERSION +
@@ -452,7 +490,8 @@
         "root: " + (q[6] && q[6] !== "0" ? "kernelsu.ko loaded (KernelSU in LKM mode)" : "no kernelsu.ko in lsmod"),
         "engine: not responding (" + (ENGINE_STATE || "unknown") + ", " +
           (ZIP_VARIANT || "zip unknown") + "), so no check could run",
-      ].join("\n");
+      ].concat((bl.stdout || "").trim()
+        ? ["", "boot.log, post-fs-data:", redactBootLog(bl.stdout.trim())] : []).join("\n");
       let copied = false;
       try {
         await navigator.clipboard.writeText(t);

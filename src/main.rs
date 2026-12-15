@@ -89,6 +89,12 @@ fn main() -> Result<()> {
         Commands::Guard { action } => match action {
             cli::GuardAction::Status => guard::run_status(),
             cli::GuardAction::Rearm => guard::run_rearm(),
+            cli::GuardAction::Volup => {
+                if !guard::volume_up_held() {
+                    std::process::exit(1);
+                }
+                Ok(())
+            }
         },
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));

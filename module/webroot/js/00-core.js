@@ -200,6 +200,26 @@
     });
   }
 
+  async function rebootDevice(el, why) {
+    if (!(await confirmAction("Reboot now?",
+      (typeof why === "string" && why ? why + " " : "") +
+      "The phone restarts straight away; anything unsaved in other apps is lost.",
+      "Reboot"))) return;
+    const r = await exec("/system/bin/svc power reboot || /system/bin/reboot");
+    if (r.errno !== 0) toast("Could not reboot from here. Use the power menu.", "bad");
+  }
+  // A button after a message that was set with textContent.
+  function addAction(el, act, label, arg, target) {
+    if (!el) return;
+    const b = document.createElement("button");
+    b.className = "act sec u-btn-tight";
+    b.setAttribute("data-act", act);
+    if (arg) b.setAttribute("data-arg", arg);
+    if (target) b.setAttribute("data-target", target);
+    b.textContent = label;
+    el.append(" ", b);
+  }
+
   let RULES = null;
   let ENGINE_LIVE = null;
   // Why this page's own rule read failed, from nm's stderr: "live", "absent" (no engine in

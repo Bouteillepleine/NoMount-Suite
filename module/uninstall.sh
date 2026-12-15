@@ -1,14 +1,20 @@
 #!/system/bin/sh
+case "$0" in
+    */*) MODDIR="${0%/*}" ;;
+    *)   MODDIR=/data/adb/modules/meta-nomount ;;
+esac
+# An upgrade, not a removal: the incoming copy waits in modules_update. No supported manager
+# runs this on an upgrade, and one that did must not tear down a running Suite. The state
+# directory lives outside the module, so an update carries it without help.
+if [ ! -f "$MODDIR/remove" ] && [ -d /data/adb/modules_update/meta-nomount ]; then
+    exit 0
+fi
+
 _ovr=/data/adb/bindhosts/mode_override.sh
 if [ -f "$_ovr" ] && grep -q 'NoMount Suite' "$_ovr" 2>/dev/null; then
     rm -f "$_ovr"
 fi
 unset _ovr
-
-case "$0" in
-    */*) MODDIR="${0%/*}" ;;
-    *)   MODDIR=/data/adb/modules/meta-nomount ;;
-esac
 # service.sh links /data/adb/{ksu,ap}/bin/nm -> $MODDIR/bin/$ABI/nm on every boot so
 # NoMount-aware installers can find the CLI. Nothing removed them, so an uninstall left two
 # dangling symlinks in the manager's own bin directory: a path that exists, resolves to
@@ -26,7 +32,6 @@ for _nmd in /data/adb/ksu/bin /data/adb/ap/bin; do
 done
 unset _nmd _nmn
 
-_bak=/data/adb/nomount.bak
 # Same gate as lib.sh's nmlog: the boot log always, /dev/kmsg only on request.
 _nmlog() {
     if [ -e /data/adb/nomount/kmsg ]; then
@@ -34,9 +39,7 @@ _nmlog() {
     fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') [uninstall] $*" >> /data/adb/nomount/boot.log 2>/dev/null
 }
-# This runs inside the boot sequence when a `remove` flag is set. KernelSU's ksud does not
-# run it on an upgrade (it renames the new module directory into place), so the stash branch
-# below is reached only on a manager that does. An engine that blocks on the netlink socket
+# This runs inside the boot sequence when a `remove` flag is set. An engine that blocks on the netlink socket
 # (proto 29 is SELinux-gated, so a denial can read as a stall rather than an error) hangs
 # that stage with nothing on the console to say why. lib.sh is deliberately not sourced
 # here -- this has to work when the module tree is half-gone -- so nmto's shape is
@@ -107,74 +110,20 @@ if [ "$_ran" = 0 ]; then
 fi
 unset _abi _nmbin _nmcli _urc _ran
 
-if [ -f "$MODDIR/remove" ]; then
-    _nmlog "removal requested - dropping the state directory, and any stash left by an unfinished install, without saving anything"
-    rm -rf "$_bak"
-elif [ -d /data/adb/nomount ]; then
-    _kept=0
-    _lost=0
-    rm -rf "$_bak"
-    if mkdir -p "$_bak" 2>/dev/null && chmod 0700 "$_bak" 2>/dev/null; then
-        chcon u:object_r:adb_data_file:s0 "$_bak" 2>/dev/null
-        # KEEP IN SYNC with the restore lists in customize.sh and lib.sh's
-        # nm_consume_stash(). A name here that is missing there is stashed and never
-        # given back; a name there that is missing here is simply never stashed.
-        #
-        # nomount.ko is the one that is not a setting: lkm-load.sh copies the chosen
-        # engine module here precisely so an update cannot remove it, then prunes the
-        # bundled per-KMI set from $MODDIR after the first good boot - so on an LKM
-        # device this file is the only copy left, and the wipe below used to delete it.
-        # kmsg and incident.log are a user setting and the incident record, and the
-        # record mattering most is the one from the install someone is upgrading to fix.
-        for _f in uidhide uidhide.conf uidhide.cache blocklist my_hookless \
-                  absorb-skip.txt whiteouts.txt snapshot.txt spoof.conf \
-                  uidconceal ghostpaths kmsg incident.log incident.prev nomount.ko \
-                  absorbed.list binds.list absorbed-tmpfs.list apkstate.list \
-                  apkscope public.txt accepted.list absorb-skip; do
-            [ -e "/data/adb/nomount/$_f" ] || continue
-            if cp -p "/data/adb/nomount/$_f" "$_bak/$_f" 2>/dev/null; then
-                _kept=$((_kept + 1))
-            else
-                rm -f "$_bak/$_f" 2>/dev/null
-                _lost=$((_lost + 1))
-            fi
-        done
-        unset _f
+_nmlog "removal - dropping the state directory"
+rm -rf /data/adb/nomount.bak
+# There is no next boot to retry anything, so keep the one thing binds.list is for where an
+# uninstalled module cannot reach it, then wipe. Under /data/adb, not /data/local/tmp, where
+# any app can stat a file named nomount. The header carries the reason, since boot.log goes
+# with the directory below.
+_ub=/data/adb/nomount-unfinished-binds.list
+if [ "${_wipe_ok:-1}" = 0 ] && [ -s /data/adb/nomount/binds.list ]; then
+    if { echo "# NoMount uninstall could not undo these binds ($_keep_why); the source files may still carry a ROM SELinux label"
+         cat /data/adb/nomount/binds.list; } > "$_ub" 2>/dev/null; then
+        chmod 0600 "$_ub" 2>/dev/null
+        _nmlog "⚠ $_keep_why; uninstalling anyway, and binds.list is at $_ub - those source files may still carry a ROM SELinux label"
     else
-        _lost=-1
-        _wipe_ok=0
+        _nmlog "⚠ $_keep_why; uninstalling anyway, and binds.list could NOT be copied out - any source file still carrying a ROM label is unrecorded"
     fi
-    if [ "$_lost" = "-1" ]; then
-        _nmlog "could not create $_bak - keeping the live /data/adb/nomount instead, so the hide list, whiteouts and settings survive"
-    elif [ "$_lost" -gt 0 ]; then
-        _wipe_ok=0
-        _nmlog "stashed $_kept setting(s) to $_bak, but $_lost could not be copied - keeping the live state directory so those survive"
-    else
-        _nmlog "stashed $_kept setting(s) to $_bak for the incoming install"
-    fi
-    unset _kept _lost
 fi
-
-if [ "${_wipe_ok:-1}" = 0 ] && [ ! -f "$MODDIR/remove" ]; then
-    _nmlog "keeping /data/adb/nomount: ${_keep_why:-the stash failed, so wiping it would destroy the only copy}"
-    rm -f /data/adb/nomount/disabled /data/adb/nomount/bootcount 2>/dev/null
-else
-    # On a genuine `remove` there is no next boot to retry anything, so honouring
-    # _wipe_ok here left /data/adb/nomount behind for good -- an uninstall that silently
-    # kept its state directory, with a reason ("the next boot retries it") that could
-    # never come true. Keep the one thing that record is for, where an uninstalled module
-    # cannot reach it, then wipe.
-    # Under /data/adb, not /data/local/tmp, where any app can stat a file named nomount. The
-    # header carries the reason, since boot.log goes with the directory below.
-    _ub=/data/adb/nomount-unfinished-binds.list
-    if [ "${_wipe_ok:-1}" = 0 ] && [ -s /data/adb/nomount/binds.list ]; then
-        if { echo "# NoMount uninstall could not undo these binds (${_keep_why:-state could not be stashed}); the source files may still carry a ROM SELinux label"
-             cat /data/adb/nomount/binds.list; } > "$_ub" 2>/dev/null; then
-            chmod 0600 "$_ub" 2>/dev/null
-            _nmlog "⚠ ${_keep_why:-state could not be stashed}; uninstalling anyway, and binds.list is at $_ub - those source files may still carry a ROM SELinux label"
-        else
-            _nmlog "⚠ ${_keep_why:-state could not be stashed}; uninstalling anyway, and binds.list could NOT be copied out - any source file still carrying a ROM label is unrecorded"
-        fi
-    fi
-    rm -rf /data/adb/nomount
-fi
+rm -rf /data/adb/nomount

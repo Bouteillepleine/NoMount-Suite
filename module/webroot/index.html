@@ -287,8 +287,14 @@
         <button class="act" data-act="runSnapshot">Snapshot</button>
         <button class="act" data-act="runVerify">Verify</button>
         <button class="act" data-act="runExport">Export</button>
+        <button class="act" data-act="showBootLog">Boot log</button>
       </div>
       <pre class="rules u-hide" id="healthout">...</pre>
+      <div class="u-hide" id="bootlogbox">
+        <p class="note">The last 200 lines of <code>/data/adb/nomount/boot.log</code>. Copy leaves app names out.</p>
+        <div class="btns"><button class="act sec" data-act="copyBootLog">Copy boot log</button></div>
+        <pre class="rules" id="bootlogout"></pre>
+      </div>
       <details class="ndet">
         <summary>Raw report</summary>
         <pre class="rules" id="auditout">...</pre>
@@ -319,7 +325,11 @@
       <span class="dot" id="gdot"></span><span class="st u-fs16" id="gstate">Checking...</span>
       <span class="sub">trips at boot #3</span>
     </div>
-    <div class="btns"><button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm &amp; enable</button></div>
+    <div class="btns">
+      <button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm &amp; enable</button>
+      <button class="act u-hide" id="greboot" data-act="rebootDevice">Reboot</button>
+      <button class="act sec u-hide" id="gbootlog" data-act="showBootLog">Boot log</button>
+    </div>
   </div>
 
   <div class="card collapsed u-hide" id="incidentcard">
