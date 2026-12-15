@@ -37,7 +37,7 @@ if python3 -c 'import yaml' 2>/dev/null; then
 else
 	skip "workflow check" "no PyYAML"
 fi
-for t in lkm-load guard-reset ovl-layout-check tail-gap-check checkwatch package-gates; do
+for t in lkm-load guard-reset ovl-layout-check tail-gap-check maps-line-check checkwatch package-gates; do
 	step "tests/$t.sh" sh "tests/$t.sh"
 done
 if [ -n "$BB" ]; then

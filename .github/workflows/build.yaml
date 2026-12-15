@@ -101,6 +101,9 @@ jobs:
       - name: Engine listing tail positions
         run: sh tests/tail-gap-check.sh
 
+      - name: LKM maps line rewrite
+        run: sh tests/maps-line-check.sh
+
       - name: Check-request watcher
         run: sh tests/checkwatch.sh
 
