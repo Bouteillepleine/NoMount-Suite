@@ -18,6 +18,7 @@ css/ and js/ parts are inlined verbatim, so the output is one file.
     python3 scripts/webui-harness.py shoot     # writes target/shots/*.png, every tab x theme
     ... build|shoot --fixtures scripts/webui-fixtures/clean.json   # synthetic, no device
     ... build|shoot --lang zh                                     # the page in Chinese
+    ... shoot --tab hiding --scan                                 # with Scan's candidates
     python3 scripts/webui-harness.py readme    # docs/screenshots from the synthetic set
 
 SHOOT renders at a REAL phone width, which is harder than it looks. Chrome's
@@ -67,10 +68,11 @@ COMMANDS = {
         'for d in /data/adb/modules/*/; do [ -d "$d" ] || continue; '
         'id=${d%/}; id=${id##*/}; '
         'mnt=$(NM_P="/adb/modules/$id" awk \'$4==ENVIRON["NM_P"] || index($4, ENVIRON["NM_P"] "/")==1 {n++} END{print n+0}\' /proc/self/mountinfo 2>/dev/null); '
-        '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt"; continue; }; '
-        '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt"; continue; }; '
+        'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); '
+        '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; '
+        '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; '
         'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; '
-        'echo "$id|$st|$mnt"; done; echo "done=1"'
+        'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
     ),
     "dev": 'echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|'
            '$(getprop ro.product.model)|$(getprop ro.build.version.release)|'
@@ -83,14 +85,10 @@ COMMANDS = {
                'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat '
                '| grep -q ENABLED && echo 1 || echo 0)"; '
                'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; '
-               'n=$(grep -c \'^nomount_\' /proc/self/mounts 2>/dev/null); '
-               'case "$n" in ""|*[!0-9]*) n="?";; esac; echo "root_nm=$n"; '
                'q fp "getprop ro.build.fingerprint"; '
                'q se "getenforce"; '
                'q bootid "cat /proc/sys/kernel/random/boot_id"; '
                'echo "done=1"',
-    "appnm": 'export PATH=/system/bin:/system/xbin:/vendor/bin; '
-             'su 2000 -c "grep -c \'^nomount_\' /proc/self/mounts"',
     "disabled": "[ -e /data/adb/nomount/disabled ] && echo 1 || echo 0",
     "incident": ("N=/data/adb/nomount; if [ -s $N/incident.log ]; then echo log; "
                  "/system/bin/cat $N/incident.log; elif [ -s $N/incident.prev ]; then echo prev; "
@@ -118,8 +116,17 @@ COMMANDS = {
     "guardts": ('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); '
                 '[ -z "$b" ] || [ "$(/system/bin/cat /data/adb/nomount/guard.ts 2>/dev/null)" = "$b" ] '
                 '&& echo 1 || echo 0'),
+    "guardprob": ('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); '
+                  "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); "
+                  "o=$(/system/bin/cat $N/disabled.once 2>/dev/null); "
+                  'echo "$([ -e $N/probation ] && echo 1 || echo 0)'
+                  '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)'
+                  '$([ -n "$b" ] && [ "$o" = "$b" ] && echo 1 || echo 0)"'),
     "modprop": "sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
                "2>/dev/null",
+    # Hiding -> Scan for candidates. Only a tap runs it, so a shot shows it only when a
+    # driver taps Scan (shoot --scan).
+    "uidscan": "sh /data/adb/modules/meta-nomount/uidscan.sh",
 }
 
 STUB = """
@@ -148,7 +155,6 @@ window.ksu = {
     else if (has('for d in /data/adb/modules')) key = 'modules';
     else if (has('ro.product.marketname') && has('ro.build.version.sdk')) key = 'dev';
     else if (has('sucompat=')) key = 'stealth';
-    else if (has('su 2000 -c')) key = 'appnm';
     else if (has('nomount/disabled')) key = 'disabled';
     else if (has('incident.log')) key = 'incident';
     else if (has('snapshot.txt')) key = 'snapshot';
@@ -157,8 +163,10 @@ window.ksu = {
     else if (has('whiteout list')) key = 'whiteoutlist';
     else if (has('nomount/bootcount')) key = 'bootcount';
     else if (has('nomount/guard.ts')) key = 'guardts';
+    else if (has('$N/probation')) key = 'guardprob';
     else if (has('modules_update/meta-nomount/module.prop')) key = 'modprop';
     else if (has('pm list packages')) key = 'pkgs';
+    else if (has('uidscan.sh')) key = 'uidscan';
     else if (has('absorbed.list')) key = 'absorbedlist';
     else if (has('check --json')) key = 'check';
     else if (has(' plan ')) key = 'plan';
@@ -351,6 +359,7 @@ DRIVER = """
 setTimeout(function () {
   try { applyTheme(%(theme)r); } catch (e) {}
   try { showTab(%(tab)r, document.getElementById('nb-%(tab)s')); } catch (e) {}
+  if (%(scan)s && %(tab)r === 'hiding') { try { uidScan(null); } catch (e) {} }
   if (%(expand)s) {
     document.querySelectorAll('#tab-%(tab)s .card.collapsed > .card-h.clp')
       .forEach(function (h) { h.click(); });
@@ -399,6 +408,7 @@ def shoot(argv):
     if "--theme" in argv:
         themes = [argv[argv.index("--theme") + 1]]
     expand = "--collapsed" not in argv
+    scan = "--scan" in argv
 
     build(False, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
     with open(os.path.join(OUT, "webui-harness.html"), encoding="utf-8") as f:
@@ -426,7 +436,8 @@ def shoot(argv):
         for theme in themes:
             name = "%s-%s" % ("checks" if tab == "diag" else tab, theme)
             driver = DRIVER % {"tab": tab, "theme": theme,
-                               "expand": "true" if expand else "false", "settle": settle}
+                               "expand": "true" if expand else "false", "settle": settle,
+                               "scan": "true" if scan else "false"}
             pagefile = "nm-%s.html" % name
             with open(os.path.join(work, pagefile), "w", encoding="utf-8", newline="\n") as f:
                 f.write(page.replace("</body>", driver + "</body>"))

@@ -13,10 +13,11 @@
       'for d in /data/adb/modules/*/; do [ -d "$d" ] || continue; ' +
       'id=${d%/}; id=${id##*/}; ' +
       'mnt=$(NM_P="/adb/modules/$id" awk \'$4==ENVIRON["NM_P"] || index($4, ENVIRON["NM_P"] "/")==1 {n++} END{print n+0}\' /proc/self/mountinfo 2>/dev/null); ' +
-      '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt"; continue; }; ' +
-      '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt"; continue; }; ' +
+      'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); ' +
+      '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; ' +
+      '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; ' +
       'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; ' +
-      'echo "$id|$st|$mnt"; done; echo "done=1"'
+      'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
     ));
     const probed = /(^|\n)done=1$/.test((r.stdout || "").trim());
     if (r.errno !== 0 || !probed) {
@@ -51,6 +52,8 @@
     box.innerHTML = rows.map((l) => {
       const p = l.split("|");
       const id = p[0];
+      // module.prop's name= is what the manager shows; the folder id is the subtitle.
+      const title = (p[3] || "").trim();
       const plan = byModule ? (byModule.modules[id] || { files: 0, overlay: false, vfs: false }) : null;
       const cnt = plan ? plan.files : 0;
       const mntRaw = (p[2] || "").trim();
@@ -82,17 +85,17 @@
       const files = (showCnt && cnt > 0)
         ? `<span class="files">${cnt} file${cnt > 1 ? "s" : ""}</span>`
         : quiet
-        ? `<span class="files status"${tip ? ` title="${esc(tip)}"` : ""}>${label}</span>`
+        ? `<span class="files status"${tipAttrs(tip)}>${label}</span>`
         : `<span class="files"></span>`;
       // Mountless is the normal state and is on nearly every row, so it is the
       // quiet one: owning a mount is the exception and keeps the colour. It is
       // also LAST, because the chips are right-aligned and only a chip of the
       // same width on every row lines them up.
       const vis = mnt < 0
-        ? `<span class="tag off" title="The mount table could not be read, so this module's visibility is unknown. Not a claim that it owns no mount">mounts unknown</span>`
+        ? `<span class="tag off"${tipAttrs("The mount table could not be read, so this module's visibility is unknown. Not a claim that it owns no mount")}>mounts unknown</span>`
         : mnt > 0
-        ? `<span class="tag info" title="This module has ${mnt} mount(s) of its own in the mount table, visible to a scanner">${mnt} mount${mnt > 1 ? "s" : ""}</span>`
-        : `<span class="tag quiet" title="Nothing this module owns appears in the mount table">mountless</span>`;
+        ? `<span class="tag info"${tipAttrs(`This module has ${mnt} mount(s) of its own in the mount table, visible to a scanner`)}>${mnt} mount${mnt > 1 ? "s" : ""}</span>`
+        : `<span class="tag quiet"${tipAttrs("Nothing this module owns appears in the mount table")}>mountless</span>`;
       const uns = unservedBy[id];
       if (uns) {
         label = "not served"; cls = "info"; tip = "";
@@ -102,8 +105,11 @@
         : "";
       const kind = quiet
         ? ""
-        : `<span class="tag ${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${label}</span>`;
-      return `<div class="mrow${uns ? " unserved" : ""}"><div class="mname">${esc(id)}</div>${why}` +
+        : `<span class="tag ${cls}"${tipAttrs(tip)}>${label}</span>`;
+      const head = title && title !== id
+        ? `<div class="mname">${esc(title)}</div><div class="mid">${esc(id)}</div>`
+        : `<div class="mname">${esc(id)}</div>`;
+      return `<div class="mrow${uns ? " unserved" : ""}">${head}${why}` +
              `<div class="mmeta">${files}${kind}${vis}</div></div>`;
     }).join("");
     MOD_SERVED = dump.ok ? served : -1;
@@ -183,7 +189,7 @@
     if (!keys.length) box.innerHTML = '<div class="empty">No rules active.</div>';
     else box.innerHTML = keys.map((k) => {
       const e = dirs[k], ov = e.ov === e.n;
-      return `<div class="row"><span class="name mono">${esc(k)}</span>` +
+      return `<div class="row"><span class="name mono pathwrap">${esc(k)}</span>` +
         `<span class="sub u-hint">${e.n} ` +
         `${ov ? "apk" : "file"}${e.n > 1 ? "s" : ""}</span>` +
         `<span class="tag ${ov ? "ov" : "vfs"}">${ov ? "RRO" : "Prism"}</span></div>`;
@@ -197,11 +203,16 @@
     $("wobody").classList.toggle("u-hide", !(on));
     if (on) refreshWhiteouts();
   }
+  // Paths the user hid that Clear rules would expose until Reload; -1 when unread.
+  let WO_EXPOSED = -1;
   async function whiteoutSets() {
     const r = await nm("whiteout list");
-    if (r.errno !== 0) return { ok: false, durable: [], auto: [] };
+    if (r.errno !== 0) { WO_EXPOSED = -1; return { ok: false, durable: [], auto: [] }; }
     const durable = (r.stdout || "").split("\n").map(x => x.trim())
       .filter(Boolean).filter(l => !/^no whiteouts/.test(l));
+    WO_EXPOSED = durable.filter(function (l) {
+      return /^hidden/.test((l.split("\t")[1] || "").trim()) && !MY_PART_RE.test(l.split("\t")[0]);
+    }).length;
     const live = await ruleDump();
     const auto = live.ok
       ? live.lines.filter(l => l.includes("(whiteout)"))
@@ -261,8 +272,8 @@
              `<div class="ab-path">${esc(path)}</div>` +
              (hint ? `<div class="ab-why">${esc(hint)}</div>` : "") + `</span>` +
              `<span class="tag ${cls}">${esc(tag)}</span>` +
-             (reload ? `<button class="act sec u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
-             `<button class="bx" title="Stop hiding" data-act="wodel" data-nmp="${esc(path)}">✕</button></div>`;
+             (reload ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
+             `<button class="bx" title="Stop hiding" aria-label="Stop hiding" data-act="wodel" data-nmp="${esc(path)}">✕</button></div>`;
     }).join("") + autoHtml;
   }
   async function woAdd(btn) {
@@ -282,6 +293,7 @@
     return [out].concat((r.stderr || "").trim().split("\n")).filter(Boolean).join("\n");
   }
   async function woApply(path) {
+    markDirty();
     const r = await nm(`whiteout add ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
     toast(r.errno === 0 ? (woSaid(r) || "Hidden") : failText(r, txt),
@@ -299,6 +311,7 @@
           "one you added by hand will not come back.",
       "Stop hiding"))) return;
     const done = busy(btn);
+    markDirty();
     const r = await nm(`whiteout remove ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
     const said = woSaid(r);
@@ -496,6 +509,7 @@
       "If something depended on the mount itself rather than its contents, reboot to restore it.",
       "Absorb"))) return;
     const done = busy(btn, "Absorbing...");
+    markDirty();
     const r = await nm("absorb");
     const out = ((r.stdout || "") + (r.stderr || "")).trim();
     $("abFound").classList.remove("u-hide");
@@ -548,9 +562,10 @@
         `<div class="blk-head">Found · ${cands.length}</div>` +
         cands.map(l => {
           const p = l.split("\t")[0], why = l.split("\t")[1] || "";
-          return `<div class="row"><span class="name mono" title="${esc(p)}">${esc(p)}</span>` +
-                 `<span class="tag info" title="${esc(why)}">${esc(why.split(";")[0])}</span>` +
-                 `<button class="bx" title="Hide this path" data-act="woadd" data-nmp="${esc(p)}">+</button></div>`;
+          return `<div class="row abrow"><span class="ab-main">` +
+                 `<div class="ab-path">${esc(p)}</div>` +
+                 (why ? `<div class="ab-why">${esc(why.split(";")[0])}</div>` : "") + `</span>` +
+                 `<button class="bx" title="Hide this path" aria-label="Hide this path" data-act="woadd" data-nmp="${esc(p)}">+</button></div>`;
         }).join("") +
         (notes ? `<div class="empty">${esc(notes)}</div>` : "");
       toast(cands.length + " candidate(s) found", "ok");
@@ -580,10 +595,12 @@
     $("vfsfull").innerHTML = !f.length ? '<div class="empty">(no match)</div>'
       : f.map(p => {
           const ov = /\/overlay\/[^\s]*\.apk$/.test(p);
-          // The folder dimmed before the name: every appfeature.xml looked the same.
+          // The file name first and whole, its folder under it: an ellipsis at the end cut the
+          // name, and every appfeature.xml looked the same.
           const cut = p.lastIndexOf("/");
-          return `<div class="row"><span class="name mono">` +
-                 `<span class="dim">${esc(p.slice(0, cut + 1))}</span>${esc(p.slice(cut + 1))}</span>` +
+          return `<div class="row"><span class="name mono fpath">` +
+                 `<span class="fn">${esc(p.slice(cut + 1))}</span>` +
+                 `<span class="dim fdir">${esc(p.slice(0, cut + 1))}</span></span>` +
                  `<span class="tag ${ov ? "ov" : "vfs"}">${ov ? "RRO" : "Prism"}</span></div>`;
         }).join("");
   }
@@ -637,12 +654,14 @@
     $("vfsdirs").classList.toggle("u-hide", !(rulesShown && _fileView));
     $("vfsfull").classList.toggle("u-hide", !(rulesShown && _fileView));
     $("vfsfilterbar").classList.toggle("u-hide", !(rulesShown && _fileView));
+    $("ruleclearbar").classList.toggle("u-hide", !rulesShown);
     if (rulesShown) { $("ruleslist").textContent = "Loading..."; loadRules(); }
   }
 
   async function reloadRules(btn) {
     const svg = btn.querySelector("svg");
     btn.disabled = true; if (svg) svg.classList.add("spin");
+    markDirty();
     const r = await nm("reload");
     const out = (r.stdout || "").trim();
     if (r.errno === 0) {
@@ -665,20 +684,29 @@
     if (r.errno === 0 && /REBOOT REQUIRED/.test(out)) {
       REBOOT_NOTICE = "⚠️ A system APK changed. <b>reboot to finish</b>. " +
         "Until then, apps over those APKs can force-close. " +
-        '<button class="act sec u-btn-tight" data-act="rebootDevice">Reboot</button>';
+        '<button class="act u-btn-tight" data-act="rebootDevice">Reboot</button>';
       refreshIncident();
     }
   }
   async function clearRules(btn) {
+    // vfs clear drops the hidden-path whiteouts with every other live rule; only Reload or a
+    // reboot puts them back.
+    if (WO_EXPOSED < 0) await whiteoutSets();
+    const n = WO_EXPOSED;
     if (!(await confirmAction(
       "Clear every injection rule?",
       "Every file your modules add outside my_* partitions disappears straight away and apps " +
       "see the stock ROM there; anything relying on an injected file may misbehave until you " +
       "put them back. my_* rules stay until the next boot, because those paths change only at " +
       "boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at " +
-      "the next Absorb, and a reboot restores all of it.",
+      "the next Absorb, and a reboot restores all of it." +
+      (n > 0 ? "\n\nThe " + n + " path" + (n === 1 ? "" : "s") + " you hid in Hiding → Hidden paths " +
+               (n === 1 ? "becomes" : "become") + " visible to every app until you tap Reload."
+       : n < 0 ? "\n\nAny path you hid in Hiding → Hidden paths becomes visible to every app " +
+                 "until you tap Reload." : ""),
       "Clear rules"))) return;
     const done = busy(btn, "Clearing...");
+    markDirty();
     const r = await nm("vfs clear");
     const kept = ((r.stdout || "").match(/kept \d+ my_\* rule\(s\) until the next boot/) || [""])[0];
     if (r.errno === 0) toast((r.stdout || "").replace(/^ok\b\s*/, "Rules cleared ").trim() || "Rules cleared", "ok");
@@ -703,9 +731,10 @@
     // announcing "re-armed" on an rm that failed -- a denial, a read-only /data -- sent
     // them into a reboot still parked. refreshGuard() repaints afterwards, but by then
     // they have already acted on the toast.
+    markDirty();
     const r = await nm("guard rearm");
     if (r.errno === 0) {
-      toast("Guard re-armed · reboot to re-enable", "ok");
+      toast("Guard re-armed · reboot to finish", "ok");
       btn.disabled = false; refreshGuard(); refreshIncident();
       rebootDevice(null, "The guard is re-armed. The Suite comes back on at the next boot.");
       return;

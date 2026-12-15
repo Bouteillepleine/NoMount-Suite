@@ -33,11 +33,20 @@
 
   // Not hiding from any app is not a clean state: the Suite then hides module content
   // from nobody, which is the one thing the user installed it to do.
+  // The glyph changes with the state, not only the colour: attention and broken share one blue.
+  const HERO_DOT = { ok: ["dot ok", "All good"], info: ["dot info", "Needs a look"],
+                     down: ["dot info down", "Not running"], off: ["dot off", "Checking"] };
+  function heroDot(kind) {
+    const d = $("dot"), v = HERO_DOT[kind] || HERO_DOT.off;
+    d.className = v[0];
+    d.setAttribute("aria-label", v[1]);
+  }
   function paintHeroDot() {
     if (HERO_CLEAN === null) return;
-    $("dot").className = HERO_CLEAN && HIDDEN_APPS !== 0 ? "dot ok" : "dot info";
+    heroDot(HERO_CLEAN && HIDDEN_APPS !== 0 ? "ok" : "info");
   }
   function paintHideLine() {
+    paintKsuGap();
     const line = $("hideline");
     if (!line || HIDDEN_APPS === null) return;
     // Parked or engine down, the list hides nothing, so a count would overstate.
@@ -60,7 +69,6 @@
     const gen = ++STATUS_GEN;
     const d = await ruleDump();
     if (gen !== STATUS_GEN) return d.rules;
-    const dot = $("dot");
     HERO_CLEAN = null;
     const wasLive = ENGINE_LIVE, wasState = ENGINE_STATE;
     ENGINE_LIVE = d.ok;
@@ -83,7 +91,10 @@
       // where the engine is usually live and injecting.
       const e = d.err || "";
       const refusedErrno = e.match(/refused this dump \(errno (\d+)\)/);
+      // Down is measured broken; the rest leave the engine's state unknown.
+      let down = true;
       if (/socket was denied/.test(e)) {
+        down = false;
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
           "SELinux denied this page the netlink socket, so the engine could not answer. " +
@@ -108,11 +119,13 @@
           "github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · " +
           "source: github.com/Bouteillepleine/NoMount-Suite";
       } else if (/ended early|list is incomplete|list above is INCOMPLETE|refused this dump (at its end|partway)|dump with a truncated/.test(e)) {
+        down = false;
         $("state").textContent = "Rule list incomplete";
         $("substate").textContent =
           "the engine's rule list was cut off mid-read (rules were changing), so its state is " +
           "unknown, not missing. Press refresh to ask again.";
       } else if (/did not answer|no answer from the kernel/.test(e)) {
+        down = false;
         $("state").textContent = "Engine slow to answer";
         $("substate").textContent =
           "the rule list timed out, so its state is unknown. Press refresh to ask again.";
@@ -122,12 +135,14 @@
           "the engine refused the rule-list request, so it predates this Suite. Flash a " +
           "kernel built from a current NoMount ref.";
       } else if (refusedErrno) {
+        down = false;
         $("state").textContent = "Engine refused the rule list";
         $("substate").textContent =
           "the engine is up but refused the rule list (errno " + refusedErrno[1] + "), so " +
           "what it serves is unknown. Press refresh to ask again; boot.log or dmesg may say why.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no webui env/.test(e)) {
+        down = false;
         $("state").textContent = "No root manager";
         $("substate").textContent =
           "this page only works inside a root manager's WebUI, which runs its commands.";
@@ -142,7 +157,7 @@
           "the nomount binary could not be run" + (e ? ": " + e.split("\n")[0] : "") +
           ". Re-flash the Suite zip.";
       }
-      dot.className = "dot info";
+      heroDot(down ? "down" : "info");
       $("mRules").textContent = " - ";
       $("mOv").textContent = " - ";
       return 0;
@@ -153,7 +168,7 @@
       $("state").textContent = "Disabled";
       $("substate").textContent =
         "the bootloop guard tripped. " + GUARD_HINT;
-      dot.className = "dot info";
+      heroDot("down");
       return d.rules;
     }
     $("state").textContent = "Active";
@@ -208,17 +223,17 @@
       $("substate").textContent = planned > 0
         ? "nothing to inject: this device's module content is served by real binds"
         : "nothing to inject: no module provides files";
-      dot.className = "dot ok";
+      heroDot("ok");
     } else if (ships > 0) {
       // The plan ships files and the engine holds nothing: measured, and NOT healthy. This
       // painted green while the `ships === -1` case below - where the plan could not even be
       // read - correctly painted amber, i.e. a known-bad device looked better than an
       // unknown one. Reachable from this page's own Clear rules button.
-      $("substate").textContent = "no rules: " + ships + " planned file(s) unserved, re-apply";
-      dot.className = "dot info";
+      $("substate").textContent = "no rules: " + ships + " planned file(s) unserved, press Reload";
+      heroDot("info");
     } else {
       $("substate").textContent = "no rules";
-      dot.className = "dot info";
+      heroDot("info");
     }
     return d.rules;
   }
@@ -241,20 +256,16 @@
   function stealthProbe() {
     if (STEALTH_PROBE) return STEALTH_PROBE;
     STEALTH_PROBE = (async function () {
-      // Every substitution here used to run a BARE command, and the exec this page gets
-      // can arrive with no PATH at all (the same gap that made `su 2000 -c stat` exit 127
-      // and is why 30-checks.js uses absolute paths). Each one then produced nothing,
-      // `root_nm` parsed as 0 = "no mounts", and the card said "Fully mountless" having
-      // measured none of it. Set PATH once, mark anything unmeasured with '?' rather than
-      // letting it fall through as a clean value, and finish with a trailer -- the exit
-      // status of a run of `echo`s is the last echo's, so r.errno could never report this.
+      // The exec this page gets can arrive with no PATH at all, so every reading here once
+      // came back empty and the card said "Fully mountless" having measured none of it.
+      // Set PATH once, mark anything unmeasured with '?' rather than letting it fall
+      // through as a clean value, and finish with a trailer: the exit status of a run of
+      // `echo`s is the last echo's, so r.errno could never report this.
       const r = await exec(
         'export PATH=/system/bin:/system/xbin:/vendor/bin; ' +
         'q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; ' +
         'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat | grep -q ENABLED && echo 1 || echo 0)"; ' +
         'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; ' +
-        'n=$(grep -c \'^nomount_\' /proc/self/mounts 2>/dev/null); ' +
-        'case "$n" in ""|*[!0-9]*) n="?";; esac; echo "root_nm=$n"; ' +
         'q fp "getprop ro.build.fingerprint"; ' +
         'q se "getenforce"; ' +
         'q bootid "cat /proc/sys/kernel/random/boot_id"; ' +
@@ -262,17 +273,7 @@
       );
       const kv = {};
       r.stdout.split("\n").forEach((l) => { const i = l.indexOf("="); if (i > 0) kv[l.slice(0, i)] = l.slice(i + 1).trim(); });
-      // -1 is "not measured" and is NEVER treated as zero mounts anywhere below.
-      const rootNm = /^\d+$/.test(kv.root_nm || "") ? parseInt(kv.root_nm, 10) : -1;
-      let appNm = 0;
-      if (rootNm > 0) {
-        const appOut = ((await exec(
-          'export PATH=/system/bin:/system/xbin:/vendor/bin; ' +
-          'su 2000 -c "grep -c \'^nomount_\' /proc/self/mounts"'
-        )).stdout || "").trim();
-        appNm = /^\d+$/.test(appOut) ? parseInt(appOut, 10) : -1;
-      }
-      return { ok: r.errno === 0 && kv.done === "1" && rootNm >= 0, kv: kv, rootNm: rootNm, appNm: appNm };
+      return { ok: r.errno === 0 && kv.done === "1", kv: kv };
     })();
     return STEALTH_PROBE;
   }
@@ -281,7 +282,6 @@
     const kv = probe.kv;
     const sucompat = kv.sucompat === "1";
     const noKsud = kv.ksud !== "1";
-    const rootNm = probe.rootNm, appNm = probe.appNm;
 
     const mrows = ["zero-mount-posture", "tmpfs-over-the-rom", "foreign-mount-over-the-rom"].map(checkById);
 
@@ -298,16 +298,8 @@
       const v = c.evidence.match(/(\d+)\s+module mount\(s\) visible/);
       return v ? parseInt(v[1], 10) : 0;
     })();
-    // This arm has now been permanently false twice. First it keyed on verdict === "warn",
-    // which `zero-mount posture` never emits (audit.rs pins pass/note/fail/unmeasured).
-    // The replacement keyed on `appNm > 0`, which cannot happen either: appNm stays 0
-    // unless rootNm > 0, and both counts are `grep -c '^nomount_' /proc/self/mounts` - the
-    // mount SOURCE field - which nothing produces, since the engine makes no mounts and a
-    // module bind's source is /data/adb/modules/...
-    //
-    // `ourBinds` already answers the question the arm is about: it is parsed from the
-    // zero-mount check's own "N module mount(s) visible" evidence, and that check measured
-    // the app-visible mount table. So the branch below tags on `ourBinds` alone.
+    // `ourBinds` is parsed from the zero-mount check's own "N module mount(s) visible"
+    // evidence, and that check measured the app-visible mount table.
     // A report from a previous boot describes mounts that may be gone or new, and a report
     // with no plan section never looked at other namespaces or unabsorbed module mounts:
     // neither can say "clean".
@@ -335,32 +327,25 @@
     if (keyMatch) tells.push("build keys");
     if (seTell) tells.push("SELinux " + se);
 
+    // sucompat is KernelSU answering `su` from inside the kernel, so there is no su file to find.
     $("mSu").innerHTML = kv.done !== "1" ? 'not measured <small>probe did not run</small>'
       : noKsud ? 'not measured <small>no KernelSU-family manager here</small>'
-      : sucompat ? 'sucompat <small>kernel · mountless</small>'
-      : 'external <small>unmanaged</small>';
+      : sucompat ? 'built into kernel <small>no su file to find</small>'
+      : 'not from the kernel <small>KernelSU sucompat is off</small>';
 
     const rows = [
-      sucompat ? { k: "Root · su", v: "sucompat · mountless", t: "vfs" }
-        : noKsud ? { k: "Root · su", v: "not measured", t: "off" }
-        : { k: "Root · su", v: "external", t: "off" },
+      sucompat ? { k: "su", v: "built into kernel", t: "vfs" }
+        : noKsud ? { k: "su", v: "not measured", t: "off" }
+        : { k: "su", v: "not from the kernel", t: "off" },
     ];
-    if (rootNm < 0) {
-      rows.push({ k: "Real mounts", v: "not measured", t: "off" });
-    } else if (rootNm > 0) {
-      rows.push(appNm === 0 ? { k: "Real mounts", v: "root " + rootNm + " · apps 0, hidden", t: "vfs" }
-              : appNm > 0 ? { k: "Real mounts", v: "apps see " + appNm + " · VISIBLE", t: "info" }
-              : { k: "Real mounts", v: "root " + rootNm + " · app-view n/a", t: "off" });
-    } else {
-      rows.push(fmnt > 0 ? { k: "Real mounts", v: fmnt + " finding" + (fmnt > 1 ? "s" : "") + " · open Check", t: "info" }
-              : fmnt < 0 ? { k: "Real mounts", v: "not measured", t: "off" }
-              : ourBinds > 0
-                ? { k: "Real mounts", v: ourBinds + " of ours · my_* bind" + (ourBinds > 1 ? "s" : ""),
-                    t: "info" }
-              : byDesign > 0
-                ? { k: "Real mounts", v: "none of ours · " + byDesign + " left by design", t: "vfs" }
-                : { k: "Real mounts", v: "none, pure Prism", t: "vfs" });
-    }
+    rows.push(fmnt > 0 ? { k: "Real mounts", v: fmnt + " finding" + (fmnt > 1 ? "s" : "") + " · open Checks", t: "info" }
+            : fmnt < 0 ? { k: "Real mounts", v: "not measured", t: "off" }
+            : ourBinds > 0
+              ? { k: "Real mounts", v: ourBinds + " of ours · my_* bind" + (ourBinds > 1 ? "s" : ""),
+                  t: "info" }
+            : byDesign > 0
+              ? { k: "Real mounts", v: "none of ours · " + byDesign + " left by design", t: "vfs" }
+              : { k: "Real mounts", v: "none", t: "vfs" });
     rows.push({ k: "Build keys",
                 v: fp === "" ? "n/a" : keyMatch ? keyMatch[0].replace(/^:|\/$/g, "") + " · tell" : "release-keys",
                 t: fp === "" ? "off" : keyMatch ? "info" : "vfs" });
@@ -402,19 +387,11 @@
         esc(GUARD_HINT));
     } else if (!probe.ok) {
       // Ahead of every "clean" arm on purpose: without this, a probe that read nothing
-      // fell through to "Fully mountless · zero mounts, nothing to hide".
-      say("info", "Posture not measured",
-        kv.done !== "1" ? "the probe could not read this device" : "the mount count could not be read",
-        (kv.done !== "1"
-          ? "None of the readings on this card ran here, so this says nothing either way - "
-          : "The rows that read a value are shown; without the mount count this says nothing " +
-            "either way about mounts - ") +
+      // fell through to "Fully mountless".
+      say("info", "Posture not measured", "the probe could not read this device",
+        "None of the readings on this card ran here, so this says nothing either way - " +
         "it is not a clean result. This is usually a shell with no <code>PATH</code>. The " +
         "check in Checks runs outside this page and measures the same thing.");
-    } else if (appNm > 0) {
-      say("info", "Mount visible to apps", "uid 2000 sees " + appNm + " nomount_* mount(s)",
-        "A live non-root check sees <code>nomount_*</code> mounts. This build is <b>fully " +
-        "mountless</b> (Prism RRO). If you see this, an older overlay build is still active; reboot.");
     } else if (fmnt > 0) {
       const owner = bad.map(function (c) { return c.owner; }).filter(Boolean).join(", ");
       say("info", "Something is mounting over the ROM",
@@ -431,17 +408,6 @@
       say("info", "Mount posture not measured", "no check has read the mount table yet",
         "Nothing has read the mount table here yet, so this says nothing either " +
         "way. Open <b>Checks</b>.");
-    } else if (appNm < 0 && rootNm > 0) {
-      say("info", "App view unavailable", "could not measure what a non-root reader sees",
-        "Couldn’t drop to a non-root uid to verify here, and root sees " + rootNm +
-        " <code>nomount_*</code> mount(s).");
-    } else if (rootNm > 0) {
-      say("clean", "Clean · nothing visible to apps",
-        rootNm + " mount" + (rootNm > 1 ? "s" : "") + " hidden from non-root",
-        "Injections are mountless" + (sucompat ? " and su is sucompat" : "") +
-        ". Any remaining <code>nomount_*</code> mount " +
-        "is kernel-hidden from non-root readers of <code>/proc/*/mountinfo</code>; root still " +
-        "sees everything.");
     } else if (tells.length) {
       told = true;
       say("info", "Residual tells present", tells.join(" · "),
@@ -467,7 +433,7 @@
           "takes over: a broken hook fails at the next app install, not at boot. Apps can see " +
           (byDesign > 1 ? "them" : "it") + ".");
       } else {
-        say("clean", "Fully mountless", "zero mounts, nothing to hide", how);
+        say("clean", "Fully mountless", "no mounts for apps to find", how);
       }
     }
   }
@@ -520,7 +486,7 @@
       expandCard("cardGuard");
       expandCard("incidentcard");
     } else if (rearmedNow) {
-      $("gstate").textContent = "Re-armed · reboot to re-enable"; $("gdot").className = "dot info";
+      $("gstate").textContent = "Re-armed · reboot to finish"; $("gdot").className = "dot info";
       $("rearm").classList.add("u-hide"); $("greboot").classList.remove("u-hide");
     } else if (ar.errno !== 0) {
       $("gstate").textContent = "Unknown · could not read the guard"; $("gdot").className = "dot";

@@ -70,9 +70,9 @@
     var pane = document.getElementById("tab-" + name);
     if (pane) pane.classList.add("on");
     document.querySelectorAll(".navb").forEach(function (b) {
-      b.classList.remove("on"); b.setAttribute("aria-selected", "false");
+      b.classList.remove("on"); b.setAttribute("aria-selected", "false"); b.setAttribute("tabindex", "-1");
     });
-    if (btn) { btn.classList.add("on"); btn.setAttribute("aria-selected", "true"); }
+    if (btn) { btn.classList.add("on"); btn.setAttribute("aria-selected", "true"); btn.setAttribute("tabindex", "0"); }
     var pill = document.getElementById("navpill");
     if (!btn) {
       if (pill) pill.style.opacity = "0";
@@ -86,6 +86,20 @@
       if (document.getElementById("nb-" + name)) sessionStorage.setItem("nm_tab", name);
     } catch (e) {}
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  // Arrow keys move between tabs, as a tablist does; Home and End jump to the ends.
+  function navKey(el, ev) {
+    const all = Array.prototype.slice.call(document.querySelectorAll(".navb"));
+    const i = all.indexOf(el);
+    if (i < 0) return;
+    const to = ev.key === "ArrowRight" ? (i + 1) % all.length
+      : ev.key === "ArrowLeft" ? (i - 1 + all.length) % all.length
+      : ev.key === "Home" ? 0 : ev.key === "End" ? all.length - 1 : -1;
+    if (to < 0) return;
+    ev.preventDefault();
+    showTab(all[to].getAttribute("data-arg"), all[to]);
+    all[to].focus();
   }
 
   function openDetail(el) {

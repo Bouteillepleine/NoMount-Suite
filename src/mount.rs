@@ -3169,11 +3169,11 @@ mod tests {
             r#"echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; "#,
             // Every reading is marked '?' when it could not be taken, and the run ends
             // with a trailer: the exit status of a list of `echo`s is the last echo's, so
-            // a probe where nothing resolved still exited 0 and its empty `root_nm` parsed
-            // as zero mounts. Those three pieces are what stop that, so pin them here --
-            // and pin PATH, because an exec with none is how it happened.
+            // a probe where nothing resolved still exited 0 and its empty readings parsed
+            // as clean ones. Those pieces are what stop that, so pin them here -- and pin
+            // PATH, because an exec with none is how it happened.
             r#"export PATH=/system/bin:/system/xbin:/vendor/bin; "#,
-            r#"case "$n" in ""|*[!0-9]*) n="?";; esac; echo "root_nm=$n"; "#,
+            r#"q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; "#,
             r#"q fp "getprop ro.build.fingerprint"; "#,
             r#"q se "getenforce"; "#,
             r#"echo "done=1""#,
@@ -3193,7 +3193,7 @@ mod tests {
         );
         // The trailer the page refuses a module list without: a harness command that lost
         // it rendered Modules as "could not be read" on every fixture, fresh or not.
-        let trailer = r#"echo "$id|$st|$mnt"; done; echo "done=1""#;
+        let trailer = r#"echo "$id|$st|$mnt|$nm"; done; echo "done=1""#;
         assert!(
             PAGE.contains(trailer) && HARNESS_SRC.contains(trailer),
             "the `modules` command lost its done=1 trailer on one side"

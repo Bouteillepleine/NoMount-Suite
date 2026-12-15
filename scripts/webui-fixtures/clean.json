@@ -1,7 +1,7 @@
 {
  "__about": "Synthetic WebUI fixtures: hand-made, no device data. See webui-harness.py.",
  "__synthetic": true,
- "__commands": "a1c803ca8c8e",
+ "__commands": "f2c55197e908",
  "abi": {
   "out": "arm64-v8a",
   "rc": 0,
@@ -33,7 +33,7 @@
   "err": ""
  },
  "modules": {
-  "out": "example-features|on|0\nexample-fonts|on|0\nexample-overlays|on|0\nexample-sounds|on|0\nexample-unused|off|0\nmeta-nomount|suite|0\ndone=1",
+  "out": "example-features|on|0|Example Features\nexample-fonts|on|0|Example Fonts\nexample-overlays|on|0|Example Overlays\nexample-sounds|on|0|Example Sounds\nexample-unused|off|0|Example Unused\nmeta-nomount|suite|0|NoMount Suite\ndone=1",
   "rc": 0,
   "err": ""
  },
@@ -43,12 +43,7 @@
   "err": ""
  },
  "stealth": {
-  "out": "sucompat=1\nksud=1\nroot_nm=0\nfp=Example/example/example:16/EX1A.261101.001/1:user/release-keys\nse=Enforcing\nbootid=4f1c2a90-7b3e-4d55-9a61-0c8e2f6b1d37\ndone=1",
-  "rc": 0,
-  "err": ""
- },
- "appnm": {
-  "out": "0",
+  "out": "sucompat=1\nksud=1\nfp=Example/example/example:16/EX1A.261101.001/1:user/release-keys\nse=Enforcing\nbootid=4f1c2a90-7b3e-4d55-9a61-0c8e2f6b1d37\ndone=1",
   "rc": 0,
   "err": ""
  },
@@ -88,7 +83,7 @@
   "err": ""
  },
  "uidksu": {
-  "out": "follow KernelSU DenyList\toff\nKernelSU driver\tversion 12345 · uapi 1\nglobal \"umount modules by default\"\toff\nDenyList covers\t2 of 8 installed package(s)",
+  "out": "follow KernelSU DenyList\toff\nKernelSU driver\tversion 12345 · uapi 1\nglobal \"umount modules by default\"\toff\nDenyList covers\t2 of 8 installed package(s)\n  com.example.bank\tuid 10388 · live\n  com.example.wallet\tuid 10402 · live",
   "rc": 0,
   "err": ""
  },
@@ -120,6 +115,16 @@
  "modprop": {
   "out": "",
   "rc": 1,
+  "err": ""
+ },
+ "uidscan": {
+  "out": "io.example.rootbeer.sample\tdetector,queries-root,queries-all\ncom.example.securebanking.mobile\tqueries-root,queries-all\ncom.example.terminal\tsu-perm\ncom.example.detector\tdetector",
+  "rc": 0,
+  "err": ""
+ },
+ "guardprob": {
+  "out": "000",
+  "rc": 0,
   "err": ""
  }
 }

@@ -189,10 +189,10 @@ ship it in a module, or use `nomount whiteout add` for a durable hide.")]
     },
     /// Flush every live rule (the boot pass puts them back on the next reboot)
     #[command(after_help = "\
-Nothing is served afterwards until the rules come back. `nomount mount` rebuilds them from
+Nothing is served afterwards until the rules come back. `nomount reload` rebuilds them from
 the installed modules without a reboot; a reboot does the same. Your hide list and settings
 are untouched; the durable whiteout list is kept on disk but stops being applied until the
-next `nomount mount`, so every path it hides is readable again until then.
+next `nomount reload`, so every path it hides is readable again until then.
 my_* rules are kept until the next boot unless --force is given: dropping one under a live
 system is the change the boot pass keeps to itself.")]
     Clear {

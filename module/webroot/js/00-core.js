@@ -8,6 +8,10 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+  // Some explanations live only in a tooltip: make it reachable by keyboard and screen reader.
+  function tipAttrs(tip) {
+    return tip ? ' title="' + esc(tip) + '" tabindex="0" role="button"' : "";
+  }
   // The one place the recovery step is named: the guard card lives on the Checks tab.
   const GUARD_HINT = "Re-arm it in Checks \u2192 Bootloop guard, then reboot.";
   function expandCard(id) {
@@ -157,7 +161,8 @@
 
   let _cfClose = null;
   // kind "info" is a read-only popup: one neutral Close, no Cancel, nothing confirmed.
-  function confirmAction(title, body, verb, kind) {
+  // kind "ok" confirms something that is not destructive: a neutral verb, with Cancel.
+  function confirmAction(title, body, verb, kind, noLabel) {
     return new Promise(function (resolve) {
       const wrap = $("confirm"), yes = $("cfYes"), no = $("cfNo");
       if (!wrap) { resolve(false); return; }
@@ -166,7 +171,8 @@
       $("cfTitle").textContent = title;
       $("cfBody").textContent = body;
       yes.textContent = verb;
-      yes.classList.toggle("danger", !info);
+      yes.classList.toggle("danger", !info && kind !== "ok");
+      no.textContent = noLabel || "Cancel";
       no.classList.toggle("u-hide", info);
       wrap.hidden = false;
       const returnTo = document.activeElement;
@@ -212,7 +218,7 @@
   function addAction(el, act, label, arg, target) {
     if (!el) return;
     const b = document.createElement("button");
-    b.className = "act sec u-btn-tight";
+    b.className = "act u-btn-tight";
     b.setAttribute("data-act", act);
     if (arg) b.setAttribute("data-arg", arg);
     if (target) b.setAttribute("data-target", target);
