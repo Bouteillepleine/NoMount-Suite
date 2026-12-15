@@ -1,5 +1,6 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/kprobes.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
@@ -324,7 +325,12 @@ struct nm_maps_rw {
 	unsigned long was_ino, ino;
 };
 
-static bool nm_maps_rw_said;
+static bool nm_maps_rw_said, nm_maps_rw_done_said;
+
+/* For CI, which boots stock kernels where neither is inlined: 1 fixes the line from
+ * show_map_vma, 2 from show_map alone. Not in sysfs. */
+static int nm_maps_rw_force;
+module_param_named(maps_rw, nm_maps_rw_force, int, 0);
 
 static int nm_krp_vma_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
@@ -367,6 +373,11 @@ static int nm_krp_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 			     MAJOR(w->dev), MINOR(w->dev), w->ino);
 	if (n >= 0) {
 		m->count = w->from + n;
+		/* CI's proof that a forced run changed a line rather than passing on the kernel's. */
+		if (nm_maps_rw_force && !READ_ONCE(nm_maps_rw_done_said)) {
+			WRITE_ONCE(nm_maps_rw_done_said, true);
+			pr_warn("nomount: maps spoof: rewrote a line (maps_rw=%d)\n", nm_maps_rw_force);
+		}
 		return 0;
 	}
 	if (!READ_ONCE(nm_maps_rw_said)) {
@@ -400,8 +411,6 @@ static bool nm_maps_rw_vma_armed, nm_maps_rw_map_armed;
  * only probed where it does not call the probed copy. */
 static int nm_maps_rw_init(bool vma, bool map)
 {
-	static const char * const callee[] = { "show_map_vma" };
-	unsigned long at, r;
 	int rc;
 
 	if (vma) {
@@ -426,10 +435,6 @@ static int nm_maps_rw_init(bool vma, bool map)
 		}
 		nm_maps_rw_map_armed = true;
 	}
-	r = nm_gp_reaches("show_smap", callee, 1, &at);
-	if (!vma || (at && !(r & 1)))
-		pr_warn("nomount: maps guard: show_map_vma is inlined into show_smap on this "
-			"kernel, so smaps keeps the real dev:ino\n");
 	nm_say("nomount: maps spoof active (line rewrite%s)\n", map ? ", show_map" : "");
 	return 0;
 }
@@ -447,8 +452,21 @@ int nm_maps_spoof_init(void)
 	h = nm_gp_calls("show_map_vma", hdr, 1, &vat);
 	r = nm_gp_reaches("show_map", vma, 1, &mat);
 	map = mat && !(r & 1);
-	if ((vat && !(h & 1)) || map)
-		return nm_maps_rw_init(vat != 0, map);
+	if (nm_maps_rw_force == 1 || nm_maps_rw_force == 2) {
+		pr_warn("nomount: maps spoof: line rewrite forced on %s (maps_rw=%d)\n",
+			nm_maps_rw_force == 1 ? "show_map_vma" : "show_map", nm_maps_rw_force);
+		return nm_maps_rw_init(nm_maps_rw_force == 1, nm_maps_rw_force == 2);
+	}
+	if ((vat && !(h & 1)) || map) {
+		rc = nm_maps_rw_init(vat != 0, map);
+		if (rc)
+			return rc;
+		r = nm_gp_reaches("show_smap", vma, 1, &mat);
+		if (!vat || (mat && !(r & 1)))
+			pr_warn("nomount: maps guard: show_map_vma is inlined into show_smap on "
+				"this kernel, so smaps keeps the real dev:ino\n");
+		return 0;
+	}
 
 	rc = register_kprobe(&nm_kp_a);
 	if (rc) {
