@@ -28,7 +28,7 @@ need "clippy" cargo cargo clippy --locked --all-targets --all-features -- -D war
 if has shellcheck; then
 	step "shellcheck module" sh -c 'shellcheck -x -s sh -S info -f gcc module/*.sh'
 	step "shellcheck scripts" shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh'
+	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh'
 else
 	skip "shellcheck" "no shellcheck"
 fi
