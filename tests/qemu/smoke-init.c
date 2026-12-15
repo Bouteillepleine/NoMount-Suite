@@ -346,7 +346,8 @@ static void cmdline(void)
 		else if (!strncmp(t, "nmsmoke.xfail=", 14))
 			snprintf(xfails, sizeof(xfails), "%s", t + 14);
 		else if (!strncmp(t, "nmsmoke.maps_rw=", 16))
-			snprintf(maps_rw, sizeof(maps_rw), "maps_rw=%s", t + 16);
+			snprintf(maps_rw, sizeof(maps_rw), "%s", !strcmp(t + 16, "1") ? "maps_rw_vma=1" :
+				 !strcmp(t + 16, "2") ? "maps_rw_map=1" : "");
 	}
 }
 

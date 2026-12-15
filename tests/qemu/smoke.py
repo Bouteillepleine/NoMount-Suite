@@ -8,8 +8,8 @@ The initramfs holds tests/qemu/smoke-init.c as /init, the nm client, an erofs an
 victim image and a module tree. Every check the mode expects must report PASS (or XFAIL, for
 a name in tests/qemu/xfail); a missing check, a FAIL, an XPASS, no END line, a qemu that does
 not power off, a kernel splat after BEGIN, or an LKM line saying a guard or one of its probes is
-off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). --maps-rw loads
-the module with maps_rw=N and also needs the line saying it took.
+off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). --maps-rw 1|2 loads
+the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took.
 """
 import argparse
 import gzip
@@ -283,13 +283,13 @@ def verdict(args, lines, timed_out):
             problems.append("tests/qemu/xfail excuses %s%s, which this run did not print - drop the line"
                             % (WARN, w))
     if args.maps_rw:
-        want_rw = "nomount: maps spoof: line rewrite forced on %s (maps_rw=%d)" % (
-            "show_map_vma" if args.maps_rw == 1 else "show_map", args.maps_rw)
+        want_rw = "nomount: maps spoof: line rewrite forced on %s" % (
+            "show_map_vma" if args.maps_rw == 1 else "show_map")
         if not any(want_rw in l for l in lines):
             problems.append("maps_rw=%d did not take: no \"%s\" line" % (args.maps_rw, want_rw))
         # Before 6.8 maps_devino_ovl gives the rewrite a line to change; from 6.8 there is none.
         v = re.search(r"-(\d+)\.(\d+)$", args.kmi or "")
-        did = "nomount: maps spoof: rewrote a line (maps_rw=%d)" % args.maps_rw
+        did = "nomount: maps spoof: rewrote a line (forced)"
         if v and (int(v.group(1)), int(v.group(2))) < (6, 8) and not any(did in l for l in lines):
             problems.append("maps_rw=%d never rewrote a line: no \"%s\" line" % (args.maps_rw, did))
     for l in lines:

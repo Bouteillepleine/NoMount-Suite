@@ -327,10 +327,11 @@ struct nm_maps_rw {
 
 static bool nm_maps_rw_said, nm_maps_rw_done_said;
 
-/* For CI, which boots stock kernels where neither is inlined: 1 fixes the line from
- * show_map_vma, 2 from show_map alone. Not in sysfs. */
-static int nm_maps_rw_force;
-module_param_named(maps_rw, nm_maps_rw_force, int, 0);
+/* For CI, which boots stock kernels where neither is inlined: fix the line from
+ * show_map_vma, or from show_map alone. bool like hide, so no new import; not in sysfs. */
+static bool nm_maps_rw_vma, nm_maps_rw_map;
+module_param_named(maps_rw_vma, nm_maps_rw_vma, bool, 0);
+module_param_named(maps_rw_map, nm_maps_rw_map, bool, 0);
 
 static int nm_krp_vma_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
@@ -374,9 +375,9 @@ static int nm_krp_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (n >= 0) {
 		m->count = w->from + n;
 		/* CI's proof that a forced run changed a line rather than passing on the kernel's. */
-		if (nm_maps_rw_force && !READ_ONCE(nm_maps_rw_done_said)) {
+		if ((nm_maps_rw_vma || nm_maps_rw_map) && !READ_ONCE(nm_maps_rw_done_said)) {
 			WRITE_ONCE(nm_maps_rw_done_said, true);
-			pr_warn("nomount: maps spoof: rewrote a line (maps_rw=%d)\n", nm_maps_rw_force);
+			pr_warn("nomount: maps spoof: rewrote a line (forced)\n");
 		}
 		return 0;
 	}
@@ -452,10 +453,10 @@ int nm_maps_spoof_init(void)
 	h = nm_gp_calls("show_map_vma", hdr, 1, &vat);
 	r = nm_gp_reaches("show_map", vma, 1, &mat);
 	map = mat && !(r & 1);
-	if (nm_maps_rw_force == 1 || nm_maps_rw_force == 2) {
-		pr_warn("nomount: maps spoof: line rewrite forced on %s (maps_rw=%d)\n",
-			nm_maps_rw_force == 1 ? "show_map_vma" : "show_map", nm_maps_rw_force);
-		return nm_maps_rw_init(nm_maps_rw_force == 1, nm_maps_rw_force == 2);
+	if (nm_maps_rw_vma || nm_maps_rw_map) {
+		pr_warn("nomount: maps spoof: line rewrite forced on %s\n",
+			nm_maps_rw_vma ? "show_map_vma" : "show_map");
+		return nm_maps_rw_init(nm_maps_rw_vma, !nm_maps_rw_vma);
 	}
 	if ((vat && !(h & 1)) || map) {
 		rc = nm_maps_rw_init(vat != 0, map);
