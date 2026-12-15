@@ -1,4 +1,49 @@
-#ifndef _LINUX_NOMOUNT_H
+/* Android uid classes, shared with lkm/ghost.c, which defines NM_UIDCLASS_ONLY to take
+ * this block alone. Here rather than in a header of its own because builders copy
+ * exactly nomount.c and nomount.h into fs/. */
+#ifndef _NM_UIDCLASS_H
+#define _NM_UIDCLASS_H
+
+#include <linux/compiler.h>
+#include <linux/types.h>
+
+#define NM_PER_USER_RANGE   100000
+#define NM_APPZYGOTE_START  90000
+#define NM_APPZYGOTE_END    98999
+#define NM_ISOLATED_START   99000
+#define NM_ISOLATED_END     99999
+
+#define NM_SDKSANDBOX_START 20000
+#define NM_SDKSANDBOX_END   29999
+#define NM_SDKSANDBOX_OFF   10000
+
+/* An SDK-sandbox uid counts as its app. */
+static __always_inline unsigned int nm_appid_of(unsigned int uid)
+{
+    unsigned int appid = uid % NM_PER_USER_RANGE;
+
+    if (appid >= NM_SDKSANDBOX_START && appid <= NM_SDKSANDBOX_END)
+        appid -= NM_SDKSANDBOX_OFF;
+    return appid;
+}
+
+static __always_inline bool nm_uid_is_appzygote(unsigned int uid)
+{
+    unsigned int appid = uid % NM_PER_USER_RANGE;
+
+    return appid >= NM_APPZYGOTE_START && appid <= NM_APPZYGOTE_END;
+}
+
+static __always_inline bool nm_uid_is_isolated(unsigned int uid)
+{
+    unsigned int appid = uid % NM_PER_USER_RANGE;
+
+    return appid >= NM_ISOLATED_START && appid <= NM_ISOLATED_END;
+}
+
+#endif /* _NM_UIDCLASS_H */
+
+#if !defined(_LINUX_NOMOUNT_H) && !defined(NM_UIDCLASS_ONLY)
 #define _LINUX_NOMOUNT_H
 
 #include <linux/types.h>
@@ -19,7 +64,7 @@
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
-#define NM_MODULE_VERSION "1.36.13"
+#define NM_MODULE_VERSION "1.36.14"
 
 #define NOMOUNT_VERSION    36
 #define NOMOUNT_HASH_BITS  12
@@ -260,7 +305,7 @@ struct nomount_dir_node {
     loff_t stock_end;
     /* A hijacked erofs directory's real entries, read once (set-once, freed with the node). */
     struct nm_rlist *rlist;
-    u64 bloom_mask;
+    u64 bloom_mask[2];
     bool has_public;
     /* [hide-listed caller]: reused while nm_tree_seq still reads hsz.seq (engine-oracles-12). */
     seqlock_t hsz_lock;

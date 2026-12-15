@@ -33,16 +33,6 @@
 #endif
 #endif
 
-#define NM_PER_USER_RANGE   100000
-#define NM_APPZYGOTE_START  90000
-#define NM_APPZYGOTE_END    98999
-#define NM_ISOLATED_START   99000
-#define NM_ISOLATED_END     99999
-
-#define NM_SDKSANDBOX_START 20000
-#define NM_SDKSANDBOX_END   29999
-#define NM_SDKSANDBOX_OFF   10000
-
 #define NM_GHOST_RULE_MAX 200
 /* The cloaks are optional companions, so the engine must link without them.
  * These are weak DEFINITIONS that a tree carrying _ghost/_pathhide overrides
@@ -139,27 +129,15 @@ static int nm_read_secctx(struct inode *in, char *dst, u16 *dlen)
 #define NM_HIDE_ISOLATED    0x2
 static unsigned int nm_hide_isolated __read_mostly = NM_HIDE_APPZYGOTE | NM_HIDE_ISOLATED;
 
-static __always_inline unsigned int nm_appid_of(uid_t uid)
-{
-    unsigned int appid = uid % NM_PER_USER_RANGE;
-
-    if (appid >= NM_SDKSANDBOX_START && appid <= NM_SDKSANDBOX_END)
-        appid -= NM_SDKSANDBOX_OFF;
-    return appid;
-}
-
 static __always_inline bool nomount_is_uid_blocked(uid_t uid)
 {
     unsigned int appid, pools;
     bool is_blocked;
     if (!static_branch_unlikely(&nomount_active_uids)) return false;
-    appid = uid % NM_PER_USER_RANGE;
     pools = READ_ONCE(nm_hide_isolated);
-    if ((pools & NM_HIDE_APPZYGOTE) &&
-        appid >= NM_APPZYGOTE_START && appid <= NM_APPZYGOTE_END)
+    if ((pools & NM_HIDE_APPZYGOTE) && nm_uid_is_appzygote(uid))
         return true;
-    if ((pools & NM_HIDE_ISOLATED) &&
-        appid >= NM_ISOLATED_START && appid <= NM_ISOLATED_END)
+    if ((pools & NM_HIDE_ISOLATED) && nm_uid_is_isolated(uid))
         return true;
     appid = nm_appid_of(uid);
     rcu_read_lock();
@@ -391,6 +369,17 @@ static __always_inline struct nomount_dir_node *nomount_get_dir_node(struct inod
     return NULL;
 }
 
+/* Two bits from opposite ends of the name hash, one per word. Sharing one word, two bits
+ * fill it faster than one does once a directory holds more than ~30 names. */
+#define NM_BLOOM_LO(h) (1ULL << ((h) & 63))
+#define NM_BLOOM_HI(h) (1ULL << (((h) >> 26) & 63))
+
+static __always_inline bool nm_bloom_has(const struct nomount_dir_node *d, u32 hash)
+{
+    return (READ_ONCE(d->bloom_mask[0]) & NM_BLOOM_LO(hash)) &&
+           (READ_ONCE(d->bloom_mask[1]) & NM_BLOOM_HI(hash));
+}
+
 /* Whether a rule covers this name at all, visible to the caller or not. */
 static __always_inline bool nm_name_has_rule(struct nomount_dir_node *dir_node,
                                              const char *name, size_t len, u32 hash)
@@ -399,7 +388,7 @@ static __always_inline bool nm_name_has_rule(struct nomount_dir_node *dir_node,
     bool found = false;
 
     if (unlikely(!dir_node)) return false;
-    if (!(READ_ONCE(dir_node->bloom_mask) & (1ULL << (hash & 63)))) return false;
+    if (!nm_bloom_has(dir_node, hash)) return false;
 
     rcu_read_lock();
     hash_for_each_possible_rcu(dir_node->children_ht, child, hnode, hash) {
@@ -427,7 +416,7 @@ static __always_inline bool nomount_get_rule_info(struct nomount_dir_node *dir_n
     rule_info->s_path.mnt = NULL;
     memset(&rule_info->v_scope, 0, sizeof(rule_info->v_scope));
     if (unlikely(!dir_node)) return false;
-    if (!(READ_ONCE(dir_node->bloom_mask) & (1ULL << (hash & 63)))) return false;
+    if (!nm_bloom_has(dir_node, hash)) return false;
 
     rcu_read_lock();
     hash_for_each_possible_rcu(dir_node->children_ht, child, hnode, hash) {
@@ -543,7 +532,7 @@ static NM_ACTOR_RET nomount_actor_proxy(struct dir_context *ctx, const char *nam
 
     if (!proxy->dir_node) goto do_real_actor;
     hash = full_name_hash(NULL, name, namelen);
-    if (!(READ_ONCE(proxy->dir_node->bloom_mask) & (1ULL << (hash & 63))))
+    if (!nm_bloom_has(proxy->dir_node, hash))
         goto do_real_actor;
 
     rcu_read_lock();
@@ -2527,7 +2516,7 @@ static bool nm_real_entry_for_caller(struct nomount_dir_node *d, struct nm_lent 
     u32 hash = full_name_hash(NULL, e->name, e->len);
     bool keep = true;
 
-    if (!(READ_ONCE(d->bloom_mask) & (1ULL << (hash & 63))))
+    if (!nm_bloom_has(d, hash))
         return true;
     rcu_read_lock();
     hash_for_each_possible_rcu(d->children_ht, child, hnode, hash) {
@@ -3246,7 +3235,8 @@ out:
     /* A SEEK_END lock reads i_size raw, and the LKM has no fs/locks.c hook: nm_raw_eof hands
      * it the last size a served caller got. A hidden caller's is the raw i_size already. */
     if (served && !res && S_ISDIR(inode->i_mode) &&
-        (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 || nm_victim_is_overlay(inode->i_sb)))
+        (inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 || nm_victim_is_overlay(inode->i_sb)) &&
+        READ_ONCE(d->eof_seen) != stat->size)
         WRITE_ONCE(d->eof_seen, stat->size);
     if (d) nm_dir_node_put(d);
     return res;
@@ -4236,7 +4226,7 @@ static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, u
     if (!pdir || !atomic_read(&pdir->refcount))
         return -ECHILD;
     hash = full_name_hash(NULL, name, len);
-    if (!(READ_ONCE(pdir->bloom_mask) & (1ULL << (hash & 63))))
+    if (!nm_bloom_has(pdir, hash))
         return -ECHILD;
     hash_for_each_possible_rcu(pdir->children_ht, child, hnode, hash) {
         if (child->name_hash == hash && child->name_len == len && memcmp(child->name, name, len) == 0) {
@@ -5565,7 +5555,8 @@ static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode)
     dir_node->real_end = 0;
     dir_node->stock_end = 0;
     dir_node->rlist = NULL;
-    dir_node->bloom_mask = 0;
+    dir_node->bloom_mask[0] = 0;
+    dir_node->bloom_mask[1] = 0;
     dir_node->has_public = false;
     seqlock_init(&dir_node->hsz_lock);
     memset(dir_node->hsz, 0, sizeof(dir_node->hsz));
@@ -5709,7 +5700,8 @@ static int __nomount_inject_child_locked(struct nomount_dir_node *dir_node, stru
         return -ENOMEM;
     }
 
-    WRITE_ONCE(dir_node->bloom_mask, dir_node->bloom_mask | (1ULL << (name_hash & 63)));
+    WRITE_ONCE(dir_node->bloom_mask[0], dir_node->bloom_mask[0] | NM_BLOOM_LO(name_hash));
+    WRITE_ONCE(dir_node->bloom_mask[1], dir_node->bloom_mask[1] | NM_BLOOM_HI(name_hash));
     if (rule->flags & NM_FLAG_PUBLIC)
         WRITE_ONCE(dir_node->has_public, true);
     hash_add_rcu(dir_node->children_ht, &child->hnode, name_hash);
@@ -5740,7 +5732,7 @@ static void __nomount_delete_child_locked(struct nomount_dir_node *dir_node, str
             nm_dir_node_put(dir_node);
         }
     } else {
-        u64 mask = 0;
+        u64 mask[2] = { 0, 0 };
         /* has_public was write-only in the whole engine: set true at three sites, given
          * false once at allocation, and never recomputed. So removing the last PUBLIC
          * child left the node latched public for its lifetime, and a blocked uid stayed
@@ -5750,11 +5742,13 @@ static void __nomount_delete_child_locked(struct nomount_dir_node *dir_node, str
          * the child carries the bit too (nm_mark_public_up sets both). */
         bool pub = false;
         idr_for_each_entry(&dir_node->children_idr, child, id) {
-            mask |= (1ULL << (child->name_hash & 63));
+            mask[0] |= NM_BLOOM_LO(child->name_hash);
+            mask[1] |= NM_BLOOM_HI(child->name_hash);
             if (child->flags & NM_FLAG_PUBLIC)
                 pub = true;
         }
-        WRITE_ONCE(dir_node->bloom_mask, mask);
+        WRITE_ONCE(dir_node->bloom_mask[0], mask[0]);
+        WRITE_ONCE(dir_node->bloom_mask[1], mask[1]);
         WRITE_ONCE(dir_node->has_public, pub);
     }
 }

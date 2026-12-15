@@ -23,6 +23,12 @@
 #include <linux/compiler.h>
 #include "ghost.h"
 
+/* The engine's uid classes, not a copy of them: a copy that drifts conceals from a
+ * different set of uids than the engine blocks. */
+#define NM_UIDCLASS_ONLY
+#include "nomount.h"
+#undef NM_UIDCLASS_ONLY
+
 /* The engine owns the block list; this file keeps a replica of it, and a replica
  * that drifts is a leak rather than a stale cache. nomount hides from the two
  * isolated-process pools as well as from the appids on the list, and this table
@@ -104,22 +110,9 @@ static DEFINE_PER_CPU(char [PATH_MAX], ghost_pathbuf);
 #define GHOST_PATHBUF (&ghost_pathbuf)
 #endif
 
-#define GH_PER_USER_RANGE	100000
-#define GH_APPZYGOTE_START	90000
-#define GH_APPZYGOTE_END	98999
-#define GH_ISOLATED_START	99000
-#define GH_ISOLATED_END		99999
-#define GH_SDKSANDBOX_START	20000
-#define GH_SDKSANDBOX_END	29999
-#define GH_SDKSANDBOX_OFF	10000
-
 static u32 ghost_appid(u32 uid)
 {
-	u32 appid = uid % GH_PER_USER_RANGE;
-
-	if (appid >= GH_SDKSANDBOX_START && appid <= GH_SDKSANDBOX_END)
-		appid -= GH_SDKSANDBOX_OFF;
-	return appid;
+	return nm_appid_of(uid);
 }
 
 /* Table membership alone. The add path dedupes with this and not with
@@ -170,8 +163,6 @@ bool ghost_uid_concealed(u32 uid)
 
 static bool ghost_uid_hidden(u32 uid)
 {
-	u32 appid;
-
 	/* The engine's answer is the definition of this predicate. Prefer it,
 	 * never OR with it: a uid this table holds that the engine does NOT
 	 * block would be answered -ENOENT by the guards while the engine served
@@ -187,10 +178,9 @@ static bool ghost_uid_hidden(u32 uid)
 	 * from isolated processes. That is the one case this fallback gets
 	 * wrong, and it needs an engine too old to export the symbol above.
 	 */
-	appid = uid % GH_PER_USER_RANGE;
-	if (appid >= GH_APPZYGOTE_START && appid <= GH_APPZYGOTE_END)
+	if (nm_uid_is_appzygote(uid))
 		return true;	/* an app's own zygote children */
-	if (appid >= GH_ISOLATED_START && appid <= GH_ISOLATED_END)
+	if (nm_uid_is_isolated(uid))
 		return true;	/* the platform isolated pool */
 
 	return ghost_uid_in_table(uid);

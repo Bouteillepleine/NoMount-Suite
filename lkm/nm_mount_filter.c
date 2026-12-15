@@ -23,7 +23,7 @@
  * uid gate is tested first so an unblocked reader costs one comparison and
  * never renders a path -- that matters, because these handlers run once per
  * mount per read, and a mount table is a couple of hundred lines. That ordering
- * now lives inside ghost_hidden_mount() (ghost.c:403-410: both uid gates before
+ * now lives inside ghost_hidden_mount() in ghost.c (both uid gates before
  * dentry_path_raw), not in this file; it is still the contract.
  *
  * Failure is partial, not fatal. A kernel that inlines or renames a handler
@@ -89,17 +89,18 @@ static bool nm_mf_dentry_module_rooted(struct dentry *dentry)
 /* ghost_hidden_mount(), not a second copy of the matcher here.
  *
  * There used to be an nm_mf_module_rooted() wrapping the helper above, testing the two
- * hardcoded spellings and nothing else. ghost.c:396 already has that predicate AND
- * consults the live ghost rule table, which is the documented mechanism for adding a
+ * hardcoded spellings and nothing else. ghost_hidden_mount() already has that predicate
+ * AND consults the live ghost rule table, which is the documented mechanism for adding a
  * further bind root at runtime without a kernel change -- so a root an operator put in
  * ghostpaths landed in the engine's table and this handler never looked, leaving the
  * mount record visible while the Suite reported the rule as programmed.
  *
  * The audience does not change, which is the only reason this is a safe swap. The gates
  * read differently -- nm_uid_blocked(current) here, ghost_uid_hidden(uid) there -- but
- * ghost.c:156 is `if (nm_uid_blocked) return nm_uid_blocked(uid);`, and under #ifdef
- * MODULE ghost.c:48 makes nm_uid_blocked a const pointer to the engine's strong symbol,
- * non-NULL by construction in this build. In the .ko the two ARE the same predicate.
+ * ghost_uid_hidden() opens with `if (nm_uid_blocked) return nm_uid_blocked(uid);`, and
+ * under #ifdef MODULE ghost.c's nm_uid_blocked_ptr makes nm_uid_blocked a const pointer
+ * to the engine's strong symbol, non-NULL by construction in this build. In the .ko the
+ * two ARE the same predicate.
  *
  * Two things improve as a side effect: the path renders into ghost's per-cpu PATH_MAX
  * buffer instead of a 256-byte stack buffer, so fewer long paths fail open, and a

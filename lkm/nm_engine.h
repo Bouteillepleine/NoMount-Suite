@@ -15,16 +15,18 @@
  * on every board, wrong on the device.
  *
  * nomount.h is NOT the place for this and this header is not a workaround. That file
- * declares a `static` function at :262 (nomount_create_new_inode), so it is a private
- * header for nomount.c rather than an interface: a TU that includes it and cannot define
- * that static is already in trouble, before counting net/genetlink.h and jump_label.h.
+ * declares a `static` function (nomount_create_new_inode), so outside its
+ * NM_UIDCLASS_ONLY block it is a private header for nomount.c rather than an interface:
+ * a TU that includes it whole and cannot define that static is already in trouble, before
+ * counting net/genetlink.h and jump_label.h.
  *
  * Pinned against the definitions by src/mount.rs, which is what makes this more than a
  * tidier version of the same hope -- the engine and this header are in different build
  * systems and nothing else compares them.
  *
  * ghost.c deliberately does NOT use this header. It is shared with the kernel tree
- * (hookless/README.md:118, module-only parts under #ifdef MODULE), and its nm_uid_blocked is reached through the
+ * (hookless/README.md, "A drift this repository cannot catch"; module-only parts under
+ * #ifdef MODULE), and its nm_uid_blocked is reached through the
  * #ifdef MODULE weak/pointer shim that exists because arm64 emits R_AARCH64_ADR_GOT_PAGE
  * for a weak undefined symbol and the module loader does not apply it. Leave it alone.
  */
