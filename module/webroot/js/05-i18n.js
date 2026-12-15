@@ -421,7 +421,6 @@
     "Boot log copied, app names left out.": "开机日志已复制，已略去应用名称。",
     "Clipboard unavailable. Long-press the log to select it.": "剪贴板不可用。请长按日志进行选择。",
     "Re-armed · reboot to finish": "已重新启用 · 重启以完成",
-    "Parked for this boot · Volume Up was held": "本次开机已暂停 · 开机时按住了音量加键",
     "Armed · on probation, one failed boot parks it": "已启用 · 试用期内，一次开机失败即暂停",
 
     "Enter a package name, e.g. com.bank.app": "请输入包名，例如 com.bank.app",

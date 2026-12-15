@@ -448,16 +448,13 @@
     const ar = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       '[ -z "$b" ] || [ "$(/system/bin/cat /data/adb/nomount/guard.ts 2>/dev/null)" = "$b" ] ' +
       "&& echo 1 || echo 0");
-    // probation holds the boot_id of the boot that re-armed it; disabled.once the boot that
-    // Volume Up parked.
+    // probation holds the boot_id of the boot that re-armed it.
     const pr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); " +
-      "o=$(/system/bin/cat $N/disabled.once 2>/dev/null); " +
       'echo "$([ -e $N/probation ] && echo 1 || echo 0)' +
-      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)' +
-      '$([ -n "$b" ] && [ "$o" = "$b" ] && echo 1 || echo 0)"');
-    const pf = pr.errno === 0 ? pr.stdout.trim() : "000";
-    const onProbation = pf[0] === "1", rearmedNow = pf[1] === "1", volupNow = pf[2] === "1";
+      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"');
+    const pf = pr.errno === 0 ? pr.stdout.trim() : "00";
+    const onProbation = pf[0] === "1", rearmedNow = pf[1] === "1";
     $("greboot").classList.add("u-hide");
     $("gbootlog").classList.add("u-hide");
     if (dr.errno !== 0) {
@@ -478,10 +475,7 @@
       refreshStealth();
     }
     $("gchip").textContent = "boot " + (cr.errno !== 0 ? "?" : c === "" ? "0" : c) + "/3";
-    if (disabled && volupNow) {
-      $("gstate").textContent = "Parked for this boot · Volume Up was held";
-      $("gdot").className = "dot info"; $("rearm").classList.add("u-hide");
-    } else if (disabled) {
+    if (disabled) {
       $("gstate").textContent = "Tripped · disabled"; $("gdot").className = "dot info"; $("rearm").classList.remove("u-hide");
       expandCard("cardGuard");
       expandCard("incidentcard");

@@ -19,7 +19,6 @@ nm_boot_log_rotate
 rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
     "$NMDIR/.checkwatch.pid" 2>/dev/null
 nm_set_bin
-nm_volup_park
 nm_lkm_boot_load
 if [ -n "$KSU" ] || [ -n "$APATCH" ]; then
     nmlog "KSU/APatch detected - the metamodule hook (metamount.sh) owns this boot"

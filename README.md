@@ -138,20 +138,15 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
    boot completes) parks it within that boot. On the `01_` zip, loading the engine
    module is part of the counted boot, so a kernel that panics on it parks the same way.
    If the installer's own test load took the phone down, the next boot comes up parked.
-2. To see whether the Suite is the cause, hold **Volume Up** while the phone boots.
-   That boot runs with the Suite parked and nothing injected; the next boot serves
-   again. The key is read once, early, before the boot animation: hold it from just
-   after the boot logo appears until the boot animation starts. Do not hold it while
-   you press Power, which opens fastboot on OnePlus phones.
-3. **Volume Down** is your root manager's own safe mode, which turns every module off.
+2. **Volume Down** is your root manager's own safe mode, which turns every module off.
    On KernelSU, press it three times during boot.
-4. If adb answers with root, park it by hand:
+3. If adb answers with root, park it by hand:
 
    ```sh
    adb shell su -c 'mkdir -p /data/adb/nomount; touch /data/adb/nomount/disabled'
    ```
 
-5. From a recovery that can read /data (TWRP, OrangeFox), run the same `mkdir` and
+4. From a recovery that can read /data (TWRP, OrangeFox), run the same `mkdir` and
    `touch` in its terminal. Stock OnePlus recovery cannot read it.
 
 ### If it parked itself

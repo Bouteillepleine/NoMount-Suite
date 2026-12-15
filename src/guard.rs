@@ -104,7 +104,7 @@ pub fn run_rearm() -> Result<()> {
             bail!("could not move incident.log to incident.prev ({e}); the guard is still parked");
         }
     }
-    for name in ["disabled", "disabled.once", "bootcount"] {
+    for name in ["disabled", "bootcount"] {
         let p = dir.join(name);
         let gone = match std::fs::symlink_metadata(&p) {
             Err(_) => Ok(()),
@@ -131,44 +131,9 @@ pub fn run_rearm() -> Result<()> {
     Ok(())
 }
 
-const KEY_VOLUMEUP: usize = 115;
-
-/// Whether Volume Up is down right now. EVIOCGKEY reads each input device's key state
-/// directly, so there is no event to wait for.
-pub fn volume_up_held() -> bool {
-    let Ok(dir) = std::fs::read_dir("/dev/input") else {
-        return false;
-    };
-    dir.flatten().any(|e| {
-        e.file_name().to_str().is_some_and(|n| n.starts_with("event")) && key_down(&e.path(), KEY_VOLUMEUP)
-    })
-}
-
-/// EVIOCGKEY(len): _IOC(_IOC_READ, 'E', 0x18, len).
-fn eviocgkey(len: usize) -> u32 {
-    (2 << 30) | ((len as u32) << 16) | (u32::from(b'E') << 8) | 0x18
-}
-
-fn key_down(path: &Path, key: usize) -> bool {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) else {
-        return false;
-    };
-    // KEY_MAX is 0x2ff: 768 bits.
-    let mut bits = [0u8; 96];
-    let n = unsafe { libc::ioctl(f.as_raw_fd(), eviocgkey(bits.len()) as _, bits.as_mut_ptr()) };
-    n > 0 && key / 8 < n as usize && bits[key / 8] & (1 << (key % 8)) != 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn eviocgkey_matches_the_kernel_header() {
-        assert_eq!(eviocgkey(96), 0x8060_4518);
-    }
 
     #[test]
     fn reason_comes_from_the_record() {

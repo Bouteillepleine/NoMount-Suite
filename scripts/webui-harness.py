@@ -118,10 +118,8 @@ COMMANDS = {
                 '&& echo 1 || echo 0'),
     "guardprob": ('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); '
                   "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); "
-                  "o=$(/system/bin/cat $N/disabled.once 2>/dev/null); "
                   'echo "$([ -e $N/probation ] && echo 1 || echo 0)'
-                  '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)'
-                  '$([ -n "$b" ] && [ "$o" = "$b" ] && echo 1 || echo 0)"'),
+                  '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"'),
     "modprop": "sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
                "2>/dev/null",
     # Hiding -> Scan for candidates. Only a tap runs it, so a shot shows it only when a
