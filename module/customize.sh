@@ -120,6 +120,9 @@ elif [ -e /data/adb/nomount/disabled ]; then
     _lskip=disabled
 fi
 [ "$_bundled" = 1 ] && command -v nm_lkm_retire_kept >/dev/null 2>&1 && nm_lkm_retire_kept "$_lskip"
+# A marker left by an earlier install whose live load never returned. This install decides
+# afresh, and one it does not load live must not park the next boot over the old one.
+rm -f /data/adb/nomount/.install-insmod 2>/dev/null
 if [ -x "$_nm" ]; then
     _evl=$("$_nm" v 2>/dev/null | head -n 1)
     _ev=$(printf '%s' "${_evl%% *}" | tr -dc '0-9')
@@ -128,7 +131,13 @@ if [ -x "$_nm" ]; then
     if [ -z "$_ev" ] && [ -z "$_lskip" ] && command -v nm_lkm_load_best >/dev/null 2>&1; then
         for _zk in "$MODPATH"/lkm/nomount-*.ko; do break; done
         _zb=$(nm_lkm_build_of "$_zk")
+        # Kernel code outside the guard: if the insmod takes the kernel down, the next boot
+        # finds this marker and parks (lib.sh nm_lkm_boot_load).
+        mkdir -p /data/adb/nomount
+        echo "build ${_zb:-unknown} on $(uname -r)" > /data/adb/nomount/.install-insmod 2>/dev/null
+        sync 2>/dev/null
         nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
+        rm -f /data/adb/nomount/.install-insmod 2>/dev/null
         if [ "$_lrc" = 0 ] || [ "$_lrc" = 2 ]; then
             nm_lkm_prune "$MODPATH/lkm"
             # What the boot path records, so this boot's check sees a guard that did not arm.
@@ -142,7 +151,7 @@ if [ -x "$_nm" ]; then
     if [ -n "$_ev" ]; then
         _eng=1
         if [ "$_lrc" = 0 ]; then
-            ui_print "- Prism engine: v${_ev} (module loaded, no reboot needed)"
+            ui_print "- Prism engine: v${_ev} (the module loads on this kernel; reboot to start serving)"
             if [ "${NM_LKM_SOURCE:-}" = previous ]; then
                 _pb=${_evl#* }; [ "$_pb" = "$_evl" ] && _pb=unknown
                 ui_print "! It is the module kept from before this update, build ${_pb%% *}:"
@@ -344,6 +353,12 @@ if command -v ksud >/dev/null 2>&1; then
     ksud module metamodule >/dev/null 2>&1
     _mmrc=$?
     [ "$_mmrc" = 2 ] && grep -q metamount.sh "$(command -v ksud)" 2>/dev/null && _mmrc=0
+elif [ -n "${APATCH:-}" ] || command -v apd >/dev/null 2>&1; then
+    # The same string test as ksud's fallback above: a manager that can call metamount.sh names it.
+    _apd=$(command -v apd 2>/dev/null)
+    [ -z "$_apd" ] && [ -x /data/adb/apd ] && _apd=/data/adb/apd
+    { [ -n "$_apd" ] && grep -q metamount.sh "$_apd" 2>/dev/null; } || _mmrc=3
+    unset _apd
 fi
 if [ "$_mmrc" = 2 ]; then
     ui_print "*********************************************************"
@@ -352,6 +367,12 @@ if [ "$_mmrc" = 2 ]; then
     ui_print "! is never invoked, so no module is ever served."
     ui_print "! Update to a KernelSU/SukiSU/APatch build that supports"
     ui_print "! them. The engine being present does not help on its own."
+    ui_print "*********************************************************"
+elif [ "$_mmrc" = 3 ]; then
+    ui_print "*********************************************************"
+    ui_print "! Could not confirm that this APatch supports metamodules."
+    ui_print "! If it does not, NoMount installs and then injects NOTHING."
+    ui_print "! After the reboot, the WebUI says whether the mount pass ran."
     ui_print "*********************************************************"
 fi
 

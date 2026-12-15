@@ -56,6 +56,8 @@ nmto 90 "$BIN" check --write >/dev/null 2>&1
 _rc=$?
 if [ "$_rc" -eq 124 ]; then
     nmlog "⚠ requested check timed out after 90s - the cached report was left as it was"
+elif [ "$_rc" -eq 4 ]; then
+    nmlog "⚠ requested check could not save its report (is /data full?) - the WebUI keeps the last saved one"
 else
     nmlog "check on request: verdict=$(sed -n 's/^verdict=//p' "$NMDIR/health.txt" 2>/dev/null)"
 fi

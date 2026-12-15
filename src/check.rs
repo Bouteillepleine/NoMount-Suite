@@ -211,6 +211,8 @@ pub struct Report {
 
 pub const CACHE: &str = "/data/adb/nomount/audit.json";
 pub const HEALTH: &str = "/data/adb/nomount/health.txt";
+/// `check --write` ran but could not save its report, so audit.json / health.txt are stale.
+pub const SAVE_FAILED_EXIT: i32 = 4;
 
 impl Report {
     pub fn tally(&self) -> Tally {
@@ -598,11 +600,18 @@ pub fn run_check(plan: bool, device: bool, json: bool, write: bool, strict: bool
     // Persist before printing. SIGPIPE is SIG_DFL, so a reader that closes early kills
     // the process mid-print and --write never runs, silently leaving service.sh's
     // health.txt stale while the check itself succeeded.
+    let mut save_failed = false;
+    let mut save = |path: &str, body: String| {
+        if let Err(e) = crate::statefile::write_atomic(path, body) {
+            eprintln!("nomount check: could not save {path}: {e} - the saved report is stale");
+            save_failed = true;
+        }
+    };
     if write {
         r.cache_kept = cached_report_to_keep(&r);
         // (cached_report_to_keep reads r.tally() itself; see keep_cached's live_found_fault)
         if r.cache_kept.is_none() {
-            let _ = crate::statefile::write_atomic(CACHE, r.json());
+            save(CACHE, r.json());
             if want_device {
                 let mut body = r.fingerprint_text();
                 body.push_str(&format!(
@@ -614,7 +623,7 @@ pub fn run_check(plan: bool, device: bool, json: bool, write: bool, strict: bool
                     body.push_str(&format!("boot={b}\n"));
                 }
                 body.push_str(&format!("ts={}\n", r.ts));
-                let _ = crate::statefile::write_atomic(HEALTH, body);
+                save(HEALTH, body);
             }
         }
     }
@@ -625,6 +634,11 @@ pub fn run_check(plan: bool, device: bool, json: bool, write: bool, strict: bool
         print!("{}", r.text());
     }
 
+    // Ahead of the verdict codes: the boot scripts read 1 as "findings are open, see the
+    // card", and the card is the stale one.
+    if save_failed {
+        std::process::exit(SAVE_FAILED_EXIT);
+    }
     let t = r.tally();
     if t.open_failures() > 0 {
         std::process::exit(1);

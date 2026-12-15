@@ -70,7 +70,13 @@ unset _soft _parked _ssc
 sleep 10
 
 if [ "$_hookran" = 0 ]; then
-    nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too: serving after zygote has preloaded the stock files is itself something an app can see. On KernelSU this means the manager has no metamodule support (metamount.sh is never invoked); on Magisk it means post-fs-data.sh did not run."
+    _mmo=$(nm_metamodule_holder)
+    if [ -n "$_mmo" ]; then
+        nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too. Another metamodule ($_mmo) holds the metamodule slot, so the manager never calls NoMount's metamount.sh: remove it, or reinstall NoMount."
+    else
+        nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too: serving after zygote has preloaded the stock files is itself something an app can see. On KernelSU this means the manager has no metamodule support (metamount.sh is never invoked); on Magisk it means post-fs-data.sh did not run."
+    fi
+    unset _mmo
 fi
 [ "$_hookran" = 0 ] && nm_incident_no_entry
 
@@ -540,6 +546,8 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ]; then
     elif [ "$_arc" -eq 124 ]; then
         rm -f "$NMDIR/audit.json"
         nmlog "⚠ check timed out after 60s - dropped the stale cache; the WebUI will show no verdict"
+    elif [ "$_arc" -eq 4 ]; then
+        nmlog "⚠ check ran but could not save its report (is /data full?) - the WebUI shows the last saved one"
     elif [ -s "$NMDIR/audit.json" ]; then
         nmlog "check cached - one or more findings are open (see the Diagnostics card)"
     else

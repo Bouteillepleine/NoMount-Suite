@@ -67,14 +67,16 @@ fi
 # The manager's module card. ksud keeps a per-boot override; APatch and Magisk read
 # module.prop, and Magisk has no WebUI to point at.
 nm_card() {
-    if command -v ksud >/dev/null 2>&1; then
+    # A ksud without `module config` (older KernelSU, some forks) falls back to module.prop,
+    # once per script: retrying a call that cannot work on every card costs a spawn each.
+    if [ "${_nm_card_prop:-}" != 1 ] && command -v ksud >/dev/null 2>&1; then
         nmto 10 env KSU_MODULE=meta-nomount ksud module config set --temp \
-            override.description "$1" >/dev/null 2>&1
-        return
+            override.description "$1" >/dev/null 2>&1 && return 0
+        _nm_card_prop=1
     fi
     _cd=$1
     # Magisk: no WebUI, and service.sh links nomount onto PATH only for KernelSU and APatch.
-    if [ -z "$APATCH" ] && ! command -v apd >/dev/null 2>&1; then
+    if [ -z "$APATCH" ] && ! command -v apd >/dev/null 2>&1 && ! command -v ksud >/dev/null 2>&1; then
         _cd=$(printf '%s' "$_cd" | sed "s|tap Reload in the WebUI|run ${BIN:-nomount} reload|; s|see the WebUI|tap the action button|")
     fi
     _cp="$MODDIR/module.prop"
@@ -276,6 +278,26 @@ nm_lkm_save_guards() {
 
 nm_lkm_boot_load() {
     [ -f "$MODDIR/lkm-load.sh" ] || return 0
+    # customize.sh writes this before its live insmod and removes it after. Still here means
+    # the kernel went down loading the module: park now, rather than crash two more boots
+    # before the counter trips with a reason that says nothing about the installer.
+    if [ -f "$NMDIR/.install-insmod" ]; then
+        _ii=$(cat "$NMDIR/.install-insmod" 2>/dev/null)
+        [ -e "$NMDIR/disabled" ] && rm -f "$NMDIR/.install-insmod"
+        if [ ! -e "$NMDIR/disabled" ]; then
+            touch "$NMDIR/disabled" 2>/dev/null && rm -f "$NMDIR/.install-insmod"
+            {
+                echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
+                echo "reason=the installer's live load of the engine module never finished ($_ii) - the kernel most likely crashed loading it"
+                echo "hint=Re-arm to try it once more at boot, or use a kernel with NoMount built in and the 00_ zip"
+                echo "kernel=$(uname -r)"
+                echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
+            } > "$NMDIR/incident.log" 2>/dev/null
+            nmlog "⛔ the installer's live load of the engine module never finished ($_ii) - parked instead of loading it again"
+        fi
+        unset _ii
+        return 0
+    fi
     # The guard's own self-disable has to stop the insmod too: this ran four calls before
     # the first `disabled` test, so a parked Suite still inserted the engine module.
     [ -e "$NMDIR/disabled" ] && return 0
@@ -564,6 +586,14 @@ nm_guard_soft_loop() {
     } > "$NMDIR/incident.log" 2>/dev/null
     nmto 15 "$NM_BIN" clear >/dev/null 2>&1 \
         || nmlog "⚠ could not clear the engine's rules - they stay served until the next boot, which comes up parked"
+    # clear drops the rules and hidden uids only. The ghost tables and the maps cloak are
+    # separate, and left alone they keep acting on every restart for the rest of the boot,
+    # so a loop that continues after the park cannot be told apart from one we caused.
+    for _gk in p u c; do
+        nmto 5 "$NM_BIN" k g "${_gk}-" >/dev/null 2>&1
+    done
+    nmto 5 "$NM_BIN" k p - >/dev/null 2>&1
+    unset _gk
     # A bind-served file is a real mount, not a rule, so clear leaves it in place.
     if [ -x "${BIN:-}" ]; then
         nmto 30 "$BIN" unbind >/dev/null 2>&1 \
@@ -610,10 +640,22 @@ nm_guard_armed() {
     [ "$(cat "$NMDIR/guard.ts" 2>/dev/null)" = "$_gab" ]
 }
 
+# The id of another metamodule that holds the manager's metamodule slot, or nothing.
+# ksud points /data/adb/metamodule at whichever was flashed last and never calls the
+# other's metamount.sh, which looks exactly like a manager without metamodule support.
+nm_metamodule_holder() {
+    [ -L /data/adb/metamodule ] || return 0
+    _mmh=$(readlink -f /data/adb/metamodule 2>/dev/null)
+    _mmh=${_mmh##*/}
+    [ -n "$_mmh" ] && [ "$_mmh" != meta-nomount ] && echo "$_mmh"
+    unset _mmh
+}
+
 # Never over a record of the guard firing: that one names what crashed, and this says only
 # that the manager ran no boot entry point.
 nm_incident_no_entry() {
     grep -qE '^(bootcount=|reason=system_server)' "$NMDIR/incident.log" 2>/dev/null && return 0
+    _ne_other=$(nm_metamodule_holder)
     {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
         echo "reason=no boot entry point ran: $NMDIR/mountpass.ts is absent or stale"
@@ -621,8 +663,14 @@ nm_incident_no_entry() {
         echo "manager=$(ksud -V 2>/dev/null | head -1)"
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
-        echo "note=NoMount is a metamodule. It needs a KernelSU/SukiSU/APatch build that supports metamodules, or Magisk. Update the manager."
+        if [ -n "$_ne_other" ]; then
+            echo "metamodule=$_ne_other"
+            echo "note=Another metamodule ($_ne_other) holds the metamodule slot, so the manager never calls NoMount's metamount.sh. Remove it, or reinstall NoMount."
+        else
+            echo "note=NoMount is a metamodule. It needs a KernelSU/SukiSU/APatch build that supports metamodules, or Magisk. Update the manager."
+        fi
     } > "$NMDIR/incident.log" 2>/dev/null
+    unset _ne_other
 }
 
 nm_incident_missing_binary() {

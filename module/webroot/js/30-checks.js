@@ -637,12 +637,16 @@
     if (el) {
       const dr = await exec("[ -e /data/adb/nomount/disabled ] && echo 1 || echo 0");
       const off = ((dr && dr.stdout) || "").trim() === "1";
-      let now = false;
+      let now = false, holder = "";
       if (noEntry && !off) {
         const nr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
           '[ -n "$b" ] && [ "$(/system/bin/cat /data/adb/nomount/mountpass.ts 2>/dev/null)" != "$b" ] ' +
-          "&& echo 1 || echo 0");
-        now = ((nr && nr.stdout) || "").trim() === "1";
+          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0");
+        const out = ((nr && nr.stdout) || "").trim().split(/\s+/);
+        now = out[0] === "1";
+        // Another metamodule in the slot looks exactly like a manager without support.
+        holder = (out[1] || "").replace(/.*\//, "");
+        if (holder === "meta-nomount") holder = "";
       }
       const btn = '<button class="act u-btn-mid" data-act="openDetail">'
         + 'See what happened</button>';
@@ -657,6 +661,10 @@
                : "\u26a0\ufe0f The bootloop guard tripped and disabled the Suite. ") +
           "<b>Nothing is being injected</b> until you re-arm it. " +
           (hint ? "<br>" + esc(hint) + ". " : "") + btn
+        : now && holder
+        ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. " +
+          "Another metamodule (<span class=\"mono\">" + esc(holder) + "</span>) holds the " +
+          "metamodule slot, so the manager never calls NoMount: remove it, or reinstall NoMount. " + btn
         : now
         ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. On " +
           "KernelSU that means the manager has no metamodule support: update it. " + btn

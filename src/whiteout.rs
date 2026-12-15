@@ -234,20 +234,28 @@ fn hide(target: &str, force: bool, durable: bool) -> Result<()> {
         return Ok(());
     }
     let mut list = read()?;
-    if list.contains(&t) {
-        println!("already listed: {t}");
-        return Ok(());
+    // Listed is not applied: after `vfs clear --force` or a failed boot apply, a retry has
+    // to reach the engine, or it exits 0 with the path still visible.
+    let listed = list.contains(&t);
+    if !listed {
+        list.push(t.clone());
+        write(&list)?;
     }
-    list.push(t.clone());
-    write(&list)?;
     match nm.whiteout(Path::new(&t)) {
+        Ok(()) if listed => {
+            println!("ok: {t} already listed; applied");
+            Ok(())
+        }
         Ok(()) => {
             println!("ok: {t} hidden (persists across reboots)");
             Ok(())
         }
+        Err(e) if listed => Err(e.context(format!(
+            "{t} is listed, but applying it FAILED"
+        ))),
         Err(e) => Err(e.context(format!(
-            "saved {t} to the durable list, but applying it now FAILED - the path is still \
-             visible until the next reboot"
+            "saved {t} to the durable list, but applying it now FAILED - it applies at the \
+             next reboot"
         ))),
     }
 }

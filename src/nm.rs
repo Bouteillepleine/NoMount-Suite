@@ -274,15 +274,16 @@ impl Nm {
             return Ok(());
         }
         let listing = self.list()?;
-        let deny = crate::nm::parse_list(&listing)
+        let rules: Vec<LiveRule> = crate::nm::parse_list(&listing)
             .into_iter()
-            .find(|r| r.target == virtual_path && !r.deny.is_empty())
-            .map(|r| r.deny)
-            .unwrap_or_default();
-        if deny.is_empty() {
-            bail!("no rule to delete at {}", virtual_path.display());
+            .filter(|r| r.target == virtual_path)
+            .collect();
+        // The Suite's own scoped rules carry exclusions, so they go first; a `--uid` or
+        // sub-range rule made out of band is the fallback.
+        match rules.iter().find(|r| !r.deny.is_empty()).or_else(|| rules.first()) {
+            Some(r) => self.del_rule(r),
+            None => bail!("no rule to delete at {}", virtual_path.display()),
         }
-        self.del_scoped(virtual_path, &deny)
     }
 
     /// Remove this exact live rule: the delete key is its whole scope (uid, range, exclusions).
@@ -309,20 +310,6 @@ impl Nm {
         }
         args.push(path);
         self.run(&args).map(drop)
-    }
-
-    pub fn del_scoped(&self, virtual_path: &Path, deny: &[u32]) -> Result<()> {
-        let list = deny.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        self.run(&[
-            "rule",
-            "del",
-            "--uid-range",
-            "all",
-            "--uid-excluded",
-            &list,
-            path_str(virtual_path)?,
-        ])
-        .map(drop)
     }
 
     pub fn whiteout(&self, path: &Path) -> Result<()> {
@@ -1233,6 +1220,37 @@ mod tests {
              rule del --uid 10123 /system/etc/b\n\
              rule del --uid-range all --uid-excluded 10123,10456 /system/etc/c\n\
              rule del --uid-range 10000-19999 /system/etc/d\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn del_any_reaches_a_rule_of_any_scope_and_prefers_the_suites_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("calls");
+        let f = d.path().join("nm");
+        std::fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  del) exit 1 ;;\n  list) printf '%s\\n' \
+                 '/system/etc/b -> /data/adb/m/b [UID: 10123]' \
+                 '/system/etc/c -> /data/adb/m/c [UID: 10123]' \
+                 '/system/etc/c -> /data/adb/m/c [SCOPE: 0-4294967295] [DENY: 10456]' ;;\n  \
+                 *) echo \"$*\" >> '{}' ;;\nesac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = Nm::with_bin(&f);
+        nm.del_any(Path::new("/system/etc/b")).unwrap();
+        nm.del_any(Path::new("/system/etc/c")).unwrap();
+        assert!(nm.del_any(Path::new("/system/etc/z")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "rule del --uid 10123 /system/etc/b\n\
+             rule del --uid-range all --uid-excluded 10456 /system/etc/c\n"
         );
     }
 }

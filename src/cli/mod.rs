@@ -61,6 +61,7 @@ pub enum Commands {
 Verdicts: FAIL, REBOOT, UNMEASURED, WARN, PASS, N/A, NOTE. \"nothing to test\" and
 \"something stopped me testing\" are deliberately different, and neither is a pass.
 Exits 1 on a FAIL or a REBOOT. A WARN or an UNMEASURED row exits 0, or 2 with --strict.
+With --write, exits 4 when the report could not be saved, ahead of the other codes.
 
   nomount check              both sections
   nomount check --device     only what can be measured on this device

@@ -2,6 +2,12 @@ name: NoMount Suite - module zip
 
 on:
   workflow_call:
+    inputs:
+      # Only release.yml sets it. Every other build labels its zips with the commit, so a
+      # test zip is not named, or shown in the manager, as the published version.
+      release:
+        type: boolean
+        default: false
   workflow_dispatch:
   push:
     branches: [prerelease, main]
@@ -694,9 +700,10 @@ jobs:
           echo "version=v${ver}" >> "$GITHUB_OUTPUT"
 
       - name: Package ZIPs
-        run: scripts/package.sh --version "$VER"
+        run: scripts/package.sh --version "$VER" ${DEV:+--dev}
         env:
           VER: ${{ steps.ver.outputs.version }}
+          DEV: ${{ !inputs.release && '1' || '' }}
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
