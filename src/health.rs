@@ -829,9 +829,22 @@ pub fn run_verify() -> Result<()> {
         println!("verify: live matches snapshot (no drift){tail}");
     } else {
         println!("verify: {drifted} field(s) drifted from snapshot{tail}");
+        return Err(Drift.into());
     }
     Ok(())
 }
+
+/// Already printed; main turns it into exit 2, the same "not clean" as `check --strict`.
+#[derive(Debug)]
+pub struct Drift;
+
+impl std::fmt::Display for Drift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("drift from the snapshot")
+    }
+}
+
+impl std::error::Error for Drift {}
 
 fn drift_lines(saved: &str, live: &str) -> Vec<String> {
     let kv = |txt: &str| -> Vec<(String, String)> {

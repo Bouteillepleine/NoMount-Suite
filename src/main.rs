@@ -4,8 +4,10 @@ mod bind;
 mod check;
 mod blocklist;
 mod cli;
+mod config;
 mod dirshape;
 mod doctor;
+mod explain;
 mod ghost;
 mod guard;
 mod pathhide;
@@ -13,6 +15,7 @@ mod health;
 mod json;
 mod ksu;
 mod manager;
+mod modskip;
 mod mount;
 mod nm;
 mod pmcache;
@@ -47,7 +50,7 @@ fn main() -> Result<()> {
         Commands::Check { plan, device, json, write, strict } => {
             check::run_check(plan, device, json, write, strict)
         }
-        Commands::Plan => mount::run_plan(),
+        Commands::Plan { json } => mount::run_plan(json),
         Commands::Reload => mount::run_reload(),
         Commands::Absorb { dry_run, include_dirs, early } => {
             absorb::run_absorb(dry_run, include_dirs, early)
@@ -96,8 +99,30 @@ fn main() -> Result<()> {
                 Ok(())
             }
         },
+        Commands::Config { action } => match action {
+            cli::ConfigAction::Export { file } => config::run_export(&file),
+            cli::ConfigAction::Import { file, dry_run } => config::run_import(&file, dry_run),
+        },
+        Commands::Explain { path, as_pkg, json } => explain::run(&path, as_pkg.as_deref(), json),
+        Commands::Module { action } => match action {
+            cli::ModuleAction::List => modskip::run_list(),
+            cli::ModuleAction::Skip { id } => modskip::run_skip(&id),
+            cli::ModuleAction::Unskip { id } => modskip::run_unskip(&id),
+        },
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));
+            let kind = if mount::engine_module_loaded() {
+                "engine module (01_ zip)"
+            } else {
+                "built into the kernel"
+            };
+            match nm::Nm::new().version_full() {
+                Ok((proto, build)) => println!(
+                    "engine: {kind} · protocol {proto} · build {}",
+                    build.as_deref().unwrap_or("unknown")
+                ),
+                Err(_) => println!("engine: not responding"),
+            }
             Ok(())
         }
     };
@@ -108,5 +133,13 @@ fn main() -> Result<()> {
     if r.as_ref().is_err_and(|e| e.is::<mount::PartialPass>()) {
         std::process::exit(mount::PARTIAL_EXIT);
     }
-    r
+    if r.as_ref().is_err_and(|e| e.is::<health::Drift>()) {
+        std::process::exit(2);
+    }
+    // One line, cause chain included: a WebUI toast and a boot.log line both show one.
+    if let Err(e) = r {
+        eprintln!("Error: {e:#}");
+        std::process::exit(1);
+    }
+    Ok(())
 }

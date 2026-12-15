@@ -521,7 +521,7 @@ nm_mount_pass() {
         unset _msum
     elif [ "$_mrc" -ne 0 ]; then
         nmlog "⚠ mount pass exited $_mrc ($([ "$_mrc" -eq 124 ] && echo "TIMED OUT after 60s" || echo "failed")) - the injection set may be incomplete"
-        _mwhy=$(printf '%s\n' "$_mout" | grep -m1 -i 'not responding\|Caused by\|^Error')
+        _mwhy=$(printf '%s\n' "$_mout" | grep -m1 -iE 'not responding|Caused by|^Error')
         [ -n "$_mwhy" ] && nmlog "  reason: $_mwhy"
         unset _mwhy
     else
@@ -574,8 +574,6 @@ nm_rule_counts() {
         /\(whiteout\)|\(virtual dir\)/ { next }
         {
             t = $0
-            sub(/[ \t]+\[UID:[ \t]*[0-9]+\][ \t]*$/, "", t)
-            sub(/ \(public\)$/, "", t)
             sub(/ -> .*$/, "", t)
             if (t ~ /\/overlay\/[^ ]*\.apk$/) n++
         }

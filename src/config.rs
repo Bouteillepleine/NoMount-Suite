@@ -1,0 +1,164 @@
+//! `nomount config export|import`: the files that hold what the user chose, as one text
+//! file to keep across a reflash or move to another phone. Derived and runtime state stays
+//! out: the passes rebuild it.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+const DIR: &str = "/data/adb/nomount";
+const HEADER: &str = "# nomount config v1";
+const MARK: &str = "=== ";
+const MAX_FILE: usize = 1 << 20;
+
+/// What the user chose. Everything else in the state directory is rebuilt by a pass.
+pub const INTENT: &[&str] = &[
+    "uidhide",
+    "uidhide.conf",
+    "whiteouts.txt",
+    "spoof.conf",
+    "uidconceal",
+    "ghostpaths",
+    "apkscope",
+    "public.txt",
+    "accepted.list",
+    "absorb-skip.txt",
+    "my_hookless",
+    "blocklist",
+];
+
+fn render(files: &[(&str, String)]) -> String {
+    let mut out = format!("{HEADER} · Suite v{}\n", env!("CARGO_PKG_VERSION"));
+    for (name, body) in files {
+        out.push_str(MARK);
+        out.push_str(name);
+        out.push('\n');
+        out.push_str(body);
+        if !body.is_empty() && !body.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn parse(raw: &str) -> Result<Vec<(String, String)>> {
+    let mut lines = raw.lines();
+    if !lines.next().is_some_and(|l| l.starts_with(HEADER)) {
+        bail!("not a nomount config export (the first line is not \"{HEADER}\")");
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        if let Some(name) = line.strip_prefix(MARK) {
+            let name = name.trim();
+            if !INTENT.contains(&name) {
+                bail!("'{name}' is not a settings file this Suite exports");
+            }
+            if out.iter().any(|(n, _)| n == name) {
+                bail!("'{name}' appears twice");
+            }
+            out.push((name.to_string(), String::new()));
+            continue;
+        }
+        let Some((_, body)) = out.last_mut() else {
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            bail!("text before the first \"{MARK}<file>\" line");
+        };
+        body.push_str(line);
+        body.push('\n');
+        if body.len() > MAX_FILE {
+            bail!("one section is over {MAX_FILE} bytes");
+        }
+    }
+    for (name, body) in &out {
+        if body.contains('\0') {
+            bail!("'{name}' holds a NUL byte");
+        }
+        // A line starting with the marker would split the file on the next export.
+        if body.lines().any(|l| l.starts_with(MARK)) {
+            bail!("'{name}' holds a line starting with \"{MARK}\"");
+        }
+    }
+    Ok(out)
+}
+
+pub fn run_export(file: &str) -> Result<()> {
+    let mut files: Vec<(&str, String)> = Vec::new();
+    for name in INTENT {
+        match fs::read_to_string(Path::new(DIR).join(name)) {
+            Ok(body) => {
+                if body.lines().any(|l| l.starts_with(MARK)) {
+                    bail!("{name} holds a line starting with \"{MARK}\", which this format cannot carry");
+                }
+                files.push((name, body));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("read {DIR}/{name}")),
+        }
+    }
+    crate::statefile::write_atomic(file, render(&files)).with_context(|| format!("write {file}"))?;
+    let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+    println!(
+        "ok: {} file(s) to {file}: {}. It names the apps you hide from; keep it private.",
+        files.len(),
+        if names.is_empty() { "none set".to_string() } else { names.join(", ") }
+    );
+    Ok(())
+}
+
+pub fn run_import(file: &str, dry_run: bool) -> Result<()> {
+    let raw = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
+    let files = parse(&raw)?;
+    if files.is_empty() {
+        println!("nothing to import: {file} names no settings file");
+        return Ok(());
+    }
+    let mut changed = 0;
+    for (name, body) in &files {
+        let path = Path::new(DIR).join(name);
+        let now = fs::read_to_string(&path).ok();
+        if now.as_deref() == Some(body.as_str()) {
+            println!("{name}\tunchanged");
+            continue;
+        }
+        changed += 1;
+        if dry_run {
+            println!("{name}\twould be {}", if now.is_some() { "replaced" } else { "created" });
+            continue;
+        }
+        crate::statefile::write_atomic(&path, body).with_context(|| format!("write {}", path.display()))?;
+        println!("{name}\t{}", if now.is_some() { "replaced" } else { "created" });
+    }
+    if dry_run {
+        println!("dry run: {changed} file(s) would change, nothing was written");
+    } else if changed > 0 {
+        println!("ok: {changed} file(s) written. Reload or reboot to apply them.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_trip_keeps_every_byte() {
+        let files = vec![("uidhide", "com.a\ncom.b.*\n".to_string()), ("whiteouts.txt", "/system/x".to_string())];
+        let back = parse(&render(&files)).unwrap();
+        assert_eq!(back[0], ("uidhide".to_string(), "com.a\ncom.b.*\n".to_string()));
+        assert_eq!(back[1], ("whiteouts.txt".to_string(), "/system/x\n".to_string()));
+    }
+
+    #[test]
+    fn refuses_what_it_would_not_export() {
+        assert!(parse("hello\n").is_err());
+        assert!(parse(&format!("{HEADER}\n=== ../../etc/passwd\nx\n")).is_err());
+        assert!(parse(&format!("{HEADER}\n=== disabled\n")).is_err(), "runtime state");
+        assert!(parse(&format!("{HEADER}\n=== uidhide\na\n=== uidhide\nb\n")).is_err());
+        assert!(parse(&format!("{HEADER}\nstray\n=== uidhide\n")).is_err());
+        assert!(parse(&format!("{HEADER}\n=== uidhide\na\0b\n")).is_err());
+        assert!(parse(&format!("{HEADER} · Suite v1\n# note\n=== uidhide\n")).is_ok());
+    }
+}

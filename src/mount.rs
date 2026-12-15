@@ -50,6 +50,29 @@ pub fn guard_tripped() -> bool {
     Path::new(DISABLED_MARKER).exists()
 }
 
+/// The 01_ zip points its updateJson at update-lkm.json; the 00_ zip does not.
+pub fn lkm_zip() -> bool {
+    fs::read_to_string("/data/adb/modules/meta-nomount/module.prop")
+        .is_ok_and(|p| p.contains("update-lkm.json"))
+}
+
+/// lib.sh stamps .lkm.boot with the boot_id of a boot that inserted the engine module.
+pub fn engine_module_loaded() -> bool {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let mark = fs::read_to_string("/data/adb/nomount/.lkm.boot").unwrap_or_default();
+    !boot.trim().is_empty() && boot.trim() == mark.trim()
+}
+
+/// lib.sh greps "engine not responding" out of this.
+pub fn engine_down_hint() -> &'static str {
+    if lkm_zip() {
+        "hookless NoMount engine not responding - the engine module did not load this boot \
+         (boot.log says which KMI was tried)"
+    } else {
+        "hookless NoMount engine not responding - is the CONFIG_NOMOUNT kernel loaded?"
+    }
+}
+
 pub(crate) fn pass_lock() -> Option<PassLock> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
@@ -90,18 +113,12 @@ impl Drop for PassLock {
     }
 }
 
-const BUILTIN_BLOCKLIST: &[&str] = &["kernelnosu", "scene_swap_controller", "AAaTempSpoof"];
-const BLOCKLIST_FILE: &str = "/data/adb/nomount/blocklist";
 
 const NON_PARTITION_ROOTS: &[&str] = &[
     "data", "data_mirror", "mnt", "dev", "proc", "sys", "cache", "metadata", "config",
     "storage", "sdcard", "apex", "tmp", "debug_ramdisk", "linkerconfig",
     "postinstall", "second_stage_resources", "bin", "sbin", "d",
 ];
-
-fn is_partition_dir(name: &str) -> bool {
-    is_real_partition(name)
-}
 
 fn is_root_symlink(name: &str) -> bool {
     !name.is_empty()
@@ -187,7 +204,7 @@ pub(crate) fn serve_mode(target: &Path) -> Serve {
 /// on `/vendor_dlkm/lib/modules/*.ko` was accepted, written to whiteouts.txt and
 /// re-applied on every boot -- a kernel module made absent, which is the dead-boot shape
 /// this list exists to refuse.
-const BOOT_CRITICAL_PARTITIONS: &[&str] = &[
+pub(crate) const BOOT_CRITICAL_PARTITIONS: &[&str] = &[
     "system", "system_ext", "vendor", "odm", "product", "vendor_dlkm", "system_dlkm",
     "odm_dlkm",
 ];
@@ -448,14 +465,9 @@ pub(crate) fn module_enabled(dir: &Path) -> bool {
 }
 
 pub(crate) fn load_blocklist() -> HashSet<String> {
-    let mut set: HashSet<String> = BUILTIN_BLOCKLIST.iter().map(|s| (*s).to_string()).collect();
-    if let Ok(contents) = fs::read_to_string(BLOCKLIST_FILE) {
-        for line in contents.lines() {
-            let id = line.trim();
-            if !id.is_empty() && !id.starts_with('#') {
-                set.insert(id.to_string());
-            }
-        }
+    let mut set: HashSet<String> = crate::modskip::BUILTIN.iter().map(|s| (*s).to_string()).collect();
+    if let Ok(contents) = fs::read_to_string(crate::modskip::FILE) {
+        set.extend(crate::modskip::entries(&contents));
     }
     set
 }
@@ -1131,7 +1143,7 @@ fn collect_plan_with(edits: &EngineEdits) -> Result<(Vec<PlanEntry>, u32, Vec<Re
                 let Some(name) = name.to_str() else {
                     continue;
                 };
-                if !is_partition_dir(name) {
+                if !is_real_partition(name) {
                     if is_root_symlink(name) {
                         eprintln!(
                             "nomount: {id}: skipping {name}/ - /{name} is a symlink, not a \
@@ -1210,7 +1222,8 @@ fn yield_whiteouts_to_absorbed(plan: Vec<PlanEntry>) -> Vec<PlanEntry> {
         .collect()
 }
 
-pub fn run_plan() -> Result<()> {
+pub fn run_plan(json: bool) -> Result<()> {
+    use crate::json::J;
     let (plan, skipped, refused) = collect_plan()?;
     // `plan` is the diagnostic a user runs to understand what a pass WILL do, and it was
     // the one view that threw the collisions away: two modules claiming one target showed
@@ -1218,19 +1231,72 @@ pub fn run_plan() -> Result<()> {
     // run_reload both report them.
     let (plan, collisions) = dedupe_by_target(plan);
     report_absorbed_overlap(&plan);
-    for e in &plan {
-        let k = match e.kind {
-            PlanKind::Inject => "inject",
-            PlanKind::Whiteout => "whiteout",
-            PlanKind::Bind => "bind",
-        };
-        let note = if !source_resolves(e) {
-            "  << UNSERVABLE: source does not resolve, no rule will be created"
+    let kind_of = |k: &PlanKind| match k {
+        PlanKind::Inject => "inject",
+        PlanKind::Whiteout => "whiteout",
+        PlanKind::Bind => "bind",
+    };
+    // (note for text, the same as a word for JSON)
+    let note_of = |e: &PlanEntry| {
+        if !source_resolves(e) {
+            ("  << UNSERVABLE: source does not resolve, no rule will be created", "unservable")
         } else if e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target) {
-            "  << applied, but the parent's size/nlink still count it (multi-block erofs)"
+            ("  << applied, but the parent's size/nlink still count it (multi-block erofs)", "hole")
         } else {
-            ""
-        };
+            ("", "")
+        }
+    };
+    let binds = plan.iter().filter(|e| e.kind == PlanKind::Bind).count();
+    let dead = plan.iter().filter(|e| !source_resolves(e)).count();
+    let declined = plan.iter()
+        .filter(|e| e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target))
+        .count();
+    let skip = load_blocklist();
+    let mut skipped_ids: Vec<String> = fs::read_dir(MODULES_DIR)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|id| skip.contains(id) && module_enabled(&Path::new(MODULES_DIR).join(id)))
+                .collect()
+        })
+        .unwrap_or_default();
+    skipped_ids.sort();
+
+    if json {
+        let n = |v: usize| J::Num(i64::try_from(v).unwrap_or(i64::MAX));
+        let doc = J::Obj(vec![
+            ("entries", J::Arr(plan.iter().map(|e| {
+                let note = note_of(e).1;
+                J::Obj(vec![
+                    ("kind", J::s(kind_of(&e.kind))),
+                    ("target", J::s(e.target.display().to_string())),
+                    ("source", J::s(e.source.display().to_string())),
+                    ("module", J::s(e.module.as_str())),
+                    ("note", if note.is_empty() { J::Null } else { J::s(note) }),
+                ])
+            }).collect())),
+            ("refused", J::Arr(refused.iter().map(|r| J::Obj(vec![
+                ("target", J::s(r.target.display().to_string())),
+                ("module", J::s(r.module.as_str())),
+                ("why", J::s(r.why.to_string())),
+            ])).collect())),
+            ("collisions", J::Arr(collisions.iter().map(|c| J::Obj(vec![
+                ("target", J::s(c.target.display().to_string())),
+                ("winner", J::s(c.winner.as_str())),
+                ("losers", J::Arr(c.losers.iter().map(|l| J::s(l.as_str())).collect())),
+            ])).collect())),
+            ("skipped_modules", J::Arr(skipped_ids.iter().map(|s| J::s(s.as_str())).collect())),
+            ("binds", n(binds)),
+            ("unservable", n(dead)),
+            ("holes", n(declined)),
+        ]);
+        println!("{}", doc.render());
+        return Ok(());
+    }
+
+    for e in &plan {
+        let note = note_of(e).0;
+        let k = kind_of(&e.kind);
         println!("{k:8} {} <- {} [{}]{note}", e.target.display(), e.source.display(), e.module);
     }
     for r in &refused {
@@ -1250,11 +1316,6 @@ pub fn run_plan() -> Result<()> {
             c.losers.join(", ")
         );
     }
-    let binds = plan.iter().filter(|e| e.kind == PlanKind::Bind).count();
-    let dead = plan.iter().filter(|e| !source_resolves(e)).count();
-    let declined = plan.iter()
-        .filter(|e| e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target))
-        .count();
     let mut extra = String::new();
     if dead > 0 { extra.push_str(&format!(", {dead} unservable")); }
     if declined > 0 { extra.push_str(&format!(", {declined} whiteout(s) leaving a measurable hole")); }
@@ -1264,11 +1325,14 @@ pub fn run_plan() -> Result<()> {
     if !collisions.is_empty() {
         extra.push_str(&format!(", {} contested target(s)", collisions.len()));
     }
-    println!("({} entries: {} binds, {skipped} blocklisted{extra})", plan.len(), binds);
+    for id in &skipped_ids {
+        println!("SKIPPED  {id}  << on the module skip list (nomount module list)");
+    }
+    println!("({} entries: {} binds, {skipped} skipped{extra})", plan.len(), binds);
     Ok(())
 }
 
-enum LiveRule {
+enum PassRule {
     Inject(PathBuf),
     Whiteout,
 }
@@ -1283,7 +1347,7 @@ enum LiveRule {
 fn parse_live_rules(
     list: &str,
     ours: &HashSet<PathBuf>,
-) -> (HashMap<(PathBuf, u32), LiveRule>, u32) {
+) -> (HashMap<(PathBuf, u32), PassRule>, u32) {
     let mut foreign = 0u32;
     let map = crate::nm::parse_list(list)
         .into_iter()
@@ -1298,8 +1362,8 @@ fn parse_live_rules(
                 return None;
             }
             let kind = match r.kind {
-                crate::nm::LiveKind::Inject => LiveRule::Inject(r.source?),
-                crate::nm::LiveKind::Whiteout => LiveRule::Whiteout,
+                crate::nm::LiveKind::Inject => PassRule::Inject(r.source?),
+                crate::nm::LiveKind::Whiteout => PassRule::Whiteout,
                 crate::nm::LiveKind::VirtualDir => return None,
             };
             Some(((r.target, r.uid), kind))
@@ -1308,7 +1372,7 @@ fn parse_live_rules(
     (map, foreign)
 }
 
-fn prune_order(live: &HashMap<(PathBuf, u32), LiveRule>) -> Vec<&(PathBuf, u32)> {
+fn prune_order(live: &HashMap<(PathBuf, u32), PassRule>) -> Vec<&(PathBuf, u32)> {
     let mut stale: Vec<&(PathBuf, u32)> = live.keys().collect();
     stale.sort_by_key(|(t, uid)| (std::cmp::Reverse(t.components().count()), t.clone(), *uid));
     stale
@@ -1323,12 +1387,12 @@ fn durable_not_planned(durable: Vec<PathBuf>, plan: &[PlanEntry]) -> Vec<PathBuf
 /// inject whose recorded identity has to go with it. Dropping that row made the next reload
 /// read a hot-installed replacement as up to date. A whiteout names no source to attribute,
 /// so while any module is unlisted they all stay.
-fn held_for_unlisted(rule: Option<&LiveRule>, unlisted: &[PathBuf]) -> Option<bool> {
+fn held_for_unlisted(rule: Option<&PassRule>, unlisted: &[PathBuf]) -> Option<bool> {
     if unlisted.is_empty() {
         return None;
     }
     match rule {
-        Some(LiveRule::Inject(src)) => unlisted.iter().any(|m| src.starts_with(m)).then_some(true),
+        Some(PassRule::Inject(src)) => unlisted.iter().any(|m| src.starts_with(m)).then_some(true),
         _ => Some(false),
     }
 }
@@ -1353,7 +1417,7 @@ pub fn run_reload() -> Result<()> {
     let _pass = pass_lock();
     let nm = Nm::new();
     nm.version()
-        .context("hookless NoMount engine not responding - is the CONFIG_NOMOUNT kernel loaded?")?;
+        .context(engine_down_hint())?;
 
     // Read before the live listing: a scoped rule on one of these targets is one WE
     // put there (an absorbed APK rule under apkscope), not another writer's.
@@ -1427,12 +1491,12 @@ pub fn run_reload() -> Result<()> {
     for e in apply_order(&plan) {
         let t = e.target.as_path();
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
-            Some(LiveRule::Inject(src)) => {
+            Some(PassRule::Inject(src)) => {
                 e.kind == PlanKind::Inject
                     && src.as_path() == e.source.as_path()
                     && !crate::rulestate::is_stale(&last_served, t, &e.source)
             }
-            Some(LiveRule::Whiteout) => e.kind == PlanKind::Whiteout,
+            Some(PassRule::Whiteout) => e.kind == PlanKind::Whiteout,
             None => false,
         };
         if up_to_date {
@@ -1523,7 +1587,7 @@ pub fn run_reload() -> Result<()> {
         }
         if deferred_to_boot(t) {
             deferred += 1;
-            if matches!(live.get(&(t.clone(), *uid)), Some(LiveRule::Inject(_))) {
+            if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(_))) {
                 kept_identity.push(t.clone());
             }
             continue;
@@ -1598,7 +1662,7 @@ pub fn run_reload() -> Result<()> {
     // signal is run_mount's warning, which this pass now prints the same way.
     println!(
         "nomount reload: +{added} ~{changed} -{removed} rules, +{bind_added} -{bind_removed} binds, \
-         {} failed, {skipped} blocklisted{}{}{}",
+         {} failed, {skipped} skipped{}{}{}",
         fails.n,
         if foreign > 0 { format!(", {foreign} left to another writer") } else { String::new() },
         if deferred > 0 {
@@ -1678,7 +1742,7 @@ pub fn run_mount() -> Result<()> {
     let _pass = pass_lock();
     let nm = Nm::new();
     nm.version()
-        .context("hookless NoMount engine not responding - is the CONFIG_NOMOUNT kernel loaded?")?;
+        .context(engine_down_hint())?;
 
     let (mut plan, skipped, _refused) = collect_plan()?;
 
@@ -3490,13 +3554,13 @@ mod tests {
     #[test]
     fn an_unlisted_module_keeps_its_rules_and_their_recorded_identity() {
         let unlisted = [PathBuf::from("/data/adb/modules/M")];
-        let ours = LiveRule::Inject(PathBuf::from("/data/adb/modules/M/system/etc/x"));
-        let other = LiveRule::Inject(PathBuf::from("/data/adb/modules/N/system/etc/x"));
+        let ours = PassRule::Inject(PathBuf::from("/data/adb/modules/M/system/etc/x"));
+        let other = PassRule::Inject(PathBuf::from("/data/adb/modules/N/system/etc/x"));
         assert_eq!(held_for_unlisted(Some(&ours), &unlisted), Some(true));
         assert_eq!(held_for_unlisted(Some(&other), &unlisted), None, "N was listed: prunable");
-        assert_eq!(held_for_unlisted(Some(&LiveRule::Whiteout), &unlisted), Some(false));
+        assert_eq!(held_for_unlisted(Some(&PassRule::Whiteout), &unlisted), Some(false));
         assert_eq!(held_for_unlisted(Some(&ours), &[]), None);
-        let sibling = LiveRule::Inject(PathBuf::from("/data/adb/modules/M2/system/etc/x"));
+        let sibling = PassRule::Inject(PathBuf::from("/data/adb/modules/M2/system/etc/x"));
         assert_eq!(held_for_unlisted(Some(&sibling), &unlisted), None, "a prefix is not a module");
     }
 

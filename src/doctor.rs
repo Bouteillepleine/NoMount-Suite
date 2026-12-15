@@ -27,6 +27,9 @@ struct Finding {
     level: Level,
     check: &'static str,
     detail: String,
+    // The module a per-module finding is about. Set where the module is known: parsed
+    // back out of `detail`, a reworded detail dropped it and the WebUI stopped flagging it.
+    owner: Option<String>,
 }
 
 fn verdict_of(level: &Level) -> Verdict {
@@ -37,29 +40,6 @@ fn verdict_of(level: &Level) -> Verdict {
         Level::Warn => Verdict::Warn,
         Level::NotApplicable => Verdict::NotApplicable,
         Level::Info => Verdict::Note,
-    }
-}
-
-fn owner_of(f: &Finding) -> Option<String> {
-    const PER_MODULE: &[&str] = &[
-        "module entry refused",
-        "no such partition",
-        "whiteout leaves a measurable hole",
-        "wide replacement expansion",
-        "module content not served",
-        "writes into a ROM partition",
-        "needs Magisk's mirror",
-        "image-backed or chroot module",
-        "bind-mounts its own content",
-    ];
-    if !PER_MODULE.contains(&f.check) {
-        return None;
-    }
-    let head = f.detail.split([' ', ':']).next().unwrap_or("");
-    if head.is_empty() || head.len() > 64 {
-        None
-    } else {
-        Some(head.trim_end_matches(':').to_string())
     }
 }
 
@@ -115,6 +95,7 @@ fn ghost_sample_findings(
     let name = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
     if !s.visible.is_empty() {
         f.push(Finding {
+            owner: None,
             level: Level::Error,
             check: "ghost cloak over-reaches",
             detail: format!(
@@ -128,6 +109,7 @@ fn ghost_sample_findings(
     }
     if !s.leaked.is_empty() {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "ghost cloak compiled in but not effective",
             detail: format!(
@@ -140,6 +122,7 @@ fn ghost_sample_findings(
     }
     if !s.unlike.is_empty() {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "ghost cloak answers unlike a missing name",
             detail: format!(
@@ -154,6 +137,7 @@ fn ghost_sample_findings(
     let clean = s.visible.is_empty() && s.leaked.is_empty() && s.unlike.is_empty();
     if s.unknown > 0 && !clean {
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "ghost cloak only partly sampled",
             detail: format!(
@@ -172,6 +156,7 @@ fn ghost_sample_findings(
         // the one line that has to be read unreadable.
         let why = blocked().map(|r| format!(" {r}")).unwrap_or_default();
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "ghost cloak not verified",
             detail: format!(
@@ -183,6 +168,7 @@ fn ghost_sample_findings(
         // Nothing the cloak alone covers exists here, root included: there is no coverage of
         // its own to test, which is not the same as failing to test it.
         f.push(Finding {
+            owner: None,
             level: Level::NotApplicable,
             check: "ghost cloak has nothing of its own here",
             detail: format!(
@@ -195,6 +181,7 @@ fn ghost_sample_findings(
         });
     } else if s.own_absent == 0 {
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "ghost cloak coverage not tested",
             detail: if s.absent > 0 {
@@ -213,6 +200,7 @@ fn ghost_sample_findings(
         });
     } else if s.unknown > 0 {
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "ghost cloak only partly verified",
             detail: format!(
@@ -223,6 +211,7 @@ fn ghost_sample_findings(
         });
     } else {
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "ghost cloak verified on this kernel",
             detail: format!(
@@ -545,6 +534,7 @@ fn reconcile_plan_and_live(
     if !missing.is_empty() {
         missing.sort();
         out.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "planned rule not live",
             detail: format!(
@@ -559,6 +549,7 @@ fn reconcile_plan_and_live(
     if !wrong.is_empty() {
         wrong.sort();
         out.push(Finding {
+            owner: None,
             level: Level::Error,
             check: "live rule disagrees with the plan",
             detail: format!(
@@ -573,6 +564,7 @@ fn reconcile_plan_and_live(
     if !at_boot.is_empty() {
         at_boot.sort();
         out.push(Finding {
+            owner: None,
             level: Level::Reboot,
             check: "my_* changes wait for the next boot",
             detail: format!(
@@ -587,6 +579,7 @@ fn reconcile_plan_and_live(
         Some(mut e) if !e.is_empty() => {
             e.sort();
             out.push(Finding {
+                owner: None,
                 level: Level::Warn,
                 check: "live rule the plan cannot account for",
                 detail: format!(
@@ -600,6 +593,7 @@ fn reconcile_plan_and_live(
         }
         None => {
             out.push(Finding {
+                owner: None,
                 level: Level::Unmeasured,
                 check: "live rules not fully accounted for",
                 detail: "the durable whiteout list or the absorbed-rule record could not be \
@@ -1220,7 +1214,7 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
     findings
         .into_iter()
         .map(|x| {
-            let owner = owner_of(&x);
+            let owner = x.owner.clone();
             let base = match subject_of(&x) {
                 Some(s) => format!("{}-{}", slug(x.check), slug(s)),
                 None => slug(x.check),
@@ -1277,12 +1271,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 }
                 _ => format!("{} -> {} (source missing)", e.target.display(), e.source.display()),
             };
-            f.push(Finding { level: Level::Error, check: "missing backing", detail });
+            f.push(Finding { level: Level::Error, check: "missing backing", detail, owner: None });
         }
 
         if let Some(part) = partition_of(&e.target) {
             if !Path::new(&format!("/{part}")).is_dir() {
                 f.push(Finding {
+                    owner: Some(e.module.to_string()),
                     level: Level::Warn,
                     check: "no such partition",
                     detail: format!("{} targets /{} which does not exist", e.module, part),
@@ -1324,6 +1319,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 .collect();
             let more = rs.len().saturating_sub(shown.len());
             f.push(Finding {
+                owner: Some(m.to_string()),
                 level: Level::Warn,
                 check: "module entry refused",
                 detail: format!(
@@ -1349,6 +1345,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     nested.sort_by_key(|(t, _)| *t);
     for (target, module) in &nested {
         f.push(Finding {
+            owner: None,
             level: Level::Error,
             check: "partition name nested",
             detail: format!(
@@ -1454,6 +1451,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             .collect::<Vec<_>>()
             .join("; ");
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "directory holds only injected files",
             detail: format!(
@@ -1471,6 +1469,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     if Path::new(crate::mount::MY_HOOKLESS_MARKER).exists() {
         let writers = my_hookless_writers();
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "my_* served by injection",
             detail: if writers.is_empty() {
@@ -1523,6 +1522,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 continue;
             }
             f.push(Finding {
+                owner: Some(id.to_string()),
                 level: Level::Warn,
                 check: "module content not served",
                 detail: if why == "skip_mount" {
@@ -1550,6 +1550,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
 
     for (module, script, kind, hit) in scan_module_incompat() {
         f.push(Finding {
+            owner: Some(module.clone()),
             level: kind.level(),
             check: kind.check(),
             detail: format!(
@@ -1575,6 +1576,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         m.sort_unstable();
         m.dedup();
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "target claimed twice",
             detail: format!("{} <- {}", target.display(), m.join(", ")),
@@ -1601,6 +1603,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             // name. The count is the actionable part; the file is named so you can read
             // it yourself.
             f.push(Finding {
+                owner: None,
                 level: Level::Info,
                 check: "stale legacy blocklist entries",
                 detail: format!(
@@ -1615,6 +1618,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let kernel_umount = crate::manager::kernel_umount_enabled();
     if kernel_umount == Some(true) {
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "manager kernel umount ON",
             detail: match crate::bind::tracked_result() {
@@ -1640,6 +1644,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
 
     if kernel_umount.is_none() && crate::manager::ksu_manager_present() {
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "manager kernel umount unknown",
             detail: match crate::bind::tracked_result() {
@@ -1671,6 +1676,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let follow_ksu_set = crate::blocklist::follow_ksu_denylist();
     if follow_ksu_set.is_none() {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "per-UID settings unreadable",
             detail: "uidhide.conf exists and could not be read, so whether the hide list \
@@ -1685,6 +1691,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let ksu_default = crate::ksu::global_umount_default();
     if follow_ksu && !crate::ksu::available() {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "KernelSU DenyList followed but unreadable",
             detail: "set to follow KernelSU's DenyList, but no driver answered, so it is \
@@ -1694,6 +1701,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         });
     } else if follow_ksu && ksu_default == Some(true) {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "KernelSU umount-by-default ON while followed",
             detail: "following the DenyList while KernelSU's global \"umount modules by \
@@ -1707,6 +1715,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             .map(|h| h.len());
         if covered.unwrap_or(0) > 0 || ksu_default == Some(true) {
             f.push(Finding {
+                owner: None,
                 level: Level::Info,
                 check: "KernelSU DenyList not followed",
                 detail: format!(
@@ -1732,6 +1741,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         Err(e) => {
             hide_list_unreadable = true;
             f.push(Finding {
+                owner: None,
                 level: Level::Unmeasured,
                 check: "hide list not readable",
                 detail: format!(
@@ -1745,6 +1755,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let mut pm_rules_no_public: Vec<PathBuf> = Vec::new();
     if !live_ok {
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "plan cross-checks did not run",
             detail: "the engine did not answer, so the checks that compare the plan against the \
@@ -1757,6 +1768,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         let listed = nm.list();
         if let Err(e) = &listed {
             f.push(Finding {
+                owner: None,
                 level: Level::Unmeasured,
                 check: "plan live-rule checks did not run",
                 detail: format!(
@@ -1774,6 +1786,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 // no longer holds. A line the parser cannot read looks exactly the same,
                 // so say so rather than letting it read as a rule that went away.
                 f.push(Finding {
+                    owner: None,
                     level: Level::Unmeasured,
                     check: "live rules partly unreadable",
                     detail: format!(
@@ -1815,6 +1828,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 }
                 if is_partition_root(target) {
                     f.push(Finding {
+                        owner: None,
                         level: Level::Error,
                         check: "partition-root rule live",
                         detail: match &r.source {
@@ -1829,6 +1843,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                             && target.components().any(|c| c.as_os_str() == "overlay");
                         if is_overlay_apk {
                             f.push(Finding {
+                                owner: None,
                                 level: Level::Error,
                                 check: "not FD-allowlisted",
                                 detail: format!(
@@ -1853,6 +1868,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             pm_rules_no_public.iter().take(3).map(|t| t.display().to_string()).collect();
         let more = pm_rules_no_public.len().saturating_sub(shown.len());
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "PM-published rule not opted out of hiding",
             detail: format!(
@@ -1873,6 +1889,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         && engine_v < crate::nm::caps::PM_REGISTERED_EXEMPT
     {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "engine predates the hiding opt-out",
             detail: format!(
@@ -1891,6 +1908,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             .contains(&engine_v)
     {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "engine strips the opt-out from a replaced PM-published file",
             detail: format!(
@@ -1909,6 +1927,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     if std::path::Path::new(crate::blocklist::APKSCOPE_PATH).exists() {
         match crate::blocklist::apk_scope() {
             Err(e) => f.push(Finding {
+                owner: None,
                 level: Level::Warn,
                 check: "apkscope cannot be resolved",
                 detail: format!(
@@ -1918,6 +1937,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             }),
             Ok(deny) if !deny.is_empty() && live_ok && engine_v < crate::nm::caps::UID_SCOPE => {
                 f.push(Finding {
+                    owner: None,
                     level: Level::Warn,
                     check: "engine too old for apkscope",
                     detail: format!(
@@ -1937,6 +1957,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     if live_ok && engine_v >= crate::nm::caps::GHOST_CONTROL_PLANE {
         if nm.ghost_present() == Some(false) {
             f.push(Finding {
+                owner: None,
                 level: Level::Info,
                 check: "existence cloak not in this kernel",
                 detail: "this kernel has no _ghost patches, so an app on the hide list is kept \
@@ -1948,6 +1969,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         }
         if nm.pathhide_present() == Some(false) {
             f.push(Finding {
+                owner: None,
                 level: Level::Info,
                 check: "maps cloak not in this kernel",
                 detail: "this kernel has no pathhide patches, so the root stack's own files under \
@@ -1967,6 +1989,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         let listed = nm.ghost_list();
         if let Err(e) = &listed {
             f.push(Finding {
+                owner: None,
                 level: Level::Unmeasured,
                 check: "ghost cloak could not be read",
                 detail: format!(
@@ -1982,6 +2005,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 && ghost_conceal_rows(txt) == 0
             {
                 f.push(Finding {
+                    owner: None,
                     level: Level::Unmeasured,
                     check: "ghost cloak list could not be parsed",
                     detail: format!(
@@ -2001,6 +2025,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             let unclassified = matches!(engine_targets, Some(Err(_)));
             if let Some(Err(e)) = &engine_targets {
                 f.push(Finding {
+                    owner: None,
                     level: Level::Unmeasured,
                     check: "ghost cloak sample could not be classified",
                     detail: format!(
@@ -2085,6 +2110,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     && gpaths.is_empty()
                     && crate::ghost::ghostable_count(&nm) == Some(0);
                 f.push(Finding {
+                    owner: None,
                     // The level has to follow the same reasoning as the text below it. An
                     // unreadable hide list used to print "not a pass, and not a nothing-to-test
                     // either" while being graded NotApplicable - which is not counted as
@@ -2135,6 +2161,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             let live = nm.knobs_live();
             f.push(match &live {
                 Err(e) => Finding {
+                    owner: None,
                     level: Level::Unmeasured,
                     check: "isolated-process pools",
                     detail: format!(
@@ -2144,6 +2171,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     ),
                 },
                 Ok((iso, _)) if *iso != mode => Finding {
+                    owner: None,
                     level: Level::Warn,
                     check: "isolated-process pools",
                     detail: format!(
@@ -2155,6 +2183,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     ),
                 },
                 Ok(_) => Finding {
+                    owner: None,
                     level: if mode == 0 { Level::Warn } else { Level::Info },
                     check: "isolated-process pools",
                     detail: match mode {
@@ -2185,6 +2214,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let surveyed = crate::absorb::survey();
     if let Err(e) = &surveyed {
         f.push(Finding {
+            owner: None,
             level: Level::Unmeasured,
             check: "mount survey did not run",
             detail: format!(
@@ -2287,13 +2317,14 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 ),
             ),
         };
-        f.push(Finding { level, check, detail });
+        f.push(Finding { level, check, detail, owner: None });
     }
 
     let elsewhere = match crate::absorb::survey_elsewhere() {
         Ok(v) => v,
         Err(e) => {
             f.push(Finding {
+                owner: None,
                 level: Level::Unmeasured,
                 check: "foreign mount in another namespace",
                 detail: format!(
@@ -2306,6 +2337,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     };
     for e in elsewhere {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "foreign mount in another namespace",
             detail: format!(
@@ -2324,6 +2356,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         let shown: Vec<String> = targets.iter().take(3).map(|t| t.display().to_string()).collect();
         let more = targets.len().saturating_sub(shown.len());
         f.push(Finding {
+            owner: Some(module.to_string()),
             level: Level::Info,
             check: "whiteout leaves a measurable hole",
             detail: format!(
@@ -2341,6 +2374,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     for (marker, module, count) in expansions_by_marker(&plan) {
         let Some(level) = expansion_level(count) else { continue };
         f.push(Finding {
+            owner: Some(module.to_string()),
             level,
             check: "wide replacement expansion",
             detail: format!(
@@ -2388,6 +2422,7 @@ fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
     let mut f = Vec::new();
     if !off.is_empty() {
         f.push(Finding {
+            owner: None,
             level: Level::Warn,
             check: "engine module guards not all armed",
             detail: format!(
@@ -2399,6 +2434,7 @@ fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
     }
     if !partial.is_empty() {
         f.push(Finding {
+            owner: None,
             level: Level::Info,
             check: "engine module guards partly reach this kernel",
             detail: format!(
@@ -2415,6 +2451,17 @@ fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a_finding_keeps_its_owner_whatever_its_wording() {
+        let c = to_checks(vec![Finding {
+            level: Level::Warn,
+            check: "module content not served",
+            detail: "Ships 3 file(s) and is served by nothing".into(),
+            owner: Some("mod_a".into()),
+        }]);
+        assert_eq!(c[0].owner.as_deref(), Some("mod_a"));
+    }
 
     #[test]
     fn lkm_guard_warnings_of_this_boot_are_reported() {
@@ -3264,36 +3311,43 @@ uid=10123
     fn plan_findings_never_share_an_id() {
         let f = vec![
             Finding {
+                owner: None,
                 level: Level::Info,
                 check: "module mount left by design",
                 detail: "/product/app/A.apk <- /data/adb/modules/m/a - m is a hook framework".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Info,
                 check: "module mount left by design",
                 detail: "/product/app/B.apk <- /data/adb/modules/m/b - m is a hook framework".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Info,
                 check: "whiteout leaves a measurable hole",
                 detail: "mod_a: 3 path(s) the engine cannot fully mask".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Info,
                 check: "whiteout leaves a measurable hole",
                 detail: "mod_b: 9 path(s) the engine cannot fully mask".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Info,
                 check: "no such partition",
                 detail: "7 rule(s) target /mi_ext which does not exist".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Warn,
                 check: "target claimed twice",
                 detail: "/system/etc/x <- a, b".into(),
             },
             Finding {
+                owner: None,
                 level: Level::Warn,
                 check: "target claimed twice",
                 detail: "/system/etc/x <- c, d".into(),
@@ -3320,7 +3374,7 @@ uid=10123
 
     #[test]
     fn a_findings_subject_is_the_head_of_its_detail() {
-        let f = |d: &str| Finding { level: Level::Info, check: "c", detail: d.to_string() };
+        let f = |d: &str| Finding { level: Level::Info, check: "c", detail: d.to_string(), owner: None };
         assert_eq!(subject_of(&f("/product/app/X.apk <- /data/adb/m")), Some("/product/app/X.apk"));
         assert_eq!(subject_of(&f("OxygenCustomizer: 4 path(s) ...")), Some("OxygenCustomizer"));
         assert_eq!(subject_of(&f("3 injected file(s) on /my_product")), Some("/my_product"));
