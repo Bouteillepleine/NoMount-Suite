@@ -388,8 +388,10 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ]; then
         nmlog "⚠ ghost sync timed out after 60s - the existence oracles stay open this boot"
     elif [ "$_gh_rc" -ne 0 ]; then
         nmlog "⚠ ghost sync FAILED (rc=$_gh_rc): $(printf '%s\n' "$_gh" | tail -1)"
-    elif [ -n "$_gh" ]; then
-        nmlog "$(printf '%s\n' "$_gh" | tail -1)"
+    else
+        printf '%s\n' "$_gh" | while IFS= read -r _gl; do
+            [ -n "$_gl" ] && nmlog "$_gl"
+        done
     fi
     unset _gh _gh_rc
 fi
