@@ -1,0 +1,11 @@
+# Checks that fail under the device's busybox for a known reason, as `<test>: <check>`, the
+# check named as the test prints it after FAIL. tests/busybox-pass.sh fails on one that is
+# not here and on one here that passes.
+
+# module/lkm-load.sh nm_lkm_build_of: busybox tr has no [:print:] class, so on a device the
+# build is never read off the .ko and the kept-copy warning names an empty one.
+lkm-load.sh: a module's engine build is read off the file
+lkm-load.sh: boot: a load of the copy kept before the update is a warning, naming both builds
+
+# The test's own grep: busybox takes no \| in a basic regex (tests/guard-reset.sh).
+guard-reset.sh: every named failure reaches boot.log

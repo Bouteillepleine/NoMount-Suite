@@ -14,7 +14,7 @@ css/ and js/ parts are inlined verbatim, so the output is one file.
 
     python3 scripts/webui-harness.py capture   # needs adb + root; writes fixtures
     python3 scripts/webui-harness.py build     # writes target/webui-harness.html
-    python3 scripts/webui-harness.py build --no-driver   # engine absent
+    python3 scripts/webui-harness.py build --no-driver   # engine absent (shoot takes it too)
     python3 scripts/webui-harness.py shoot     # writes target/shots/*.png, every tab x theme
     ... build|shoot --fixtures scripts/webui-fixtures/clean.json   # synthetic, no device
     ... build|shoot --lang zh                                     # the page in Chinese
@@ -313,6 +313,9 @@ def build(no_driver=False, fx_path=None, lang=None):
               "         page may ask for things it does not answer. Re-capture, or update the\n"
               "         synthetic set." % (fx_path, fx.get("__commands", "unstamped"),
                                           commands_hash()), file=sys.stderr)
+        # The committed set is what CI renders, so there it is an error, not a warning.
+        if fx.get("__synthetic"):
+            sys.exit(2)
     if fx.get("__synthetic"):
         # A fixed timestamp ages into "checked 400d ago", and a fixed suite version into a
         # report from another Suite; the synthetic report is always fresh and current.
@@ -342,6 +345,7 @@ def build(no_driver=False, fx_path=None, lang=None):
     at = TAG_RE.search(page).start()
     head, tail = page[:at], page[at:]
     dest = os.path.join(OUT, "webui-nodriver.html" if no_driver else "webui-harness.html")
+    os.makedirs(OUT, exist_ok=True)
     with open(dest, "w", encoding="utf-8", newline="\n") as f:
         f.write(head + stub + "\n" + tail)
     print("wrote %s" % dest)
@@ -409,9 +413,11 @@ def shoot(argv):
         themes = [argv[argv.index("--theme") + 1]]
     expand = "--collapsed" not in argv
     scan = "--scan" in argv
+    no_driver = "--no-driver" in argv
 
-    build(False, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
-    with open(os.path.join(OUT, "webui-harness.html"), encoding="utf-8") as f:
+    build(no_driver, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
+    with open(os.path.join(OUT, "webui-nodriver.html" if no_driver else "webui-harness.html"),
+              encoding="utf-8") as f:
         page = f.read()
 
     chrome = find_chrome()
@@ -432,6 +438,8 @@ def shoot(argv):
 
     made = []
     diag = []
+    # A CI runner's Chrome may have no usable sandbox; the page is our own, read from disk.
+    nosandbox = ["--no-sandbox"] if os.environ.get("CI") == "true" else []
     for tab in tabs:
         for theme in themes:
             name = "%s-%s" % ("checks" if tab == "diag" else tab, theme)
@@ -454,7 +462,9 @@ def shoot(argv):
                 url = "file:///" + src.replace("\\", "/")
             else:
                 url, out = "file://" + os.path.join(work, hostfile), png
-            subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+            if os.path.exists(png):
+                os.remove(png)
+            subprocess.run([chrome, *nosandbox, "--headless=new", "--disable-gpu", "--hide-scrollbars",
                             "--allow-file-access-from-files",
                             "--force-device-scale-factor=%s" % scale,
                             "--virtual-time-budget=%d" % (settle + 5000),
@@ -464,11 +474,14 @@ def shoot(argv):
             if not os.path.isfile(png):
                 sys.exit("shoot: chrome wrote no PNG for %s" % name)
             page_url = url.replace(hostfile, pagefile)
-            dom = subprocess.run([chrome, "--headless=new", "--disable-gpu",
+            dom = subprocess.run([chrome, *nosandbox, "--headless=new", "--disable-gpu",
                                   "--allow-file-access-from-files",
                                   "--virtual-time-budget=%d" % (settle + 5000),
                                   "--dump-dom", page_url],
                                  capture_output=True, text=True, errors="replace").stdout
+            # An empty dump would read as no error banner.
+            if "<body" not in dom:
+                sys.exit("shoot: chrome dumped no DOM for %s" % name)
             if 'id="__nm_diag"' in dom:
                 diag.append(name)
             dest = os.path.join(SHOTS, "%s.png" % name)

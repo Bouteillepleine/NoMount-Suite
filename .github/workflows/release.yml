@@ -65,15 +65,23 @@ jobs:
     environment: release
     permissions:
       contents: write
+      # attest-build-provenance: a Sigstore-signed record of which run and commit built the
+      # zips, kept after the run is deleted. tag.yml's call has to grant the same two.
+      id-token: write
+      attestations: write
     steps:
-      - name: The engine smoke run passed
+      - name: The smoke runs passed
         env:
           SMOKE: ${{ needs.engine.outputs.smoke }}
+          LKM_SMOKE: ${{ needs.build.outputs.lkm_smoke }}
         run: |
           [ "$SMOKE" = passed ] || {
             echo "::error::hookless-matrix's smoke job reported '${SMOKE:-nothing}', not 'passed' - it was skipped or did not finish"
             exit 1; }
-          echo "engine matrix, link and qemu smoke passed for $GITHUB_SHA"
+          [ "$LKM_SMOKE" = passed ] || {
+            echo "::error::build.yaml's lkm-smoke reported '${LKM_SMOKE:-nothing}', not 'passed' - a shipped module was not loaded on its GKI"
+            exit 1; }
+          echo "engine matrix, link, qemu smoke and every module's GKI load passed for $GITHUB_SHA"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,6 +89,7 @@ jobs:
             CHANGELOG.md
             hookless/src/nomount.h
             scripts/package.sh
+            scripts/payload-id.sh
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -139,6 +148,16 @@ jobs:
           [ "$bad" = 0 ] || exit 1
           echo "both zips: version $TAG, versionCode $c00, their own updateJson, commit $GITHUB_SHA"
           echo "01_: $want_ko engine modules, each labelled $label"
+          # What a device-tested build must match: the same id means the same bits, the
+          # version label and commit stamp aside.
+          { echo "### Payload ids"; echo '```'; sh scripts/payload-id.sh dist/0*_NoMount-Module-*.zip; echo '```'; } \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the zips
+        if: ${{ inputs.dry_run != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/0*_NoMount-Module-*.zip
 
       - name: Publish
         env:
@@ -263,6 +282,10 @@ jobs:
             printf '\n```\n'
             cat /tmp/SHA256SUMS
             printf '```\n'
+            # The run is deleted sooner or later; the attestation and this line are what say
+            # where the zips came from.
+            printf '\nBuilt by %s/%s/actions/runs/%s at %s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA"
           } >> /tmp/notes.md
 
           # A staged draft can hold files this run did not build. Published beside ours they

@@ -395,6 +395,66 @@ static int getflags_errno(const char *p, unsigned long cmd)
 	return e;
 }
 
+/* The dev:ino /proc/self/maps shows for the mapping that starts at `at`; 0 when found. */
+static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned long *ino)
+{
+	char line[512];
+	FILE *f = fopen("/proc/self/maps", "re");
+	int rc = -1;
+
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f)) {
+		unsigned long lo;
+
+		if (sscanf(line, "%lx-%*x %*s %*x %x:%x %lu", &lo, mjr, mnr, ino) == 4 &&
+		    lo == (unsigned long)at) {
+			rc = 0;
+			break;
+		}
+	}
+	fclose(f);
+	return rc;
+}
+
+/* Mapped, each path shows in maps the dev:ino stat gives it: the task_mmu.c hunk, or the
+ * LKM's two show_map_vma probes. Apps read their own maps, so a mismatch is a tell. */
+static void maps_check(const char *name, const char *const *paths, int n)
+{
+	char why[512] = "";
+	size_t o = 0;
+	int i, ok = 1;
+
+	for (i = 0; i < n; i++) {
+		unsigned int mjr = 0, mnr = 0;
+		unsigned long ino = 0;
+		void *at = MAP_FAILED;
+		struct stat st;
+		int fd = open(paths[i], O_RDONLY | O_CLOEXEC), e = 0;
+
+		if (fd < 0 || stat(paths[i], &st))
+			e = errno;
+		else if ((at = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0)) == MAP_FAILED)
+			e = errno;
+		if (e || maps_devino(at, &mjr, &mnr, &ino)) {
+			ok = 0;
+			o += snprintf(why + o, sizeof(why) - o, "%s: not mapped (errno %d); ", paths[i], e);
+		} else {
+			if (mjr != major(st.st_dev) || mnr != minor(st.st_dev) || ino != st.st_ino)
+				ok = 0;
+			o += snprintf(why + o, sizeof(why) - o, "%s maps %x:%x %lu, stat %x:%x %lu; ", paths[i],
+				      mjr, mnr, ino, major(st.st_dev), minor(st.st_dev), (unsigned long)st.st_ino);
+		}
+		if (o >= sizeof(why))
+			o = sizeof(why) - 1;
+		if (at != MAP_FAILED)
+			munmap(at, 4096);
+		if (fd >= 0)
+			close(fd);
+	}
+	check(name, ok, "%s", why);
+}
+
 static void victim_checks(const char *root, const char *fs, int stock_entries)
 {
 	char vh[128], vi[128], ve[128], mh[128], mi[128], vb[128], mb[128], name[64], buf[512];
@@ -433,6 +493,13 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 	got = slurp(vi, buf, sizeof(buf));
 	snprintf(name, sizeof(name), "injected_bytes_%s", fs);
 	check(name, same(buf, got, module_injected), "read %ld bytes", got);
+
+	{
+		const char *const mapped[] = { vh, vi };
+
+		snprintf(name, sizeof(name), "maps_devino_%s", fs);
+		maps_check(name, mapped, 2);
+	}
 
 	/* Past EOF at an odd offset ext4 answers 0 before it checks alignment; erofs refuses. */
 	{
@@ -567,6 +634,52 @@ static int park(pthread_t *t, int n, void *(*fn)(void *))
 	return started;
 }
 
+/* How many of this process's other threads are blocked in syscall nr, polled until want of
+ * them are or 10 s pass. park() counts a thread before it makes the call, so a slow boot
+ * could ask a guard again with the pool not yet full and pass without testing anything.
+ * The task files are root's after the setuid, so the process is made dumpable meanwhile. */
+static int blocked_in(long nr, int want)
+{
+	char p[64], b[64];
+	int n = 0, self = (int)syscall(SYS_gettid);
+	time_t end = time(NULL) + 10;
+
+	prctl(PR_SET_DUMPABLE, 1);
+	for (;;) {
+		DIR *d = opendir("/proc/self/task");
+		struct dirent *e;
+
+		if (!d)
+			break;
+		n = 0;
+		while ((e = readdir(d))) {
+			int tid = atoi(e->d_name), fd;
+			long got;
+			ssize_t r;
+
+			if (tid <= 0 || tid == self)
+				continue;
+			snprintf(p, sizeof(p), "/proc/self/task/%d/syscall", tid);
+			fd = open(p, O_RDONLY | O_CLOEXEC);
+			if (fd < 0)
+				continue;
+			r = read(fd, b, sizeof(b) - 1);
+			close(fd);
+			if (r <= 0)
+				continue;
+			b[r] = 0;
+			if (sscanf(b, "%ld", &got) == 1 && got == nr)
+				n++;
+		}
+		closedir(d);
+		if (n >= want || time(NULL) > end)
+			break;
+		usleep(20000);
+	}
+	prctl(PR_SET_DUMPABLE, 0);
+	return n;
+}
+
 static void unpark(pthread_t *t, int n)
 {
 	int i;
@@ -587,7 +700,7 @@ static void hidden_pool_checks(int builtin)
 	static pthread_t t[FIFO_PARKED];
 	struct flock q = { .l_type = F_RDLCK, .l_whence = SEEK_END,
 			   .l_start = -(off_t)strlen(stock_hosts) - 1, .l_len = 1 };
-	int fd, lk, n, e, w;
+	int fd, lk, n, b, e, w;
 
 	/* F_OFD_SETLKW waiters behind the child's own lock, then the SEEK_END query through
 	 * fcntl_setlk: stock refuses it (EINVAL), measured from the module copy it is valid. */
@@ -599,6 +712,7 @@ static void hidden_pool_checks(int builtin)
 
 		fcntl(lk, F_OFD_SETLK, &own);
 		n = park(t, LOCK_PARKED, park_lock);
+		b = blocked_in(SYS_fcntl, n);
 		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
 		e = fd < 0 ? errno : fcntl(fd, F_OFD_SETLK, &q) ? errno : 0;
 		if (fd >= 0)
@@ -606,8 +720,8 @@ static void hidden_pool_checks(int builtin)
 		fcntl(lk, F_OFD_SETLK, &un);
 		unpark(t, LOCK_PARKED);
 		close(lk);
-		say("%s setlkw_pool_hidden %d waiters parked, before-start SETLK errno %d (stock EINVAL)",
-		    n == LOCK_PARKED && e == EINVAL ? "ok" : "bad", n, e);
+		say("%s setlkw_pool_hidden %d waiters parked, %d blocked in fcntl, before-start SETLK errno %d (stock EINVAL)",
+		    n == LOCK_PARKED && b == LOCK_PARKED && e == EINVAL ? "ok" : "bad", n, b, e);
 	} else {
 		say("bad setlkw_pool_hidden open %s: %s", park_at, strerror(errno));
 	}
@@ -621,6 +735,7 @@ static void hidden_pool_checks(int builtin)
 		return;
 	}
 	n = park(t, FIFO_PARKED, park_fifo);
+	b = blocked_in(SYS_openat, n);
 	fd = open("/tmp/g/x", O_PATH | O_CLOEXEC);
 	e = fd < 0 ? errno : 0;
 	if (fd >= 0)
@@ -629,8 +744,8 @@ static void hidden_pool_checks(int builtin)
 	unpark(t, FIFO_PARKED);
 	if (w >= 0)
 		close(w);
-	say("%s fifo_pool_hidden %d opens parked, O_PATH of a hidden path errno %d (stock ENOENT)",
-	    n == FIFO_PARKED && e == ENOENT ? "ok" : "bad", n, e);
+	say("%s fifo_pool_hidden %d opens parked, %d blocked in openat, O_PATH of a hidden path errno %d (stock ENOENT)",
+	    n == FIFO_PARKED && b == FIFO_PARKED && e == ENOENT ? "ok" : "bad", n, b, e);
 }
 
 /* Each call on the hidden /tmp/g/x answers what it does on the never-made /tmp/g/n. */
@@ -1209,6 +1324,8 @@ static void hidden_checks(int builtin)
 		struct stat s;
 		long n;
 		int e, hits, avail = -1;
+		/* Held from before the uid change: reaches the added inode with no lookup to hide it. */
+		int xfd = open("/v/etc/injected.conf", O_RDONLY | O_CLOEXEC);
 
 		close(p[0]);
 		dup2(p[1], 1);
@@ -1241,6 +1358,21 @@ static void hidden_checks(int builtin)
 		e = stat("/v/etc/injected.conf", &s) ? errno : 0;
 		say("%s hidden_no_injected %ld entries, listed %d times, stat errno %d",
 		    hits == 0 && e == ENOENT ? "ok" : "bad", n, hits, e);
+		{
+			/* security.* skips the permission check, so with no guard SELinux answers with
+			 * a label, and here (no LSM) the filesystem with ENODATA, as for a stock file. */
+			char xb[256];
+			int ei = getxattr("/v/etc/injected.conf", "security.selinux", xb, sizeof(xb)) < 0 ? errno : 0;
+			int en = getxattr("/v/etc/never-made.conf", "security.selinux", xb, sizeof(xb)) < 0 ? errno : 0;
+			int ef = xfd < 0 ? -1 : fgetxattr(xfd, "security.selinux", xb, sizeof(xb)) < 0 ? errno : 0;
+			int es = getxattr("/v/etc/hosts", "security.selinux", xb, sizeof(xb)) < 0 ? errno : 0;
+
+			say("%s xattr_hidden getxattr(security.selinux) errno: added %d, missing %d, added on an fd held "
+			    "from before %d, stock %d", ei == ENOENT && en == ENOENT && ef == ENOENT && es != ENOENT ?
+			    "ok" : "bad", ei, en, ef, es);
+			if (xfd >= 0)
+				close(xfd);
+		}
 		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
 		if (fd >= 0 && ioctl(fd, FIONREAD, &avail))
 			avail = -errno;
@@ -1332,7 +1464,7 @@ static void hidden_checks(int builtin)
 		waitpid(sleeper, NULL, 0);
 	}
 	{
-		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected",
+		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden",
 					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
 					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
 					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
