@@ -16,7 +16,13 @@ Start here:
 
 The boot scripts run `absorb` and `reload` themselves; you rarely need those by hand.
 Boot-only verbs, not listed above: mount, unbind, ghost, pathhide, absorb --early,
-uid apply --early."
+uid apply --early.
+
+Exit codes:
+  0  done                                3  partial: mount/reload left rules unserved
+  1  error, or a check FAIL/REBOOT row   4  check could not save its report
+  2  not clean (check --strict, verify drift)
+  5  parked by the bootloop guard: a serving verb refused to run"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -85,7 +91,11 @@ With --write, exits 4 when the report could not be saved, ahead of the other cod
         strict: bool,
     },
     /// Print what the mount pass would resolve to, without applying it
-    Plan,
+    Plan {
+        /// One JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Reconcile live rules to the current module set, delta only - use after installing a module
     Reload,
     /// Freeze the current fingerprint as the baseline `verify` compares against
@@ -125,6 +135,30 @@ root-only.")]
         #[command(subcommand)]
         action: GuardAction,
     },
+    /// Why one path is or is not served: plan, engine, hidden paths, absorb, hide list
+    #[command(after_help = "\
+  nomount explain /system/etc/hosts
+  nomount explain /system/fonts/Roboto-Regular.ttf --as com.bank.app")]
+    Explain {
+        /// An absolute path
+        path: String,
+        /// Also say what this app sees (a package name)
+        #[arg(long = "as", value_name = "PACKAGE")]
+        as_pkg: Option<String>,
+        /// One JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save your settings (hide list, hidden paths, skip lists...) to one file, or load them
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Modules the Suite serves nothing from, while they stay enabled
+    Module {
+        #[command(subcommand)]
+        action: ModuleAction,
+    },
     /// Print the version
     Version,
 }
@@ -138,6 +172,29 @@ pub enum GuardAction {
     /// Exit 0 when Volume Up is held right now (post-fs-data: park for this boot only)
     #[command(hide = true)]
     Volup,
+}
+
+#[derive(Subcommand)]
+pub enum ConfigAction {
+    /// Write your settings to one text file. It names the apps you hide from.
+    Export { file: String },
+    /// Load settings written by export; Reload or reboot after
+    Import {
+        file: String,
+        /// Say what would change, and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ModuleAction {
+    /// The skip list, built-in entries included
+    List,
+    /// Serve nothing from this module from the next Reload or boot; its scripts still run
+    Skip { id: String },
+    /// Take a module off the skip list
+    Unskip { id: String },
 }
 
 #[derive(Subcommand)]
@@ -228,7 +285,11 @@ and its sandbox.
         target: String,
     },
     /// Who is hidden
-    List,
+    List {
+        /// One JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Re-apply the hide list (run automatically when a package is installed or removed)
     Apply {
         /// The pre-zygote pass
@@ -324,7 +385,7 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         // unmounts what is already recorded, which is removal too.
         Commands::Uid { .. }
         | Commands::Check { .. }
-        | Commands::Plan
+        | Commands::Plan { .. }
         | Commands::Snapshot
         | Commands::Verify
         | Commands::Export { .. }
@@ -332,6 +393,9 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         | Commands::Pathhide { .. }
         | Commands::Unbind
         | Commands::Guard { .. }
+        | Commands::Module { .. }
+        | Commands::Explain { .. }
+        | Commands::Config { .. }
         | Commands::Version => false,
     }
 }
@@ -342,7 +406,7 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
             UidAction::Block { .. } | UidAction::Unblock { .. } | UidAction::Apply { .. } => true,
             UidAction::Ksu { state, .. } => state.is_some(),
             UidAction::Preset { name, dry_run, .. } => name.is_some() && !dry_run,
-            UidAction::List | UidAction::Isolated { .. } => false,
+            UidAction::List { .. } | UidAction::Isolated { .. } => false,
         },
         Commands::Vfs { action } => match action {
             VfsAction::Add { .. }
@@ -368,13 +432,16 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
         | Commands::Reload
         | Commands::Unbind
         | Commands::Check { .. }
-        | Commands::Plan
+        | Commands::Plan { .. }
         | Commands::Snapshot
         | Commands::Verify
         | Commands::Export { .. }
         | Commands::Ghost { .. }
         | Commands::Pathhide { .. }
         | Commands::Guard { .. }
+        | Commands::Module { .. }
+        | Commands::Explain { .. }
+        | Commands::Config { .. }
         | Commands::Version => false,
     }
 }
@@ -408,7 +475,7 @@ mod tests {
     fn the_guard_never_blocks_diagnosis_or_removal() {
         for c in [
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
-            Commands::Plan,
+            Commands::Plan { json: false },
             Commands::Absorb { dry_run: true, include_dirs: false, early: false },
             Commands::Export { dir: None },
             Commands::Snapshot,
@@ -422,7 +489,7 @@ mod tests {
             Commands::Uid { action: UidAction::Block { target: "com.a".into(), force: false } },
             Commands::Uid { action: UidAction::Unblock { target: "com.a".into() } },
             Commands::Uid { action: UidAction::Apply { early: false } },
-            Commands::Uid { action: UidAction::List },
+            Commands::Uid { action: UidAction::List { json: false } },
             Commands::Ghost { action: GhostAction::Sync },
             Commands::Ghost { action: GhostAction::List },
             Commands::Pathhide { action: PathhideAction::Sync },
@@ -432,6 +499,10 @@ mod tests {
             Commands::Uid { action: UidAction::Ksu { state: None, force: false } },
             Commands::Uid { action: UidAction::Ksu { state: Some("on".into()), force: false } },
             Commands::Unbind,
+            Commands::Module { action: ModuleAction::List },
+            Commands::Module { action: ModuleAction::Skip { id: "m".into() } },
+            Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
+            Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false } },
             Commands::Version,
         ] {
             assert!(
@@ -478,7 +549,7 @@ mod tests {
     #[test]
     fn read_only_and_self_syncing_verbs_do_not() {
         for c in [
-            Commands::Uid { action: UidAction::List },
+            Commands::Uid { action: UidAction::List { json: false } },
             Commands::Uid { action: UidAction::Isolated { mode: None } },
             Commands::Uid {
                 action: UidAction::Preset { name: None, dry_run: true, globs: false },
@@ -499,7 +570,7 @@ mod tests {
             Commands::Absorb { dry_run: true, include_dirs: false, early: false },
             Commands::Mount,
             Commands::Reload,
-            Commands::Plan,
+            Commands::Plan { json: false },
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Snapshot,
             Commands::Verify,
@@ -515,6 +586,7 @@ mod tests {
             // Changes which paths exist, not which rules are served; candidates() reads the
             // rule list.
             Commands::Unbind,
+            Commands::Module { action: ModuleAction::Unskip { id: "m".into() } },
             Commands::Version,
         ] {
             assert!(!changes_ghost_inputs(&c), "a read-only verb must not re-derive anything");

@@ -59,7 +59,7 @@ nm_lkm_guard_lines() {
 # The engine build a module file carries (NM_MODULE_VERSION is its one bare x.y.z string).
 nm_lkm_build_of() {
 	[ -f "$1" ] || return 0
-	tr -c '[:print:]' '\n' < "$1" 2>/dev/null | grep -m 1 -xE '1\.[0-9]+\.[0-9]+'
+	tr -c ' -~' '\n' < "$1" 2>/dev/null | grep -m 1 -xE '1\.[0-9]+\.[0-9]+'
 }
 
 # 0  it loaded and the engine answers.

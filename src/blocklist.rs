@@ -336,6 +336,12 @@ fn parse_uid_for_package(list: &str, pkg: &str) -> Option<u32> {
     None
 }
 
+/// The legacy file is also the module skip list. A module id, installed or not, is not an
+/// app: apps there are package names, globs over them, or appids.
+fn legacy_app(e: &str) -> bool {
+    !Path::new(MODULES_DIR).join(e).is_dir() && (e.contains('.') || e.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn migrate_legacy() {
     if Path::new(BLOCKLIST_PATH).exists() {
         return;
@@ -345,10 +351,7 @@ fn migrate_legacy() {
     if entries.is_empty() {
         return;
     }
-    let apps: Vec<String> = entries
-        .into_iter()
-        .filter(|e| !Path::new(MODULES_DIR).join(e).is_dir())
-        .collect();
+    let apps: Vec<String> = entries.into_iter().filter(|e| legacy_app(e)).collect();
     let _ = write_lines(BLOCKLIST_PATH, &apps);
 }
 
@@ -362,10 +365,7 @@ fn load(migrate: bool) -> Result<Vec<String>> {
             // Nothing migrated yet: read the legacy file in place rather than writing one, so a
             // report still sees the real hide list without changing anything.
             return match fs::read_to_string(LEGACY_PATH) {
-                Ok(legacy) => Ok(parse_blocklist(&legacy)
-                    .into_iter()
-                    .filter(|e| !Path::new(MODULES_DIR).join(e).is_dir())
-                    .collect()),
+                Ok(legacy) => Ok(parse_blocklist(&legacy).into_iter().filter(|e| legacy_app(e)).collect()),
                 Err(_) => Ok(Vec::new()),
             };
         }

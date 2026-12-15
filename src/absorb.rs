@@ -1689,6 +1689,14 @@ pub(crate) fn on_rom_path(p: &str) -> bool {
 pub(crate) const ROM_ROOTS: &[&str] =
     &["/system/", "/product/", "/vendor/", "/system_ext/", "/odm/", "/oem/", "/my_"];
 
+/// What the foreign-mount and overlay checks look at: ROM_ROOTS plus partitions the planner
+/// serves that absorb does not act on yet. The dlkm three hold kernel modules, and taking a
+/// mount over there wants a device test first; reporting one does not.
+const ROM_ROOTS_SEEN: &[&str] = &[
+    "/system/", "/product/", "/vendor/", "/system_ext/", "/odm/", "/oem/", "/my_",
+    "/vendor_dlkm/", "/system_dlkm/", "/odm_dlkm/", "/mi_ext/",
+];
+
 pub(crate) fn is_loop_dev(dev: &str) -> bool {
     dev.split(':').next() == Some("7")
 }
@@ -1708,7 +1716,7 @@ fn loop_backing_file(source: &str) -> Option<String> {
 }
 
 fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<String>) -> Vec<(String, bool)> {
-    let roots = ROM_ROOTS;
+    let roots = ROM_ROOTS_SEEN;
     let data_dev = rows.iter().find(|r| r.target == Path::new("/data")).map(|r| r.dev.clone());
     let mut hits: Vec<(String, bool)> = Vec::new();
     for r in rows {
@@ -1745,7 +1753,7 @@ fn foreign_overlays_with<'a>(
 ) -> Vec<(&'a MountRow, PathBuf)> {
     let data_dev = rows.iter().find(|r| r.target == Path::new("/data")).map(|r| r.dev.as_str());
     rows.iter()
-        .filter(|r| ROM_ROOTS.iter().any(|root| r.target.to_string_lossy().starts_with(root)))
+        .filter(|r| ROM_ROOTS_SEEN.iter().any(|root| r.target.to_string_lossy().starts_with(root)))
         .filter_map(|r| {
             overlay_foreign_layer(r, rows, data_dev, backing).map(|l| (r, PathBuf::from(l)))
         })
@@ -3015,6 +3023,17 @@ mod tests {
         assert!(scope_decision(true, None, &[]));
     }
     use super::*;
+
+    #[test]
+    fn the_mount_checks_see_every_partition_the_planner_guards() {
+        for r in ROM_ROOTS {
+            assert!(ROM_ROOTS_SEEN.contains(r), "{r}");
+        }
+        for p in crate::mount::BOOT_CRITICAL_PARTITIONS {
+            let root = format!("/{p}/");
+            assert!(ROM_ROOTS_SEEN.contains(&root.as_str()), "{root}");
+        }
+    }
 
     #[test]
     fn a_mount_the_module_system_did_not_make_is_never_ours_to_unmount() {

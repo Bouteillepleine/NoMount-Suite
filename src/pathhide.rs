@@ -48,17 +48,10 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether this pass left the cloak actually covering something. Mirrors
-    /// `ghost::Summary::effective` so a health line can treat the two alike.
-    #[allow(dead_code)]
-    pub fn effective(&self) -> bool {
-        self.programmed > 0 && self.rejected.is_empty()
-    }
-
     pub fn line(&self) -> String {
         if self.cloak_absent {
-            return "maps cloak: this kernel has no pathhide knob, so there is nothing to \
-                    program - the engine ships in the kernel, not in this module"
+            return "maps cloak: this engine has no pathhide knob, so there is nothing to \
+                    program - it was built without the maps cloak"
                 .into();
         }
         if self.cloak_unknown {
@@ -146,6 +139,10 @@ pub fn run_sync(print: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn effective(s: &Summary) -> bool {
+        s.programmed > 0 && s.rejected.is_empty()
+    }
+
     #[test]
     fn every_rule_is_specific_enough_to_be_safe() {
         for r in RULES {
@@ -223,11 +220,11 @@ mod tests {
     #[test]
     fn summary_reports_unknown_distinctly_from_failure() {
         let s = Summary { cloak_unknown: true, ..Default::default() };
-        assert!(!s.effective());
+        assert!(!effective(&s));
         assert!(s.line().contains("unknown"));
 
         let s = Summary { programmed: 1, ..Default::default() };
-        assert!(s.effective());
+        assert!(effective(&s));
     }
 
     /// A kernel predating the cloak is the common case, not a fault: the engine
@@ -237,7 +234,7 @@ mod tests {
     #[test]
     fn a_kernel_without_pathhide_is_stated_plainly_not_warned_about() {
         let s = Summary { cloak_absent: true, ..Default::default() };
-        assert!(!s.effective());
+        assert!(!effective(&s));
         let line = s.line();
         assert!(!line.contains('\u{26a0}'), "absence must not render as a warning: {line}");
         assert!(!line.contains("unknown"), "the engine answered, so nothing is unknown: {line}");

@@ -208,7 +208,7 @@ echo
 echo "a pass that left rules unserved"
 out=$(printf 'nomount reload: +1 ~0 -0 rules\nnomount: failed /system/etc/a: module file missing: /m/a\nnomount: rule refused for /system/etc/b: EEXIST\nnomount: WARNING 2 rule(s) failed to apply - the injection set is incomplete\n')
 fresh; nm_log_failures "$out"
-check "every named failure reaches boot.log" "$(grep -c '^.*  nomount: \(failed\|rule refused for\) ' "$BOOTLOG")" "2"
+check "every named failure reaches boot.log" "$(grep -cE '^.*  nomount: (failed|rule refused for) ' "$BOOTLOG")" "2"
 check "the card's count is the pass's own" "$(nm_fail_count "$out")" "2"
 
 echo
@@ -301,6 +301,33 @@ check "  with an incident naming the installer" \
 	"$(grep -c "^reason=the installer's live load of the engine module never finished (build abc on 6.1.0)" "$NMDIR/incident.log")" "1"
 check "  and the marker is consumed" "$([ -e "$NMDIR/.install-insmod" ] && echo left || echo gone)" "gone"
 rm -f "$MODDIR/lkm-load.sh"
+echo
+echo "what the mount pass reads from nomount's output"
+mkdir -p "$WORK/mpbin"
+cat > "$WORK/mpbin/nomount" <<'FAKE'
+#!/bin/sh
+[ "$1" = mount ] || exit 0
+cat "$MP_OUT"
+exit "$MP_RC"
+FAKE
+chmod 0755 "$WORK/mpbin/nomount"
+_savebin=${BIN-}; BIN="$WORK/mpbin/nomount"; MP_OUT="$WORK/mp.out"; export MP_OUT MP_RC
+mp() { printf '%s\n' "$2" > "$MP_OUT"; MP_RC=$1; : > "$BOOTLOG"; _driver_ok=1; touch "$NMDIR/disabled"; nm_mount_pass > /dev/null; rm -f "$NMDIR/disabled"; }
+fresh
+mp 1 "Error: hookless NoMount engine not responding - is the CONFIG_NOMOUNT kernel loaded?: nm v: no engine"
+check "an engine that does not answer is noticed" "$_driver_ok" "0"
+check "  and its reason reaches boot.log on one line" \
+	"$(grep -c 'reason: Error: hookless NoMount engine not responding' "$BOOTLOG")" "1"
+mp 3 "nomount: failed /system/etc/a: EINVAL
+nomount: WARNING 1 rule(s) could not be applied
+nomount(suite): 3 modules | 9 rules, 0 whiteouts, 0 my_* binds, 1 failed, 0 skipped | 0 hidden | mountless"
+check "a partial pass logs how many and which" \
+	"$(grep -c 'finished with 1 rule(s) unserved' "$BOOTLOG")$(grep -c 'failed /system/etc/a' "$BOOTLOG")" "11"
+mp 0 "nomount: WARNING 2 rule(s) could not be applied
+nomount(suite): 3 modules | 9 rules"
+check "a WARNING on a clean exit still reaches boot.log" "$(grep -c 'nomount: WARNING 2 rule' "$BOOTLOG")" "1"
+BIN=$_savebin; [ -n "$BIN" ] || unset BIN
+
 echo
 echo "the boot reason, set after post-fs-data on some ROMs"
 mkdir -p "$WORK/gpbin"

@@ -1,3 +1,4 @@
+use crate::json::J;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -868,7 +869,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                 }
             }
         }
-        UidAction::List => {
+        UidAction::List { json } => {
             let persisted = blocklist::read()?;
             let live_res = nm.uid_list_live();
             let engine_unknown = live_res.is_err();
@@ -884,11 +885,21 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
             };
             struct Line {
                 appid: Option<u32>,
+                uid: Option<u32>,
                 glob: bool,
                 entry: String,
                 name: String,
                 text: String,
             }
+            // Text lines that are not rows: printed as they come, or gathered for --json.
+            let mut notes: Vec<String> = Vec::new();
+            let mut note = |s: String| {
+                if json {
+                    notes.push(s);
+                } else {
+                    println!("{s}");
+                }
+            };
             let mut lines: Vec<Line> = Vec::new();
 
             let installed_opt = blocklist::installed_packages();
@@ -909,6 +920,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                                         format!("{pkg}\tvia {e} · uid {uid} · {}", state_of(uid));
                                     lines.push(Line {
                                         appid: Some(appid(uid)),
+                                        uid: Some(uid),
                                         glob: true,
                                         entry: e.clone(),
                                         name: pkg,
@@ -922,6 +934,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                     if let Some(text) = note {
                         lines.push(Line {
                             appid: None,
+                            uid: None,
                             glob: true,
                             entry: e.clone(),
                             name: e.clone(),
@@ -930,15 +943,16 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                     }
                     continue;
                 }
-                let (row_appid, text) = match blocklist::resolve(e) {
+                let (row_uid, text) = match blocklist::resolve(e) {
                     Ok(Resolved::Uid(uid)) => {
-                        (Some(appid(uid)), format!("{e}\tuid {uid} · {}", state_of(uid)))
+                        (Some(uid), format!("{e}\tuid {uid} · {}", state_of(uid)))
                     }
                     Ok(Resolved::NotInstalled) => (None, format!("{e}\tnot installed")),
                     Err(err) => (None, format!("{e}\tunresolved - {err:#}")),
                 };
                 lines.push(Line {
-                    appid: row_appid,
+                    appid: row_uid.map(appid),
+                    uid: row_uid,
                     glob: false,
                     entry: e.clone(),
                     name: e.clone(),
@@ -953,14 +967,16 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
             // glob arm already says "package map unreadable".
             let follow = blocklist::follow_ksu_denylist();
             if follow.is_none() {
-                println!(
+                note(
                     "KernelSU DenyList\tunknown - uidhide.conf could not be read, so whether it \
                      is followed is unknown and nothing below accounts for the apps it covers"
+                        .to_string(),
                 );
             } else if follow == Some(true) && installed_opt.is_none() {
-                println!(
+                note(
                     "KernelSU DenyList\tfollowed, but the installed-package map could not be \
                      read, so which apps it covers cannot be listed"
+                        .to_string(),
                 );
             }
             if follow == Some(true) && installed_opt.is_some() {
@@ -975,6 +991,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                             );
                             lines.push(Line {
                                 appid: Some(appid(uid)),
+                                uid: Some(uid),
                                 glob: true,
                                 entry: "KernelSU DenyList".to_string(),
                                 name: pkg,
@@ -982,16 +999,40 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                             });
                         }
                     }
-                    None => println!(
+                    None => note(
                         "KernelSU DenyList\tfollowed, but the kernel did not answer this time"
+                            .to_string(),
                     ),
                 }
             }
             let winner =
                 list_winners(&lines.iter().map(|l| (l.appid, l.glob)).collect::<Vec<_>>());
+            let mut rows: Vec<J> = Vec::new();
+            let row = |l: &Line, also: &[&str]| {
+                let (_, detail) = l.text.split_once('\t').unwrap_or(("", l.text.as_str()));
+                let via = if l.entry == "KernelSU DenyList" {
+                    J::s("denylist")
+                } else if l.glob && l.appid.is_some() {
+                    J::s("glob")
+                } else {
+                    J::Null
+                };
+                J::Obj(vec![
+                    ("name", J::s(l.name.as_str())),
+                    ("entry", J::s(l.entry.as_str())),
+                    ("via", via),
+                    ("uid", l.uid.map_or(J::Null, |u| J::Num(i64::from(u)))),
+                    ("state", J::s(l.uid.map_or(detail, |u| state_of(u)))),
+                    ("also", J::Arr(also.iter().map(|s| J::s(*s)).collect())),
+                ])
+            };
             for (i, l) in lines.iter().enumerate() {
                 let Some(a) = l.appid else {
-                    println!("{}", l.text);
+                    if json {
+                        rows.push(row(l, &[]));
+                    } else {
+                        println!("{}", l.text);
+                    }
                     continue;
                 };
                 if winner[&a] != i {
@@ -1010,7 +1051,9 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         also.push(label);
                     }
                 }
-                if also.is_empty() {
+                if json {
+                    rows.push(row(l, &also));
+                } else if also.is_empty() {
                     println!("{}", l.text);
                 } else {
                     println!("{} · also covered by {}", l.text, also.join(", "));
@@ -1020,18 +1063,38 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                 if !winner.contains_key(&appid(*uid)) {
                     let name =
                         blocklist::package_for_uid(*uid).unwrap_or_else(|| format!("uid {uid}"));
-                    println!("{name}\tuid {uid} · live, not saved");
+                    if json {
+                        rows.push(J::Obj(vec![
+                            ("name", J::s(name)),
+                            ("entry", J::Null),
+                            ("via", J::Null),
+                            ("uid", J::Num(i64::from(*uid))),
+                            ("state", J::s("live, not saved")),
+                            ("also", J::Arr(Vec::new())),
+                        ]));
+                    } else {
+                        println!("{name}\tuid {uid} · live, not saved");
+                    }
                 }
             }
 
             if persisted.is_empty() && live.is_empty() {
                 if engine_unknown {
-                    println!(
+                    note(
                         "hide list empty\tengine unreadable - cannot say what the kernel is hiding"
+                            .to_string(),
                     );
-                } else {
+                } else if !json {
                     println!("no blocked apps");
                 }
+            }
+            if json {
+                let doc = J::Obj(vec![
+                    ("engine_readable", J::Bool(!engine_unknown)),
+                    ("rows", J::Arr(rows)),
+                    ("notes", J::Arr(notes.into_iter().map(J::Str).collect())),
+                ]);
+                println!("{}", doc.render());
             }
         }
         UidAction::Apply { early } => {
@@ -1162,6 +1225,20 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each refusal fires before an nm process is spawned, so this needs no engine.
+    #[test]
+    fn vfs_add_refuses_unsafe_targets_before_touching_the_engine() {
+        for t in ["system/etc/x", "/product/../product/etc/x", "/system", "/my_product/etc/x"] {
+            let r = handle_vfs(VfsAction::Add {
+                virtual_path: t.into(),
+                real_path: "/data/adb/x".into(),
+                uid_excluded: None,
+            });
+            let e = format!("{:#}", r.expect_err(t));
+            assert!(e.starts_with("refusing "), "{t}: {e}");
+        }
+    }
 
     #[test]
     fn clear_keeps_my_partition_rules_and_drops_children_first() {
