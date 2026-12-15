@@ -1982,7 +1982,8 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     if let (Ok(body), Ok(id)) =
         (fs::read_to_string(LKM_GUARDS), fs::read_to_string("/proc/sys/kernel/random/boot_id"))
     {
-        f.extend(lkm_guard_findings(&body, &id));
+        let injects = plan.iter().filter(|e| e.kind == PlanKind::Inject).count();
+        f.extend(lkm_guard_findings(&body, &id, injects));
     }
 
     if live_ok && engine_v >= crate::nm::caps::GHOST_CONTROL_PLANE && nm.ghost_present() != Some(false) {
@@ -2403,7 +2404,8 @@ const LKM_GUARDS: &str = "/data/adb/nomount/lkm-guards";
 /// lib.sh writes LKM_GUARDS when the engine module loads: the boot id, then each guard line the
 /// kernel logged at warn or above. A clean load leaves only the id; another boot's file is stale.
 /// A whole guard off is a warning; a surface one guard cannot reach on this kernel is a note.
-fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
+/// The maps guard only rewrites injected files' lines, so with nothing injected it is a note too.
+fn lkm_guard_findings(body: &str, boot_id: &str, injects: usize) -> Vec<Finding> {
     let mut lines = body.lines();
     let id = boot_id.trim();
     if id.is_empty() || lines.next().map(str::trim) != Some(id) {
@@ -2419,8 +2421,22 @@ fn lkm_guard_findings(body: &str, boot_id: &str) -> Vec<Finding> {
         let shown: Vec<&str> = v.iter().take(4).copied().collect();
         format!("{}{}", shown.join("; "), if v.len() > shown.len() { "; ..." } else { "" })
     };
+    let maps = |l: &str| l.contains("guard maps ") || l.contains("maps spoof off:");
+    let maps_only = off.iter().any(|l| maps(l))
+        && off.iter().all(|l| maps(l) || l.contains(" guards armed"));
     let mut f = Vec::new();
-    if !off.is_empty() {
+    if maps_only && injects == 0 {
+        f.push(Finding {
+            owner: None,
+            level: Level::Info,
+            check: "engine module maps guard off on this kernel",
+            detail: format!(
+                "nothing is injected now, so nothing is exposed. Once a module injects files, \
+                 an app that maps one sees its real dev:ino in /proc/<pid>/maps: {}",
+                list(&off)
+            ),
+        });
+    } else if !off.is_empty() {
         f.push(Finding {
             owner: None,
             level: Level::Warn,
@@ -2469,6 +2485,7 @@ mod tests {
         let f = lkm_guard_findings(
             "8a1f\nnomount: guard ghost     OFF (-2)\nnomount: 5 of 6 guards armed, 0 unavailable\n",
             id,
+            0,
         );
         assert_eq!(f.len(), 1);
         assert!(matches!(f[0].level, Level::Warn));
@@ -2477,6 +2494,7 @@ mod tests {
         let f = lkm_guard_findings(
             "8a1f\nnomount: size guard: fcntl_setlk is inlined into the fcntl syscall on this kernel\n",
             id,
+            0,
         );
         assert_eq!(f.len(), 1);
         assert!(matches!(f[0].level, Level::Info), "a kernel-shape gap is a note");
@@ -2484,12 +2502,31 @@ mod tests {
         let f = lkm_guard_findings(
             "8a1f\nnomount: xattr guard off: cannot probe vfs_getxattr (-2).\nnomount: ghost guard: cannot probe unix_find_other (-2).\n",
             id,
+            0,
         );
         assert_eq!(f.iter().map(|x| matches!(x.level, Level::Warn)).collect::<Vec<_>>(), [true, false]);
 
-        assert!(lkm_guard_findings("8a1f\n", id).is_empty(), "a clean load has only the id");
-        assert!(lkm_guard_findings("77aa\nnomount: guard ghost OFF (-2)\n", id).is_empty(), "stale");
-        assert!(lkm_guard_findings("\nnomount: guard ghost OFF (-2)\n", "").is_empty());
+        assert!(lkm_guard_findings("8a1f\n", id, 0).is_empty(), "a clean load has only the id");
+        assert!(lkm_guard_findings("77aa\nnomount: guard ghost OFF (-2)\n", id, 0).is_empty(), "stale");
+        assert!(lkm_guard_findings("\nnomount: guard ghost OFF (-2)\n", "", 0).is_empty());
+    }
+
+    #[test]
+    fn maps_guard_off_matters_only_with_injected_files() {
+        let id = "8a1f";
+        let body = "8a1f\nnomount: maps spoof off: show_vma_header_prefix is inlined into \
+                    show_map_vma.\nnomount: guard maps      OFF (-2)\nnomount: 5 of 6 guards \
+                    armed, 0 unavailable\n";
+        let f = lkm_guard_findings(body, id, 0);
+        assert_eq!(f.len(), 1);
+        assert!(matches!(f[0].level, Level::Info));
+        assert!(f[0].detail.starts_with("nothing is injected"), "{}", f[0].detail);
+
+        let f = lkm_guard_findings(body, id, 3);
+        assert!(matches!(f[0].level, Level::Warn), "files injected: the gap is live");
+
+        let both = "8a1f\nnomount: guard maps      OFF (-2)\nnomount: guard ghost     OFF (-2)\n";
+        assert!(matches!(lkm_guard_findings(both, id, 0)[0].level, Level::Warn));
     }
     use crate::nm::LiveKind;
 

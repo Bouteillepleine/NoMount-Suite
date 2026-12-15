@@ -8,7 +8,8 @@ The initramfs holds tests/qemu/smoke-init.c as /init, the nm client, an erofs an
 victim image and a module tree. Every check the mode expects must report PASS (or XFAIL, for
 a name in tests/qemu/xfail); a missing check, a FAIL, an XPASS, no END line, a qemu that does
 not power off, a kernel splat after BEGIN, or an LKM line saying a guard or one of its probes is
-off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail).
+off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). --maps-rw 1|2 loads
+the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took.
 """
 import argparse
 import gzip
@@ -45,7 +46,7 @@ EXPECTED = {
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
             "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc", "map_files_hidden",
-            "map_files_root_exempt"] + COMMON,
+            "map_files_root_exempt", "maps_devino_ovl"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"
@@ -103,6 +104,11 @@ def sh(*cmd, **kw):
 
 
 def victim_tree(root):
+    # The two lower layers of the overlay ovl_maps_check mounts on /o.
+    for d, name in (("ovl", "stock.bin"), ("ovl2", "other.bin")):
+        os.makedirs(os.path.join(root, d))
+        with open(os.path.join(root, d, name), "wb") as f:
+            f.write(b"o" * 6000)
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
     files = {
@@ -148,8 +154,8 @@ def initramfs(args, work):
     erofs, ext4, module = build_images(work)
     init = build_init(args.cc, work)
     c = Cpio()
-    for d in ("dev", "proc", "sys", "v", "x", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
-              "m/x/etc", "m/x/etc/sub"):
+    for d in ("dev", "proc", "sys", "v", "x", "o", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
+              "m/x/etc", "m/x/etc/sub", "m/o"):
         c.dir(d)
     c.chardev("dev/console", 5, 1)
     c.chardev("dev/ttyAMA0", 204, 64)
@@ -163,6 +169,7 @@ def initramfs(args, work):
         c.file("m/%s/etc/sub/big.bin" % r, b"M" * 12288)
         c.file("m/%s/etc/shrink.conf" % r, b"m\n")
     # Added names for the RESOLVE_CACHED checks: one nothing served looks up, one it holds open.
+    c.file("m/o/inj.bin", b"i" * 5000)
     c.file("m/v/etc/cold.conf", b"cold\n")
     c.file("m/v/etc/warm.conf", b"warm\n")
     c.file("init", read(init), 0o755)
@@ -183,6 +190,8 @@ def boot(args, rd, log):
     append = "console=ttyAMA0 panic=-1 nmsmoke.mode=%s" % args.mode
     if args.xfail:
         append += " nmsmoke.xfail=%s" % args.xfail
+    if args.maps_rw:
+        append += " nmsmoke.maps_rw=%d" % args.maps_rw
     cmd = [args.qemu, "-M", "virt", "-cpu", args.cpu, "-smp", "2", "-m", "1536",
            "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none", "-no-reboot",
            "-kernel", args.kernel, "-initrd", rd, "-append", append]
@@ -273,6 +282,19 @@ def verdict(args, lines, timed_out):
         if w not in printed:
             problems.append("tests/qemu/xfail excuses %s%s, which this run did not print - drop the line"
                             % (WARN, w))
+    if args.maps_rw:
+        want_rw = "nomount: maps spoof: line rewrite forced on %s" % (
+            "show_map_vma" if args.maps_rw == 1 else "show_map")
+        if not any(want_rw in l for l in lines):
+            problems.append("maps_rw=%d did not take: no \"%s\" line" % (args.maps_rw, want_rw))
+        # Before 6.8 maps_devino_ovl gives the rewrite a line to change; from 6.8 there is none.
+        v = re.search(r"-(\d+)\.(\d+)$", args.kmi or "")
+        did = "nomount: maps spoof: rewrote a line (forced)"
+        if v and (int(v.group(1)), int(v.group(2))) < (6, 8) and not any(did in l for l in lines):
+            problems.append("maps_rw=%d never rewrote a line: no \"%s\" line" % (args.maps_rw, did))
+    for l in lines:
+        if "was not in the shape" in l:
+            problems.append("maps line rewrite refused a line: %s" % l.strip())
     for l in lines:
         if "Kernel panic" in l and not any(l.strip() in p for p in problems):
             problems.append("kernel log: %s" % l.strip())
@@ -300,6 +322,8 @@ def main():
     ap.add_argument("--mode", choices=sorted(EXPECTED), default="builtin")
     ap.add_argument("--ko")
     ap.add_argument("--loader")
+    ap.add_argument("--maps-rw", type=int, choices=(1, 2),
+                    help="force the LKM's maps line rewrite: 1 from show_map_vma, 2 from show_map")
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
     ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
@@ -316,6 +340,8 @@ def main():
     args.xwarn = [n[len(WARN):] for n in known if n.startswith(WARN) and n != WARN and args.mode == "lkm"]
     if args.mode == "lkm" and not (args.ko and args.loader):
         ap.error("--mode lkm needs --ko and --loader")
+    if args.maps_rw and args.mode != "lkm":
+        ap.error("--maps-rw needs --mode lkm")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):
         if not shutil.which(tool):
             sys.exit("smoke: %s is not installed" % tool)

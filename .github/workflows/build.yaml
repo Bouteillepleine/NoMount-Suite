@@ -101,6 +101,9 @@ jobs:
       - name: Engine listing tail positions
         run: sh tests/tail-gap-check.sh
 
+      - name: LKM maps line rewrite
+        run: sh tests/maps-line-check.sh
+
       - name: Check-request watcher
         run: sh tests/checkwatch.sh
 
@@ -855,7 +858,7 @@ jobs:
     name: load ${{ matrix.kmi }} on stock GKI
     needs: [package, gki-src-kernel]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -967,12 +970,27 @@ jobs:
             --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
             --kmi "$KMI" --log "$RUNNER_TEMP/smoke-console.log"
 
+      # A stock GKI inlines neither maps function, so the line rewrite the LKM uses where one
+      # is inlined would never run here: force it, from each of the two places it can hook.
+      - name: Boot again with the maps line rewrite forced
+        env:
+          KMI: ${{ matrix.kmi }}
+          CPU: ${{ matrix.cpu }}
+        run: |
+          set -eu
+          Z="$RUNNER_TEMP/z"
+          for rw in 1 2; do
+            python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
+              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
+              --kmi "$KMI" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
+          done
+
       - name: Upload the console log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-console-${{ matrix.kmi }}
-          path: ${{ runner.temp }}/smoke-console.log
+          path: ${{ runner.temp }}/smoke-console*.log
           if-no-files-found: ignore
 
   # The verdict release.yml reads. Its publish job needs this workflow, and a skipped job in a

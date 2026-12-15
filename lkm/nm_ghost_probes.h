@@ -12,6 +12,9 @@ void nm_ghost_probes_exit(void);
 /* Which of names[] the function host calls with a bl (bit i for names[i]); init only. */
 unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
 			  unsigned long *start);
+/* The same, counting a tail call (b) as a call. */
+unsigned long nm_gp_reaches(const char *host, const char * const *names, size_t n,
+			    unsigned long *start);
 
 /* ghost.c's path buffer: allocated before any guard arms, freed after they are gone. */
 int ghost_pathbuf_init(void);

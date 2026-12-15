@@ -45,6 +45,7 @@
 
 static char mode[32] = "builtin";
 static char xfails[256];
+static char maps_rw[32];
 static int n_pass, n_fail, n_xfail, n_xpass;
 
 static void say(const char *fmt, ...)
@@ -344,6 +345,9 @@ static void cmdline(void)
 			snprintf(mode, sizeof(mode), "%s", t + 13);
 		else if (!strncmp(t, "nmsmoke.xfail=", 14))
 			snprintf(xfails, sizeof(xfails), "%s", t + 14);
+		else if (!strncmp(t, "nmsmoke.maps_rw=", 16))
+			snprintf(maps_rw, sizeof(maps_rw), "%s", !strcmp(t + 16, "1") ? "maps_rw_vma=1" :
+				 !strcmp(t + 16, "2") ? "maps_rw_map=1" : "");
 	}
 }
 
@@ -418,7 +422,7 @@ static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned 
 }
 
 /* Mapped, each path shows in maps the dev:ino stat gives it: the task_mmu.c hunk, or the
- * LKM's two show_map_vma probes. Apps read their own maps, so a mismatch is a tell. */
+ * LKM's maps probes or line rewrite. Apps read their own maps, so a mismatch is a tell. */
 static void maps_check(const char *name, const char *const *paths, int n)
 {
 	char why[512] = "";
@@ -453,6 +457,60 @@ static void maps_check(const char *name, const char *const *paths, int n)
 			close(fd);
 	}
 	check(name, ok, "%s", why);
+}
+
+/* An injected file in an overlayfs dir: before 6.8 maps shows a stock file's lower fs,
+ * while the injected inode sits on the overlay's own superblock, so this is the case the
+ * maps spoof has to change (the /product/overlay one). Its maps dev must be a stock
+ * sibling's and its ino the one stat gives. From 6.8 maps shows the overlay for both. */
+static void ovl_maps_check(void)
+{
+	unsigned int sm = 0, sn = 0, im = 0, in = 0, rel_a = 0, rel_b = 0;
+	unsigned long sino = 0, iino = 0;
+	void *sa = MAP_FAILED, *ia = MAP_FAILED;
+	struct stat st, od;
+	int sfd, ifd, rc, e = 0, live, pre68;
+	char uts[64];
+	long got = slurp("/proc/sys/kernel/osrelease", uts, sizeof(uts));
+
+	pre68 = got > 0 && sscanf(uts, "%u.%u", &rel_a, &rel_b) == 2 &&
+		(rel_a < 6 || (rel_a == 6 && rel_b < 8));
+	if (mount("overlay", "/o", "overlay", MS_RDONLY, "lowerdir=/v/ovl:/v/ovl2")) {
+		check("maps_devino_ovl", 0, "mount overlay on /o: %s", strerror(errno));
+		return;
+	}
+	rc = nm("add", "/o/inj.bin", "/m/o/inj.bin");
+	sfd = open("/o/stock.bin", O_RDONLY | O_CLOEXEC);
+	ifd = open("/o/inj.bin", O_RDONLY | O_CLOEXEC);
+	if (sfd >= 0)
+		sa = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, sfd, 0);
+	if (ifd >= 0)
+		ia = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, ifd, 0);
+	if (sfd < 0 || ifd < 0 || sa == MAP_FAILED || ia == MAP_FAILED || stat("/o/inj.bin", &st) ||
+	    stat("/o", &od))
+		e = errno;
+	if (rc || e || maps_devino(sa, &sm, &sn, &sino) || maps_devino(ia, &im, &in, &iino)) {
+		check("maps_devino_ovl", 0, "nm add rc %d, stock fd %d, injected fd %d, errno %d", rc, sfd,
+		      ifd, e);
+	} else {
+		/* Before 6.8 the stock line must name another dev than the overlay's, or the
+		 * spoof had nothing to change and a pass would prove nothing. */
+		live = sm != major(od.st_dev) || sn != minor(od.st_dev);
+		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino && (live || !pre68),
+		      "injected maps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
+		      im, in, iino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
+		      minor(od.st_dev), live ? "" : pre68 ? " (nothing to change: no proof)" : " (6.8+)");
+	}
+	if (sa != MAP_FAILED)
+		munmap(sa, 4096);
+	if (ia != MAP_FAILED)
+		munmap(ia, 4096);
+	if (sfd >= 0)
+		close(sfd);
+	if (ifd >= 0)
+		close(ifd);
+	nm("del", "/o/inj.bin", NULL);
+	umount("/o");
 }
 
 static void victim_checks(const char *root, const char *fs, int stock_entries)
@@ -1597,7 +1655,7 @@ static void module_hidden_check(int loaded)
 
 static int load_module(void)
 {
-	char *argv[] = { "/bin/loader", "/nomount.ko", NULL };
+	char *argv[] = { "/bin/loader", "/nomount.ko", maps_rw[0] ? maps_rw : NULL, NULL };
 	char out[4096], *l, *save = NULL;
 	int rc = run(argv, out, sizeof(out));
 
@@ -1659,8 +1717,10 @@ int main(void)
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
 	hidden_checks(builtin);
-	if (!builtin)
+	if (!builtin) {
 		map_files_check();
+		ovl_maps_check();
+	}
 
 	rc = nm("del", "/v/etc/hosts", NULL);
 	got = slurp("/v/etc/hosts", buf, sizeof(buf));
