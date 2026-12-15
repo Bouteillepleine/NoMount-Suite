@@ -108,7 +108,19 @@ pub const DENY_MAX: usize = 8;
 /// user 10", and silently widening it to every user is the kind of guess that hides a
 /// mistake instead of surfacing it.
 pub fn resolve_appid_list(spec: &str) -> Result<Vec<u32>> {
-    resolve_appid_list_in(spec, &installed_packages().unwrap_or_default())
+    let installed = installed_packages();
+    if installed.is_none() {
+        let named = spec
+            .split(',')
+            .map(str::trim)
+            .find(|e| !e.is_empty() && e.parse::<u32>().is_err());
+        if let Some(e) = named {
+            anyhow::bail!(
+                "packages.list could not be read, so {e} cannot be resolved - pass its appid instead"
+            );
+        }
+    }
+    resolve_appid_list_in(spec, &installed.unwrap_or_default())
 }
 
 /// The testable half: `installed` injected rather than shelled out of `pm`.

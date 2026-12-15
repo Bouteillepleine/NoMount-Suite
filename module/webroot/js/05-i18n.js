@@ -141,6 +141,7 @@
     "Continue": "继续",
     "Details": "详情",
     "OK": "确定",
+    "Close": "关闭",
 
     "Engine unreachable": "引擎无法访问",
     "SELinux denied this page the netlink socket, so the engine could not answer. Injections may well be live - run `nomount check` from a terminal to be sure.":
@@ -278,6 +279,9 @@
     "⛔ The mount pass never ran this boot, so": "⛔ 本次开机挂载流程没有运行，所以",
     ". On KernelSU that means the manager has no metamodule support: update it.":
       "。在 KernelSU 上，这表示管理器不支持元模块：请更新它。",
+    ". Another metamodule (": "。另一个元模块（",
+    ") holds the metamodule slot, so the manager never calls NoMount: remove it, or reinstall NoMount.":
+      "）占用了元模块位置，所以管理器从不调用 NoMount：请移除它，或重新安装 NoMount。",
     "⚠️ An earlier boot recorded an incident. The Suite is running now — this is a saved record, not current state.":
       "⚠️ 之前的一次开机记录了故障。Suite 现在正在运行 — 这是保存的记录，不是当前状态。",
     "Replace the saved baseline?": "替换已保存的基线？",

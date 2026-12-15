@@ -183,6 +183,45 @@ else
 		"ℹ️ 3 rules - late module content may not be served - run $BIN reload"
 	echo 'version=vtest' > "$MODDIR/module.prop"
 fi
+
+echo
+echo "a ksud without module config"
+mkdir -p "$WORK/kbin"; printf '#!/bin/sh\nexit 2\n' > "$WORK/kbin/ksud"; chmod +x "$WORK/kbin/ksud"
+printf 'id=meta-nomount\ndescription=old\n' > "$MODDIR/module.prop"
+( PATH="$WORK/kbin:$PATH"; APATCH=""; nm_card "ℹ️ 3 rules - tap Reload in the WebUI" )
+check "falls back to module.prop, worded for a manager with a WebUI" \
+	"$(sed -n 's/^description=//p' "$MODDIR/module.prop")" "ℹ️ 3 rules - tap Reload in the WebUI"
+echo 'version=vtest' > "$MODDIR/module.prop"
+
+echo
+echo "a crash-loop park drops every engine table, not only the rules"
+cat > "$WORK/fake-nm" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FAKE_NM_LOG"
+[ "$*" = "l p" ] && printf '/data/x/\n/data/y z/\n'
+exit 0
+EOF
+chmod +x "$WORK/fake-nm"
+FAKE_NM_LOG="$WORK/nm.log"; export FAKE_NM_LOG
+# The Magisk case above leaves BIN at the real binary path, and a park runs "$BIN" unbind.
+unset BIN
+fresh; boot foreground; : > "$FAKE_NM_LOG"
+_ob=$NM_BIN; NM_BIN="$WORK/fake-nm"
+check "a third restart parks it" "$(soft 4)" "parked"
+NM_BIN=$_ob
+check "  and empties all three ghost tables" "$(grep -cxE 'k g [puc]-' "$FAKE_NM_LOG")" "3"
+check "  and deletes each maps-cloak rule as listed" "$(grep -cxE 'k p ~/data/(x/|y z/)' "$FAKE_NM_LOG")" "2"
+
+echo
+echo "an installer insmod that never returned"
+fresh; : > "$MODDIR/lkm-load.sh"
+echo "build abc on 6.1.0" > "$NMDIR/.install-insmod"
+nm_lkm_boot_load >/dev/null 2>&1; rc=$?
+check "parks the next boot instead of loading the module again" "$rc $(tripped)" "0 tripped"
+check "  with an incident naming the installer" \
+	"$(grep -c "^reason=the installer's live load of the engine module never finished (build abc on 6.1.0)" "$NMDIR/incident.log")" "1"
+check "  and the marker is consumed" "$([ -e "$NMDIR/.install-insmod" ] && echo left || echo gone)" "gone"
+rm -f "$MODDIR/lkm-load.sh"
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

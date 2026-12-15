@@ -30,6 +30,9 @@ DEPLOY_PROFILE="debug"
 # --lite: package only the 00_ zip, the one a contributor without the eight engine
 # modules can build. A release never uses it: CI ships both.
 LITE_ONLY=false
+# --dev: a build that is not the release. The zips and module.prop's version line carry
+# the commit; versionCode does not change, so update offers still key on the release.
+DEV_LABEL=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -41,6 +44,7 @@ while [[ $# -gt 0 ]]; do
         --release) DEPLOY_PROFILE="release"; shift ;;
         --debug)   DEPLOY_PROFILE="debug"; shift ;;
         --lite)    LITE_ONLY=true; shift ;;
+        --dev)     DEV_LABEL=true; shift ;;
         *)         echo "Unknown arg: $1"; exit 1 ;;
     esac
 done
@@ -190,6 +194,11 @@ if [ -n "$_dirt" ]; then
 fi
 export BUILD_COMMIT
 echo "==> Build commit: ${BUILD_COMMIT}"
+ZIP_VERSION="$VERSION"
+if [ "$DEV_LABEL" = true ]; then
+    ZIP_VERSION="${VERSION}-g${BUILD_COMMIT}"
+    echo "==> Dev build: the zips and module.prop say ${ZIP_VERSION}"
+fi
 if [ -n "$_dirt" ]; then
     echo "    +dirty because these paths are not clean:"
     printf '%s\n' "$_dirt" | sed 's/^/      /'
@@ -361,8 +370,8 @@ package_zip() {
     # NoMount built in, which is every kernel the three OnePlus builders ship,
     # and those builders match the 00_NoMount-Module-*.zip name - so the LKM
     # one is deliberately named 01_* to stay out of their way.
-    local out_name="00_NoMount-Module-${VERSION}${suffix}.zip"
-    [ "$variant" = "lkm" ] && out_name="01_NoMount-Module-LKM-${VERSION}${suffix}.zip"
+    local out_name="00_NoMount-Module-${ZIP_VERSION}${suffix}.zip"
+    [ "$variant" = "lkm" ] && out_name="01_NoMount-Module-LKM-${ZIP_VERSION}${suffix}.zip"
     local out_path="$RELEASE_DIR/$profile/$out_name"
     local staging
     staging="$(mktemp -d)"
@@ -421,7 +430,7 @@ package_zip() {
     fi
     cp "$MODULE_DIR/module.prop" "$staging/module.prop"
 
-    sed -i "s/^version=.*/version=${VERSION}/" "$staging/module.prop"
+    sed -i "s/^version=.*/version=${ZIP_VERSION}/" "$staging/module.prop"
 
     # The two flavors are different artifacts and need different OTA endpoints. Both used
     # to ship the SAME module.prop, so both pointed at update.json, which only ever names
@@ -758,17 +767,17 @@ fi
 
 echo ""
 echo "==> Build complete"
-echo "    Debug:   $RELEASE_DIR/debug/00_NoMount-Module-${VERSION}-debug.zip"
-echo "    Release: $RELEASE_DIR/release/00_NoMount-Module-${VERSION}.zip"
+echo "    Debug:   $RELEASE_DIR/debug/00_NoMount-Module-${ZIP_VERSION}-debug.zip"
+echo "    Release: $RELEASE_DIR/release/00_NoMount-Module-${ZIP_VERSION}.zip"
 if [ "$LITE_ONLY" != true ]; then
-    echo "    LKM:     $RELEASE_DIR/release/01_NoMount-Module-LKM-${VERSION}.zip"
+    echo "    LKM:     $RELEASE_DIR/release/01_NoMount-Module-LKM-${ZIP_VERSION}.zip"
 fi
 
 if [ "$DEPLOY" = true ]; then
     if [ "$DEPLOY_PROFILE" = "release" ]; then
-        ZIP="$RELEASE_DIR/release/00_NoMount-Module-${VERSION}.zip"
+        ZIP="$RELEASE_DIR/release/00_NoMount-Module-${ZIP_VERSION}.zip"
     else
-        ZIP="$RELEASE_DIR/debug/00_NoMount-Module-${VERSION}-debug.zip"
+        ZIP="$RELEASE_DIR/debug/00_NoMount-Module-${ZIP_VERSION}-debug.zip"
     fi
     if [ ! -f "$ZIP" ]; then
         echo "fatal: ${DEPLOY_PROFILE} zip not found at $ZIP" >&2

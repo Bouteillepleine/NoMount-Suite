@@ -15,7 +15,14 @@
       "Stop hiding"))) return;
     const done = busy(btn, op === "block" ? "Hiding..." : "Unhiding...");
     const r = await nm(`uid ${op} ${shq(v)}`);
-    if (r.errno === 0) {
+    // The row's Unhide already reads this line: a glob or the DenyList still covering the
+    // app exits 0, and a green toast there says the opposite of what happened.
+    const still = op === "unblock" && ((r.stdout || "") + "\n" + (r.stderr || ""))
+      .split("\n").find(l => /stays hidden/.test(l));
+    if (r.errno === 0 && still) {
+      toast(still.replace(/^ok:\s*/, ""), "bad");
+      refreshBlocked();
+    } else if (r.errno === 0) {
       toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${v} ${op === "block" ? "hidden" : "unhidden"}`, "ok");
       if (op === "block") $("uid").value = "";
       refreshBlocked();

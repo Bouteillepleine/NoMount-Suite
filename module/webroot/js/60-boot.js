@@ -141,9 +141,10 @@
     pkgKey: (el, ev) => pkgKey(ev),
     refreshAllSafe: (el) => { refreshAll(el).catch(refreshFailed); },
     clearRuleFilter: () => {
-      const f = $("rulefilter");
+      // By file hides #rulefilter and shows #vfsfilter, but keeps this button.
+      const f = $(_fileView ? "vfsfilter" : "rulefilter");
       if (f) f.value = "";
-      filterRules();
+      if (_fileView) renderFilesFull(); else filterRules();
     },
     activateOnEnter: (el, ev) => {
       if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); el.click(); }

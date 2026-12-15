@@ -47,6 +47,8 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/build.yaml
+    with:
+      release: true
 
   # The engine gates, for this commit, in this run. v1.3.218 went public 20 minutes before
   # the push-triggered matrix of the same commit had a verdict. All ten versions plus the

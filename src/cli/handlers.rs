@@ -387,6 +387,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         );
     }
     let mut desired: BTreeMap<String, u32> = BTreeMap::new();
+    let mut unresolved = 0u32;
 
     // The early pass cannot resolve packages, so it leans on the cache for these too.
     if follows_denylist(follow_ksu, early) {
@@ -466,6 +467,8 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             Ok(Resolved::Uid(uid)) => {
                 desired.insert(e.clone(), uid);
             }
+            // Resolved against an empty map: unknown, not absent.
+            Ok(Resolved::NotInstalled) if !early && !installed_known => unresolved += 1,
             Ok(Resolved::NotInstalled) => rep.not_installed += 1,
             Err(err) => {
                 if blocklist::redact_hide_list() {
@@ -476,6 +479,13 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
                 rep.skipped += 1;
             }
         }
+    }
+    if unresolved > 0 {
+        eprintln!(
+            "nomount: packages.list could not be read, so {unresolved} named entr(ies) could \
+             not be resolved this pass - counted as skipped, not as not installed"
+        );
+        rep.skipped += unresolved;
     }
 
     if mirror_feeds_desired(early, list_known) {

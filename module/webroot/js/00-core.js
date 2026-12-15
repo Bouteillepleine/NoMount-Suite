@@ -152,25 +152,29 @@
   document.getElementById("toast").addEventListener("click", function () {
     const t = $("toast");
     clearTimeout(t._t); t.className = "";
-    if (t._full) confirmAction("Details", t._full, "OK");
+    if (t._full) confirmAction("Details", t._full, "Close", "info");
   });
 
   let _cfClose = null;
-  function confirmAction(title, body, verb) {
+  // kind "info" is a read-only popup: one neutral Close, no Cancel, nothing confirmed.
+  function confirmAction(title, body, verb, kind) {
     return new Promise(function (resolve) {
       const wrap = $("confirm"), yes = $("cfYes"), no = $("cfNo");
       if (!wrap) { resolve(false); return; }
       if (_cfClose) _cfClose(false);
+      const info = kind === "info";
       $("cfTitle").textContent = title;
       $("cfBody").textContent = body;
       yes.textContent = verb;
+      yes.classList.toggle("danger", !info);
+      no.classList.toggle("u-hide", info);
       wrap.hidden = false;
       const returnTo = document.activeElement;
       const onKey = function (e) {
         if (e.key === "Escape") { done(false); return; }
         if (e.key !== "Tab") return;
         e.preventDefault();
-        const first = no, last = yes;
+        const first = info ? yes : no, last = yes;
         const fwd = !e.shiftKey;
         const next = document.activeElement === last ? (fwd ? first : no)
                    : document.activeElement === first ? (fwd ? last : last)
@@ -192,7 +196,7 @@
       no.onclick = function () { done(false); };
       wrap.onclick = onWrap;
       document.addEventListener("keydown", onKey);
-      try { no.focus(); } catch (e) {}
+      try { (info ? yes : no).focus(); } catch (e) {}
     });
   }
 
