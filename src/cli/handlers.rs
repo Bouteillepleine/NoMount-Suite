@@ -34,6 +34,55 @@ fn unblock_message(target: &str, uid: Option<u32>, existed: bool, unhid: bool) -
     }
 }
 
+/// What became of the apps a removed glob matched. `cover` names what still hides an appid.
+fn glob_unblock_message(
+    target: &str,
+    ours: &[(String, u32)],
+    live: &[u32],
+    cover: impl Fn(u32) -> Option<String>,
+) -> String {
+    let n = ours.len();
+    if n == 0 {
+        return format!("ok: {target} removed - it matched no installed app");
+    }
+    let mut kept: Vec<(&str, Option<String>)> = ours
+        .iter()
+        .filter(|(_, u)| live.iter().any(|l| appid(*l) == appid(*u)))
+        .map(|(p, u)| (p.as_str(), cover(appid(*u))))
+        .collect();
+    kept.sort();
+    let gone = n - kept.len();
+    match kept.as_slice() {
+        [] => format!("ok: {target} removed - its {n} app(s) un-hidden"),
+        [(p, Some(by))] => format!(
+            "ok: {target} removed - {gone} of its {n} app(s) un-hidden; {p} stays hidden, \
+             because {by} still covers it"
+        ),
+        [(p, None)] => format!(
+            "ok: {target} removed - {gone} of its {n} app(s) un-hidden; {p} stays hidden: \
+             it could not be un-hidden"
+        ),
+        _ => {
+            let mut shown: Vec<String> = kept
+                .iter()
+                .take(4)
+                .map(|(p, by)| match by {
+                    Some(by) => format!("{p} ({by})"),
+                    None => format!("{p} (could not be un-hidden)"),
+                })
+                .collect();
+            if kept.len() > shown.len() {
+                shown.push("...".to_string());
+            }
+            format!(
+                "ok: {target} removed - {gone} of its {n} app(s) un-hidden; {} stay hidden: {}",
+                kept.len(),
+                shown.join(", ")
+            )
+        }
+    }
+}
+
 fn still_covered_by(entries: &[String], installed: &[(String, u32)], id: u32) -> Option<String> {
     // Some(reason) means "keep this one hidden". If we cannot tell whether the DenyList is
     // followed, keeping it is the safe answer -- the alternative is un-hiding on a guess.
@@ -735,16 +784,36 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
         }
         UidAction::Unblock { target } => {
             if blocklist::is_pattern(&target) {
+                // Read before the entry goes: afterwards nothing says which apps it matched.
+                let installed = blocklist::installed_packages();
+                // A glob never hides below the app range, so those matches were never its own.
+                let ours: Vec<(String, u32)> = installed
+                    .as_deref()
+                    .and_then(|i| blocklist::expand(&target, i).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(_, u)| appid(*u) >= blocklist::FIRST_APP_APPID)
+                    .collect();
                 let existed = blocklist::remove(&target)?;
                 let _pass = pass_guard();
                 let rep = reapply_blocklist(&nm, false);
                 if existed {
-                    println!(
-                        "ok: {target} removed - {} package(s) un-hidden, {} still hidden{}",
-                        rep.retired,
-                        rep.hidden,
-                        rep.fail_note()
-                    );
+                    // Checked against the engine, not the re-apply's counts, which cover
+                    // every entry and could not say whether this glob's apps came out.
+                    match (installed.as_deref(), blocklist::read(), nm.uid_list_live()) {
+                        (Some(inst), Ok(survivors), Ok(live)) => println!(
+                            "{}{}",
+                            glob_unblock_message(&target, &ours, &live, |id| {
+                                still_covered_by(&survivors, inst, id)
+                            }),
+                            rep.fail_note()
+                        ),
+                        _ => println!(
+                            "ok: {target} removed - whether its apps are still hidden could not \
+                             be checked{}",
+                            rep.fail_note()
+                        ),
+                    }
                 } else {
                     println!("ok: {target} was not in the hide list");
                 }
@@ -1225,6 +1294,39 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glob_unhide_reports_its_own_apps() {
+        let ours = vec![
+            ("com.x.bank".to_string(), 10_101),
+            ("com.x.pay".to_string(), 10_102),
+            ("com.x.shop".to_string(), 10_103),
+        ];
+        let none = |_| None;
+        assert_eq!(
+            glob_unblock_message("com.x.*", &[], &[10_200], none),
+            "ok: com.x.* removed - it matched no installed app"
+        );
+        // A secondary user's uid is the same app.
+        assert_eq!(
+            glob_unblock_message("com.x.*", &ours, &[10_200, 1_010_200], none),
+            "ok: com.x.* removed - its 3 app(s) un-hidden"
+        );
+        let by = |id: u32| (id == 10_101).then(|| "*.bank".to_string());
+        let m = glob_unblock_message("com.x.*", &ours, &[1_010_101], by);
+        assert_eq!(
+            m,
+            "ok: com.x.* removed - 2 of its 3 app(s) un-hidden; com.x.bank stays hidden, \
+             because *.bank still covers it"
+        );
+        let m = glob_unblock_message("com.x.*", &ours, &[10_101, 10_103], by);
+        assert_eq!(
+            m,
+            "ok: com.x.* removed - 1 of its 3 app(s) un-hidden; 2 stay hidden: com.x.bank \
+             (*.bank), com.x.shop (could not be un-hidden)"
+        );
+        assert!(glob_unblock_message("com.x.*", &ours, &[10_102], none).contains("stays hidden: it"));
+    }
 
     // Each refusal fires before an nm process is spawned, so this needs no engine.
     #[test]
