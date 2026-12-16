@@ -14,6 +14,13 @@
 > engine, and `nomount check` names anything that needs a newer one. Release dates
 > are on the [releases page](https://github.com/Bouteillepleine/NoMount-Suite/releases).
 
+## v1.3.222 — engine v36 · 1.36.14 ([engine]: rebuilt kernel or the 01_ zip)
+
+- [engine] close events as stock, 4.x crash fixed, faster big dirs
+- [LKM] maps lines and priority calls as stock
+- [Suite] guard probation and boot history; CLI explain, config export/import
+- [WebUI] clearer wording, KernelSU gap banner
+
 ## v1.3.221 — engine v36 · 1.36.12 ([engine]: rebuilt kernel or the 01_ zip)
 
 - [engine] O_DIRECT and direct reads as stock (6.0+, OPlus overlays, past EOF, 6.18 erofs)
