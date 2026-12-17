@@ -108,22 +108,32 @@ pub fn run_export(file: &str) -> Result<()> {
     Ok(())
 }
 
-/// Exact hide-list entries below the app range, which `uid block` takes only with --force.
-/// Globs are left out: a pass never applies a glob hit below the range.
-fn below_app_range(files: &[(String, String)], installed: &[(String, u32)]) -> Vec<String> {
+/// Exact hide-list entries, globs left out: a pass never applies a glob hit below the range.
+/// The legacy file is also the module skip list, read as the pass reads it.
+fn exact_hide_entries(files: &[(String, String)]) -> Vec<&str> {
     let mut out = Vec::new();
     for (name, body) in files {
-        if name != "uidhide" && name != "blocklist" {
+        let legacy = name == "blocklist";
+        if name != "uidhide" && !legacy {
             continue;
         }
         for e in crate::statefile::list_entries(body) {
-            if crate::blocklist::is_pattern(e) {
+            if crate::blocklist::is_pattern(e) || (legacy && !crate::blocklist::legacy_app(e)) {
                 continue;
             }
-            if let Ok(crate::blocklist::Resolved::Uid(u)) = crate::blocklist::resolve_in(e, installed) {
-                if u < crate::blocklist::FIRST_APP_APPID {
-                    out.push(e.to_string());
-                }
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Exact hide-list entries below the app range, which `uid block` takes only with --force.
+fn below_app_range(files: &[(String, String)], installed: &[(String, u32)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in exact_hide_entries(files) {
+        if let Ok(crate::blocklist::Resolved::Uid(u)) = crate::blocklist::resolve_in(e, installed) {
+            if u < crate::blocklist::FIRST_APP_APPID {
+                out.push(e.to_string());
             }
         }
     }
@@ -145,7 +155,18 @@ pub fn run_import(file: &str, dry_run: bool, force: bool) -> Result<()> {
         println!("nothing to import: {file} names no settings file");
         return Ok(());
     }
-    let low = below_app_range(&files, &crate::blocklist::installed_packages().unwrap_or_default());
+    let installed = crate::blocklist::installed_packages();
+    if installed.is_none()
+        && !force
+        && exact_hide_entries(&files).iter().any(|e| !e.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!(
+            "the installed-package map could not be read, so whether the hide list names an app \
+             below the app range cannot be checked. Retry when `pm list packages` works, or pass \
+             --force. Nothing was written."
+        );
+    }
+    let low = below_app_range(&files, &installed.unwrap_or_default());
     if !low.is_empty() && !force {
         let which = if crate::blocklist::redact_hide_list() { format!("{} entr(ies)", low.len()) } else { low.join(", ") };
         bail!(
@@ -219,6 +240,8 @@ mod tests {
             ("whiteouts.txt".to_string(), "1000\n".to_string()),
         ];
         assert_eq!(below_app_range(&files, &installed), vec!["android", "2000"]);
+        let legacy = vec![("blocklist".to_string(), "somemodule\n1000\n".to_string())];
+        assert_eq!(below_app_range(&legacy, &installed), vec!["1000"], "a module id is not an app");
     }
 
     #[test]

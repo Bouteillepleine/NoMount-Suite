@@ -434,7 +434,7 @@ fn reconcile_plan_and_live(
     live: &[LiveRule],
     durable: Option<&HashSet<PathBuf>>,
     absorbed: Option<&HashSet<PathBuf>>,
-    boot_tried: &HashSet<(PathBuf, PathBuf)>,
+    boot_tried: &HashSet<(char, PathBuf, PathBuf)>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     let planned: HashMap<&Path, &PlanEntry> = plan
@@ -468,7 +468,9 @@ fn reconcile_plan_and_live(
             };
             if !up {
                 let row = format!("{} (from {})", t.display(), e.module);
-                if boot_tried.contains(&(t.to_path_buf(), e.source.clone())) {
+                let tried = crate::mount::boot_kind(e.kind)
+                    .is_some_and(|k| boot_tried.contains(&(k, t.to_path_buf(), e.source.clone())));
+                if tried {
                     boot_failed.push(row);
                 } else {
                     at_boot.push(row);
@@ -3303,17 +3305,22 @@ uid=10123
     #[test]
     fn a_my_partition_rule_the_boot_pass_tried_is_a_warning() {
         let plan = vec![inj("m", "/my_product/etc/x.xml", "/data/adb/modules/m/my_product/etc/x.xml")];
-        let tried: HashSet<(PathBuf, PathBuf)> = [(
-            PathBuf::from("/my_product/etc/x.xml"),
-            PathBuf::from("/data/adb/modules/m/my_product/etc/x.xml"),
-        )]
-        .into_iter()
-        .collect();
+        let rec = |k: char| -> HashSet<(char, PathBuf, PathBuf)> {
+            [(
+                k,
+                PathBuf::from("/my_product/etc/x.xml"),
+                PathBuf::from("/data/adb/modules/m/my_product/etc/x.xml"),
+            )]
+            .into_iter()
+            .collect()
+        };
         let empty = HashSet::new();
-        let f = reconcile_plan_and_live(&plan, &[], Some(&empty), Some(&empty), &tried);
+        let f = reconcile_plan_and_live(&plan, &[], Some(&empty), Some(&empty), &rec('i'));
         assert_eq!(f.len(), 1, "{:?}", f.iter().map(|x| x.check).collect::<Vec<_>>());
         assert_eq!(f[0].check, "my_* rule the boot pass could not apply");
         assert_eq!(f[0].level, Level::Warn);
+        let f = reconcile_plan_and_live(&plan, &[], Some(&empty), Some(&empty), &rec('w'));
+        assert_eq!(f[0].check, "my_* changes wait for the next boot", "the boot planned a whiteout there");
     }
 
     #[test]

@@ -709,20 +709,14 @@ nm_guard_soft_loop() {
 # The foreground passes returned: this boot stops counting. The late reload/absorb at +45 s
 # installs rules too, so it holds the count again while it runs, and only after this
 # marker - a slow foreground would otherwise clear the hold it had just taken.
+# Probation ends here too; the marker says so, for the late hold.
 nm_guard_fg_done() {
     nm_stage foreground-done
+    _gfp=""
+    [ -e "$NMDIR/probation" ] && _gfp=probation
     rm -f "$NMDIR/bootcount" "$NMDIR/probation"
-    : > "$NMDIR/.guard_fg"
-}
-
-# The count the late pass holds, read before the foreground returns. Probation ends there,
-# so a probation boot holds what it would count without the head start.
-nm_guard_late_count() {
-    _glc=$(cat "$NMDIR/bootcount" 2>/dev/null)
-    case "$_glc" in ''|*[!0-9]*) unset _glc; return 0 ;; esac
-    [ -e "$NMDIR/probation" ] && [ "$_glc" -gt 1 ] && _glc=$((_glc - 1))
-    echo "$_glc"
-    unset _glc
+    echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg"
+    unset _gfp
 }
 
 # $1 = this boot's count, read before the late pass was forked; $2 = the foreground's pid,
@@ -741,7 +735,12 @@ nm_guard_late_hold() {
     done
     unset _gw
     case "$1" in ''|*[!0-9]*|0) return 0 ;; esac
-    echo "$1" > "$NMDIR/bootcount"
+    _gc=$1
+    # A probation boot whose foreground returned counts as an ordinary one. Without that
+    # signal (boot never completed) it keeps the probation count.
+    [ "$(cat "$NMDIR/.guard_fg" 2>/dev/null)" = probation ] && [ "$_gc" -gt 1 ] && _gc=$((_gc - 1))
+    echo "$_gc" > "$NMDIR/bootcount"
+    unset _gc
     sync 2>/dev/null
 }
 

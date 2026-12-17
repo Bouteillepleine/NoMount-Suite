@@ -1718,18 +1718,27 @@ fn boot_id() -> Option<String> {
 fn write_boot_deferred(plan: &[PlanEntry]) {
     let Some(id) = boot_id() else { return };
     let mut body = format!("boot {id}\n");
-    for e in plan.iter().filter(|e| e.kind != PlanKind::Bind && deferred_to_boot(&e.target)) {
+    for e in plan.iter().filter(|e| deferred_to_boot(&e.target)) {
+        let Some(k) = boot_kind(e.kind) else { continue };
         let (t, s) = (e.target.to_string_lossy(), e.source.to_string_lossy());
         if t.contains(['\t', '\n']) || s.contains(['\t', '\n']) {
             continue;
         }
-        body.push_str(&format!("{t}\t{s}\n"));
+        body.push_str(&format!("{k}\t{t}\t{s}\n"));
     }
     let _ = crate::statefile::write_atomic(BOOT_DEFERRED, body);
 }
 
-/// (target, source) of the my_* rules this boot's pass planned; empty for an earlier boot.
-pub(crate) fn boot_deferred_tried() -> HashSet<(PathBuf, PathBuf)> {
+pub(crate) fn boot_kind(k: PlanKind) -> Option<char> {
+    match k {
+        PlanKind::Inject => Some('i'),
+        PlanKind::Whiteout => Some('w'),
+        _ => None,
+    }
+}
+
+/// (kind, target, source) of the my_* rules this boot's pass planned; empty for an earlier boot.
+pub(crate) fn boot_deferred_tried() -> HashSet<(char, PathBuf, PathBuf)> {
     let (Some(id), Ok(txt)) = (boot_id(), fs::read_to_string(BOOT_DEFERRED)) else {
         return HashSet::new();
     };
@@ -1738,8 +1747,11 @@ pub(crate) fn boot_deferred_tried() -> HashSet<(PathBuf, PathBuf)> {
         return HashSet::new();
     }
     lines
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(t, s)| (PathBuf::from(t), PathBuf::from(s)))
+        .filter_map(|l| {
+            let mut c = l.splitn(3, '\t');
+            let k = c.next()?.chars().next()?;
+            Some((k, PathBuf::from(c.next()?), PathBuf::from(c.next()?)))
+        })
         .collect()
 }
 

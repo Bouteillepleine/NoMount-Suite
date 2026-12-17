@@ -338,7 +338,7 @@ fn parse_uid_for_package(list: &str, pkg: &str) -> Option<u32> {
 
 /// The legacy file is also the module skip list. A module id, installed or not, is not an
 /// app: apps there are package names, globs over them, or appids.
-fn legacy_app(e: &str) -> bool {
+pub(crate) fn legacy_app(e: &str) -> bool {
     !Path::new(MODULES_DIR).join(e).is_dir() && (e.contains('.') || e.bytes().all(|b| b.is_ascii_digit()))
 }
 
