@@ -3,11 +3,16 @@
   const UID_TARGET_RE = /^[A-Za-z0-9._*]+$/;
   const PKG_RE = /^[A-Za-z]\w*(?:\.[A-Za-z]\w*)+$/;
   // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
-  function justHidden(out) {
-    const hid = [];
+  // "already hidden" counts when an earlier line of the same run hid that appid (a shared uid),
+  // or for any line when `saved` asks what was saved rather than what changed.
+  function justHidden(out, saved) {
+    const hid = [], ids = [];
     String(out || "").split("\n").forEach(function (l) {
-      const m = l.match(/^ok: (\S+) \(uid \d+\) hidden\b/);
-      if (m && PKG_RE.test(m[1]) && hid.indexOf(m[1]) < 0) hid.push(m[1]);
+      const m = l.match(/^ok: (\S+) \(uid (\d+)\) (already )?hidden\b/);
+      if (!m || !PKG_RE.test(m[1]) || hid.indexOf(m[1]) >= 0) return;
+      const id = Number(m[2]) % 100000;
+      if (m[3] && !saved && ids.indexOf(id) < 0) return;
+      ids.push(id); hid.push(m[1]);
     });
     return hid;
   }
@@ -52,6 +57,7 @@
     if (r.errno === 0 && still) {
       toast(still.replace(/^ok:\s*/, ""), "bad");
       refreshBlocked();
+      refreshKsuSource();
     } else if (r.errno === 0) {
       toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${v} ${op === "block" ? "hidden" : "unhidden"}`, "ok");
       if (op === "block") $("uid").value = "";
@@ -337,7 +343,7 @@
     btns.forEach(function (b) { b.disabled = true; });
     try {
       markDirty();
-      const r = await nm(`uid isolated ${mode}`);
+      const r = await nm(`uid isolated ${shq(mode)}`);
       if (r.errno === 0) {
         toast((r.stdout || "").replace(/^ok:/, "").trim() || "Updated", "ok");
         isoPaint(mode);
@@ -433,7 +439,7 @@
     btns.forEach(function (b) { b.disabled = true; });
     try {
       markDirty();
-      let r = await nm(`uid ksu ${state}`);
+      let r = await nm(`uid ksu ${shq(state)}`);
       // The refusal names --force; offer it instead of leaving the user a flag to type.
       if (r.errno !== 0 && state === "on" && /--force/.test(r.stderr || "") && (await confirmAction(
         "Follow anyway?",
@@ -498,11 +504,13 @@
     const b = await bin();
     const r = await exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
       gap.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
-    const hid = justHidden(r.stdout).filter(function (p) { return gap.indexOf(p) >= 0; });
+    const inGap = function (p) { return gap.indexOf(p) >= 0; };
+    const hid = justHidden(r.stdout).filter(inGap);
+    const saved = justHidden(r.stdout, true).filter(inGap);
     done();
     await Promise.all([refreshBlocked(), refreshKsuSource()]);
-    const failed = gap.length - hid.length;
-    toast(failed ? hid.length + " hidden, " + failed + " failed" : hid.length + " app(s) hidden",
+    const failed = gap.length - saved.length;
+    toast(failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden",
           failed ? "bad" : "ok");
     offerRestart(hid);
   }

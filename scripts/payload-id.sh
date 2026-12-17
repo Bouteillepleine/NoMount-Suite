@@ -28,11 +28,25 @@ blank_commit() { sed 's/const SUITE_COMMIT = "[^"]*"/const SUITE_COMMIT = ""/' |
 [ $# -gt 0 ] || { echo "usage: $0 <zip | module dir> ..." >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+tmp=$(cd "$tmp" && pwd)
 rc=0
 for a in "$@"; do
 	if [ -d "$a" ]; then
 		if [ ! -s "$a/nomount.sha256sums" ] || [ ! -f "$a/$core" ]; then
 			echo "$a: no nomount.sha256sums or $core" >&2; rc=1; continue
+		fi
+		# The id hashes the manifest, so it only names these bits if the files still match it.
+		# The installer prunes the bundled engine modules it did not load.
+		grep -v ' \./module\.prop$' "$a/nomount.sha256sums" | while IFS= read -r l; do
+			f=${l#*  }
+			case "$f" in ./lkm/nomount-*.ko) [ -e "$a/$f" ] || continue ;; esac
+			printf '%s\n' "$l"
+		done > "$tmp/chk"
+		bad=$(cd "$a" && { LC_ALL=C sha256sum -c "$tmp/chk" 2>&1 | grep -v ': OK$' || true; })
+		if [ -n "$bad" ]; then
+			echo "$a: files differ from its nomount.sha256sums, so no id:" >&2
+			printf '%s\n' "$bad" | sed 's/^/  /' >&2
+			rc=1; continue
 		fi
 		cs=$(blank_commit < "$a/$core")
 		echo "$(id_of "$a/nomount.sha256sums" "$cs")  $a"

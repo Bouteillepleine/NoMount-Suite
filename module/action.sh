@@ -11,7 +11,7 @@ if [ -e "$NMDIR/disabled" ]; then
     _now=$(date +%s)
     _last=$(cat "$TAP" 2>/dev/null)
     case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
-    if [ $((_now - _last)) -le 15 ]; then
+    if [ "$_now" -ge "$_last" ] && [ $((_now - _last)) -le 15 ]; then
         rm -f "$TAP"
         "$BIN" guard rearm
         exit

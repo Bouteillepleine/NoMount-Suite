@@ -175,12 +175,15 @@ pub enum GuardAction {
 pub enum ConfigAction {
     /// Write your settings to one text file. It names the apps you hide from.
     Export { file: String },
-    /// Load settings written by export; Reload or reboot after
+    /// Load settings written by export; reboot after
     Import {
         file: String,
         /// Say what would change, and write nothing
         #[arg(long)]
         dry_run: bool,
+        /// Keep hide-list entries below the app range
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -499,7 +502,7 @@ mod tests {
             Commands::Module { action: ModuleAction::List },
             Commands::Module { action: ModuleAction::Skip { id: "m".into() } },
             Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
-            Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false } },
+            Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false, force: false } },
             Commands::Version,
         ] {
             assert!(

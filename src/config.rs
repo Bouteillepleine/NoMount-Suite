@@ -108,13 +108,78 @@ pub fn run_export(file: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run_import(file: &str, dry_run: bool) -> Result<()> {
+/// Exact hide-list entries, globs left out: a pass never applies a glob hit below the range.
+/// The legacy file is read as the pass reads it: only while uidhide does not exist, and it is
+/// also the module skip list.
+fn exact_hide_entries(files: &[(String, String)], uidhide_exists: bool) -> Vec<&str> {
+    let legacy_read = !uidhide_exists && !files.iter().any(|(n, _)| n == "uidhide");
+    let mut out = Vec::new();
+    for (name, body) in files {
+        let legacy = name == "blocklist";
+        if (name != "uidhide" && !legacy) || (legacy && !legacy_read) {
+            continue;
+        }
+        for e in crate::statefile::list_entries(body) {
+            if crate::blocklist::is_pattern(e) || (legacy && !crate::blocklist::legacy_app(e)) {
+                continue;
+            }
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Exact hide-list entries below the app range, which `uid block` takes only with --force.
+fn below_app_range(files: &[(String, String)], installed: &[(String, u32)], uidhide_exists: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in exact_hide_entries(files, uidhide_exists) {
+        if let Ok(crate::blocklist::Resolved::Uid(u)) = crate::blocklist::resolve_in(e, installed) {
+            if u < crate::blocklist::FIRST_APP_APPID {
+                out.push(e.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn stage(tmp: &Path, body: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(tmp)?;
+    f.write_all(body.as_bytes())?;
+    f.sync_all()
+}
+
+pub fn run_import(file: &str, dry_run: bool, force: bool) -> Result<()> {
     let raw = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
     let files = parse(&raw)?;
     if files.is_empty() {
         println!("nothing to import: {file} names no settings file");
         return Ok(());
     }
+    let uidhide_exists = Path::new(crate::blocklist::BLOCKLIST_PATH).exists();
+    let installed = crate::blocklist::installed_packages();
+    if installed.is_none()
+        && !force
+        && exact_hide_entries(&files, uidhide_exists).iter().any(|e| !e.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!(
+            "the installed-package map could not be read, so whether the hide list names an app \
+             below the app range cannot be checked. Retry when `pm list packages` works, or pass \
+             --force. Nothing was written."
+        );
+    }
+    let low = below_app_range(&files, &installed.unwrap_or_default(), uidhide_exists);
+    if !low.is_empty() && !force {
+        let which = if crate::blocklist::redact_hide_list() { format!("{} entr(ies)", low.len()) } else { low.join(", ") };
+        bail!(
+            "the hide list holds {which} below the app range, which hides injections from Android \
+             itself. Remove them from {file}, or pass --force if you mean it. Nothing was written."
+        );
+    }
+    // Every changed file is written beside its target first, so a failed write leaves none
+    // of them replaced.
+    let mut staged: Vec<(std::path::PathBuf, std::path::PathBuf, &str, bool)> = Vec::new();
     let mut changed = 0;
     for (name, body) in &files {
         let path = Path::new(DIR).join(name);
@@ -128,13 +193,32 @@ pub fn run_import(file: &str, dry_run: bool) -> Result<()> {
             println!("{name}\twould be {}", if now.is_some() { "replaced" } else { "created" });
             continue;
         }
-        crate::statefile::write_atomic(&path, body).with_context(|| format!("write {}", path.display()))?;
-        println!("{name}\t{}", if now.is_some() { "replaced" } else { "created" });
+        let tmp = Path::new(DIR).join(format!(".{name}.import.{}", std::process::id()));
+        if let Err(e) = stage(&tmp, body) {
+            let _ = fs::remove_file(&tmp);
+            for (t, ..) in &staged {
+                let _ = fs::remove_file(t);
+            }
+            return Err(e).with_context(|| format!("write {}: nothing was imported", path.display()));
+        }
+        staged.push((tmp, path, name, now.is_some()));
+    }
+    for (i, (tmp, path, name, existed)) in staged.iter().enumerate() {
+        if let Err(e) = fs::rename(tmp, path) {
+            for (t, ..) in &staged[i..] {
+                let _ = fs::remove_file(t);
+            }
+            return Err(e).with_context(|| format!("replace {}: only the files listed above were imported", path.display()));
+        }
+        println!("{name}\t{}", if *existed { "replaced" } else { "created" });
+    }
+    if let Ok(d) = fs::File::open(DIR) {
+        let _ = d.sync_all();
     }
     if dry_run {
         println!("dry run: {changed} file(s) would change, nothing was written");
     } else if changed > 0 {
-        println!("ok: {changed} file(s) written. Reload or reboot to apply them.");
+        println!("ok: {changed} file(s) written. Reboot to apply them.");
     }
     Ok(())
 }
@@ -149,6 +233,21 @@ mod tests {
         let back = parse(&render(&files)).unwrap();
         assert_eq!(back[0], ("uidhide".to_string(), "com.a\ncom.b.*\n".to_string()));
         assert_eq!(back[1], ("whiteouts.txt".to_string(), "/system/x\n".to_string()));
+    }
+
+    #[test]
+    fn flags_exact_entries_below_the_app_range() {
+        let installed = vec![("android".to_string(), 1000), ("com.bank".to_string(), 10123)];
+        let files = vec![
+            ("uidhide".to_string(), "com.bank\nandroid\n2000 # shell\ncom.and*\n".to_string()),
+            ("whiteouts.txt".to_string(), "1000\n".to_string()),
+        ];
+        assert_eq!(below_app_range(&files, &installed, false), vec!["android", "2000"]);
+        let legacy = vec![("blocklist".to_string(), "somemodule\n1000\n".to_string())];
+        assert_eq!(below_app_range(&legacy, &installed, false), vec!["1000"], "a module id is not an app");
+        assert!(below_app_range(&legacy, &installed, true).is_empty(), "the pass ignores it beside uidhide");
+        let both = vec![("uidhide".to_string(), "com.bank\n".to_string()), legacy[0].clone()];
+        assert!(below_app_range(&both, &installed, false).is_empty(), "and beside an imported one");
     }
 
     #[test]

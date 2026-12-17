@@ -221,11 +221,13 @@ nm_lkm_load_best() {
 			fi
 		else
 			# Hand-placed for one kernel and still here after a flash: the bundled set first,
-			# then this one strict, the way the update path treats it.
+			# then this one strict, the way the update path treats it. With no bundled set (00_)
+			# a CI build's vermagic never equals uname -r, so there only another x.y is stale.
 			_vm=""
 			tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -aqx 'nomount_variant=lkm' &&
 				_vm=$(tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -a -m1 '^vermagic=' | cut -d= -f2 | cut -d' ' -f1)
-			if [ -n "$_vm" ] && [ "$_vm" != "$(uname -r)" ]; then
+			if [ -n "$_vm" ] && [ "$_vm" != "$(uname -r)" ] &&
+				{ [ -d "$_dir" ] || [ "$(echo "$_vm" | cut -d. -f1-2)" != "$(uname -r | cut -d. -f1-2)" ]; }; then
 				_kept=stale
 				$NM_LKM_SAY "  $NM_LKM_DEVICE_KO was built for $_vm: trying the bundled set first"
 			else

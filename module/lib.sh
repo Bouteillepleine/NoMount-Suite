@@ -593,7 +593,10 @@ nm_guard_arm() {
     COUNT=$((COUNT + 1))
     nm_stage_history "$COUNT"
     echo "$COUNT" > "$NMDIR/bootcount"
-    [ "$COUNT" = 1 ] && stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
+    # A probation boot starts at 2 but is the first of its streak too.
+    if [ "$COUNT" = 1 ] || { [ "$COUNT" = 2 ] && [ -e "$NMDIR/probation" ]; }; then
+        stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
+    fi
     if [ "$(cat "$NMDIR/bootcount" 2>/dev/null)" != "$COUNT" ]; then
         nmlog "⛔ cannot write $NMDIR/bootcount - the bootloop guard cannot arm, so nothing is being injected this boot. /data being full is the usual cause; free space and reboot."
         unset _gid
@@ -706,10 +709,15 @@ nm_guard_soft_loop() {
 # The foreground passes returned: this boot stops counting. The late reload/absorb at +45 s
 # installs rules too, so it holds the count again while it runs, and only after this
 # marker - a slow foreground would otherwise clear the hold it had just taken.
+# Probation ends here too; the marker says so, for the late hold.
 nm_guard_fg_done() {
     nm_stage foreground-done
+    _gfp=""
+    [ -e "$NMDIR/probation" ] && _gfp=probation
     rm -f "$NMDIR/bootcount"
-    : > "$NMDIR/.guard_fg"
+    echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg" &&
+        rm -f "$NMDIR/probation"
+    unset _gfp
 }
 
 # $1 = this boot's count, read before the late pass was forked; $2 = the foreground's pid,
@@ -728,7 +736,12 @@ nm_guard_late_hold() {
     done
     unset _gw
     case "$1" in ''|*[!0-9]*|0) return 0 ;; esac
-    echo "$1" > "$NMDIR/bootcount"
+    _gc=$1
+    # A probation boot whose foreground returned counts as an ordinary one. Without that
+    # signal (boot never completed) it keeps the probation count.
+    [ "$(cat "$NMDIR/.guard_fg" 2>/dev/null)" = probation ] && [ "$_gc" -gt 1 ] && _gc=$((_gc - 1))
+    echo "$_gc" > "$NMDIR/bootcount"
+    unset _gc
     sync 2>/dev/null
 }
 
