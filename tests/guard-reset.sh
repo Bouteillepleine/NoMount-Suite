@@ -21,7 +21,7 @@ boot() {
 	n=$((n + 1)); echo "boot-$n-$$" > "$NM_BOOT_ID"
 	nm_guard_bump "test"; rc=$?
 	[ "$rc" = 0 ] || return "$rc"
-	count=$(cat "$NMDIR/bootcount" 2>/dev/null)
+	count=$(nm_guard_late_count)
 	case "$1" in
 	foreground) return 0 ;;                                   # dies before the foreground returns
 	fg-done) nm_guard_fg_done; return 0 ;;                    # user reboots in the gap
@@ -69,6 +69,17 @@ probation; boot clean
 check "a clean boot ends the probation" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "off"
 boot foreground; boot foreground
 check "  and the usual two failed boots are back" "$(tripped)" "armed"
+probation; boot late; boot foreground
+check "a reboot during the late pass of a probation boot does not park" "$(tripped)" "armed"
+probation; boot late; boot late; boot late
+check "  but a late pass that fails twice still does" "$(tripped)" "tripped"
+probation; boot fg-done; boot foreground; boot foreground; boot foreground
+check "a reboot after the foreground ends the probation" "$(grep -c '^probation=1' "$NMDIR/incident.log")" "0"
+NM_TOMBSTONES="$WORK/tomb"; mkdir -p "$NM_TOMBSTONES"; : > "$NM_TOMBSTONES/tombstone_00"
+probation; boot foreground
+check "a probation boot snapshots the tombstones it starts with" \
+	"$(grep -c "tombstone_00" "$NMDIR/guard.since" 2>/dev/null)" "1"
+rm -f "$NM_TOMBSTONES/tombstone_00"; NM_TOMBSTONES=/data/tombstones
 
 echo
 echo "what a park records"

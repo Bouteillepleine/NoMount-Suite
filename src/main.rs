@@ -95,7 +95,7 @@ fn main() -> Result<()> {
         },
         Commands::Config { action } => match action {
             cli::ConfigAction::Export { file } => config::run_export(&file),
-            cli::ConfigAction::Import { file, dry_run } => config::run_import(&file, dry_run),
+            cli::ConfigAction::Import { file, dry_run, force } => config::run_import(&file, dry_run, force),
         },
         Commands::Explain { path, as_pkg, json } => explain::run(&path, as_pkg.as_deref(), json),
         Commands::Module { action } => match action {

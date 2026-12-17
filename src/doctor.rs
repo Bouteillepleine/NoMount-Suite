@@ -434,6 +434,7 @@ fn reconcile_plan_and_live(
     live: &[LiveRule],
     durable: Option<&HashSet<PathBuf>>,
     absorbed: Option<&HashSet<PathBuf>>,
+    boot_tried: &HashSet<(PathBuf, PathBuf)>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     let planned: HashMap<&Path, &PlanEntry> = plan
@@ -451,6 +452,8 @@ fn reconcile_plan_and_live(
     let mut wrong: Vec<String> = Vec::new();
     // Reload leaves these to the boot pass, so "run reload" would be the wrong advice.
     let mut at_boot: Vec<String> = Vec::new();
+    // ...unless this boot's pass already tried them: a reboot then retries what failed.
+    let mut boot_failed: Vec<String> = Vec::new();
     for (t, e) in &planned {
         if crate::mount::deferred_to_boot(t) {
             let up = match global.get(t) {
@@ -464,7 +467,12 @@ fn reconcile_plan_and_live(
                 None => false,
             };
             if !up {
-                at_boot.push(format!("{} (from {})", t.display(), e.module));
+                let row = format!("{} (from {})", t.display(), e.module);
+                if boot_tried.contains(&(t.to_path_buf(), e.source.clone())) {
+                    boot_failed.push(row);
+                } else {
+                    at_boot.push(row);
+                }
             }
             continue;
         }
@@ -572,6 +580,20 @@ fn reconcile_plan_and_live(
                  pass, so they change at the next reboot. {}",
                 at_boot.len(),
                 name(&at_boot)
+            ),
+        });
+    }
+    if !boot_failed.is_empty() {
+        boot_failed.sort();
+        out.push(Finding {
+            owner: None,
+            level: Level::Warn,
+            check: "my_* rule the boot pass could not apply",
+            detail: format!(
+                "{} my_* rule(s) were planned this boot but are not live, so apps see the stock \
+                 file. boot.log names the failure; the next boot retries them. {}",
+                boot_failed.len(),
+                name(&boot_failed)
             ),
         });
     }
@@ -1764,6 +1786,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 .to_string(),
         });
     }
+    let mut live_injects: Option<usize> = None;
     if live_ok {
         let listed = nm.list();
         if let Err(e) = &listed {
@@ -1781,6 +1804,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         }
         if let Ok(list) = listed {
             let (live, unread) = crate::nm::parse_list_counted(&list);
+            live_injects = Some(live.iter().filter(|r| r.kind == crate::nm::LiveKind::Inject).count());
             if unread > 0 {
                 // Every check below treats a rule missing from `live` as a rule the engine
                 // no longer holds. A line the parser cannot read looks exactly the same,
@@ -1815,6 +1839,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 &live,
                 durable.as_ref(),
                 absorbed.as_ref(),
+                &crate::mount::boot_deferred_tried(),
             ));
             for r in &live {
                 let target = &r.target;
@@ -1982,7 +2007,8 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     if let (Ok(body), Ok(id)) =
         (fs::read_to_string(LKM_GUARDS), fs::read_to_string("/proc/sys/kernel/random/boot_id"))
     {
-        let injects = plan.iter().filter(|e| e.kind == PlanKind::Inject).count();
+        // Live, not planned: absorbed rules inject too.
+        let injects = live_injects.unwrap_or_else(|| plan.iter().filter(|e| e.kind == PlanKind::Inject).count());
         f.extend(lkm_guard_findings(&body, &id, injects));
     }
 
@@ -3246,7 +3272,7 @@ uid=10123
 ",
         );
         let empty = HashSet::new();
-        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty));
+        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty), &HashSet::new());
         let checks: Vec<&str> = f.iter().map(|x| x.check).collect();
         assert!(checks.contains(&"planned rule not live"), "{checks:?}");
         assert!(checks.contains(&"live rule the plan cannot account for"), "{checks:?}");
@@ -3264,7 +3290,7 @@ uid=10123
 ",
         );
         let empty = HashSet::new();
-        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty));
+        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty), &HashSet::new());
         let boot = f.iter().find(|x| x.check == "my_* changes wait for the next boot").expect("reboot row");
         assert!(matches!(boot.level, Level::Reboot));
         assert!(boot.detail.contains("/my_product/etc/x.xml") && boot.detail.contains("/my_stock/app/Gone"));
@@ -3272,6 +3298,22 @@ uid=10123
         assert!(missing.detail.contains("/system/etc/my_feature.xml"), "{}", missing.detail);
         assert!(!missing.detail.contains("/my_product/"), "{}", missing.detail);
         assert!(f.iter().all(|x| x.check != "live rule the plan cannot account for"));
+    }
+
+    #[test]
+    fn a_my_partition_rule_the_boot_pass_tried_is_a_warning() {
+        let plan = vec![inj("m", "/my_product/etc/x.xml", "/data/adb/modules/m/my_product/etc/x.xml")];
+        let tried: HashSet<(PathBuf, PathBuf)> = [(
+            PathBuf::from("/my_product/etc/x.xml"),
+            PathBuf::from("/data/adb/modules/m/my_product/etc/x.xml"),
+        )]
+        .into_iter()
+        .collect();
+        let empty = HashSet::new();
+        let f = reconcile_plan_and_live(&plan, &[], Some(&empty), Some(&empty), &tried);
+        assert_eq!(f.len(), 1, "{:?}", f.iter().map(|x| x.check).collect::<Vec<_>>());
+        assert_eq!(f[0].check, "my_* rule the boot pass could not apply");
+        assert_eq!(f[0].level, Level::Warn);
     }
 
     #[test]
@@ -3288,7 +3330,7 @@ uid=10123
         let durable: HashSet<PathBuf> = [PathBuf::from("/system/etc/hidden")].into_iter().collect();
         let absorbed: HashSet<PathBuf> =
             [PathBuf::from("/product/app/X/X.apk")].into_iter().collect();
-        let f = reconcile_plan_and_live(&plan, &live, Some(&durable), Some(&absorbed));
+        let f = reconcile_plan_and_live(&plan, &live, Some(&durable), Some(&absorbed), &HashSet::new());
         assert!(f.is_empty(), "{:?}", f.iter().map(|x| x.detail.as_str()).collect::<Vec<_>>());
     }
 
@@ -3298,7 +3340,7 @@ uid=10123
         let live = crate::nm::parse_list("/system/etc/a -> /data/adb/modules/loser/system/etc/a
 ");
         let empty = HashSet::new();
-        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty));
+        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty), &HashSet::new());
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].check, "live rule disagrees with the plan");
         assert_eq!(f[0].level, Level::Error);
@@ -3309,7 +3351,7 @@ uid=10123
         let plan: Vec<PlanEntry> = Vec::new();
         let live = crate::nm::parse_list("/system/etc/hidden (whiteout)
 ");
-        let f = reconcile_plan_and_live(&plan, &live, None, None);
+        let f = reconcile_plan_and_live(&plan, &live, None, None, &HashSet::new());
         assert_eq!(f.len(), 1, "no extra-rule accusation may be made: {:?}", f[0].detail);
         assert_eq!(f[0].check, "live rules not fully accounted for");
         assert_eq!(f[0].level, Level::Unmeasured);

@@ -34,6 +34,14 @@ for a in "$@"; do
 		if [ ! -s "$a/nomount.sha256sums" ] || [ ! -f "$a/$core" ]; then
 			echo "$a: no nomount.sha256sums or $core" >&2; rc=1; continue
 		fi
+		# The id hashes the manifest, so it only names these bits if the files still match it.
+		grep -v ' \./module\.prop$' "$a/nomount.sha256sums" > "$tmp/chk"
+		bad=$(cd "$a" && { sha256sum -c "$tmp/chk" 2>&1 | grep -v ': OK$' || true; })
+		if [ -n "$bad" ]; then
+			echo "$a: files differ from its nomount.sha256sums, so no id:" >&2
+			printf '%s\n' "$bad" | sed 's/^/  /' >&2
+			rc=1; continue
+		fi
 		cs=$(blank_commit < "$a/$core")
 		echo "$(id_of "$a/nomount.sha256sums" "$cs")  $a"
 	elif [ -f "$a" ]; then

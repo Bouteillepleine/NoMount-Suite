@@ -304,7 +304,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     else
         nmlog "$_ab"
     fi
-    _guard_count=$(cat "$NMDIR/bootcount" 2>/dev/null)
+    _guard_count=$(nm_guard_late_count)
     rm -f "$NMDIR/.guard_fg"
     (
         sleep 45

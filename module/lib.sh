@@ -593,7 +593,10 @@ nm_guard_arm() {
     COUNT=$((COUNT + 1))
     nm_stage_history "$COUNT"
     echo "$COUNT" > "$NMDIR/bootcount"
-    [ "$COUNT" = 1 ] && stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
+    # A probation boot starts at 2 but is the first of its streak too.
+    if [ "$COUNT" = 1 ] || { [ "$COUNT" = 2 ] && [ -e "$NMDIR/probation" ]; }; then
+        stat -c '%n %Y' "$NM_TOMBSTONES"/tombstone_* > "$NMDIR/guard.since" 2>/dev/null
+    fi
     if [ "$(cat "$NMDIR/bootcount" 2>/dev/null)" != "$COUNT" ]; then
         nmlog "⛔ cannot write $NMDIR/bootcount - the bootloop guard cannot arm, so nothing is being injected this boot. /data being full is the usual cause; free space and reboot."
         unset _gid
@@ -708,8 +711,18 @@ nm_guard_soft_loop() {
 # marker - a slow foreground would otherwise clear the hold it had just taken.
 nm_guard_fg_done() {
     nm_stage foreground-done
-    rm -f "$NMDIR/bootcount"
+    rm -f "$NMDIR/bootcount" "$NMDIR/probation"
     : > "$NMDIR/.guard_fg"
+}
+
+# The count the late pass holds, read before the foreground returns. Probation ends there,
+# so a probation boot holds what it would count without the head start.
+nm_guard_late_count() {
+    _glc=$(cat "$NMDIR/bootcount" 2>/dev/null)
+    case "$_glc" in ''|*[!0-9]*) unset _glc; return 0 ;; esac
+    [ -e "$NMDIR/probation" ] && [ "$_glc" -gt 1 ] && _glc=$((_glc - 1))
+    echo "$_glc"
+    unset _glc
 }
 
 # $1 = this boot's count, read before the late pass was forked; $2 = the foreground's pid,

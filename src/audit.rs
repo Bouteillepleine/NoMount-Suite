@@ -1673,16 +1673,34 @@ fn size_and_ends(mut f: fs::File) -> Option<(u64, Vec<u8>)> {
 /// and the tail. Ends alone pass a same-size patch in the middle of a .so as identical.
 fn fingerprint(mut f: fs::File) -> Option<(u64, u64)> {
     use std::hash::Hasher;
-    use std::io::Read;
-    let len = f.metadata().ok()?.len();
+    use std::io::{Read, Seek, SeekFrom};
+    const WHOLE: u64 = 8 << 20;
+    const CHUNK: u64 = 4096;
+    const SAMPLES: u64 = 256;
+    let m = f.metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    let len = m.len();
     let mut h = std::hash::DefaultHasher::new();
-    let mut buf = vec![0u8; 64 << 10];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
+    if len <= WHOLE {
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let n = f.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            h.write(&buf[..n]);
         }
-        h.write(&buf[..n]);
+    } else {
+        let mut buf = vec![0u8; CHUNK as usize];
+        let step = (len - CHUNK) / SAMPLES;
+        for i in 0..=SAMPLES {
+            let off = if i == SAMPLES { len - CHUNK } else { i * step };
+            f.seek(SeekFrom::Start(off)).ok()?;
+            f.read_exact(&mut buf).ok()?;
+            h.write(&buf);
+        }
     }
     Some((len, h.finish()))
 }
@@ -2927,6 +2945,24 @@ mod tests {
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
         assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn a_big_file_is_sampled_not_read_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+        let mut bytes = vec![7u8; 9 << 20];
+        std::fs::write(&a, &bytes).unwrap();
+        bytes[1] ^= 1;
+        std::fs::write(&b, &bytes).unwrap();
+        bytes[1] ^= 1;
+        bytes[(9 << 20) - 1] ^= 1;
+        std::fs::write(&c, &bytes).unwrap();
+        let fp = |p: &Path| fingerprint(std::fs::File::open(p).unwrap()).unwrap();
+        assert_ne!(fp(&a), fp(&b), "the head is sampled");
+        assert_ne!(fp(&a), fp(&c), "and the tail");
+        assert_eq!(fp(&a), fp(&a));
+        assert!(fingerprint(std::fs::File::open("/dev/zero").unwrap()).is_none());
     }
 
     #[test]

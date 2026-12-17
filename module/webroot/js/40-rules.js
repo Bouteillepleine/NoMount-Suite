@@ -681,7 +681,7 @@
     await refreshAll().catch(refreshFailed);
     // Held in REBOOT_NOTICE: the next refresh's refreshIncident hid it while the reboot was
     // still required.
-    if (r.errno === 0 && /REBOOT REQUIRED/.test(out)) {
+    if ((r.errno === 0 || r.errno === 3) && /REBOOT REQUIRED/.test(out)) {
       REBOOT_NOTICE = "⚠️ A system APK changed. <b>reboot to finish</b>. " +
         "Until then, apps over those APKs can force-close. " +
         '<button class="act u-btn-tight" data-act="rebootDevice">Reboot</button>';

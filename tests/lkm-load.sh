@@ -183,6 +183,11 @@ nm_lkm_load_best "$WORK/lkm" >/dev/null
 check "  and is tried strict, after it" "$(echo "$STRICT_OF" | tr ' ' '\n' | grep '^nomount' | tr '\n' ' ')" \
 	"nomount-android16-6.12.ko=no nomount.ko=strict "
 setup "nomount.ko"
+lkm_ko "$WORK/dev/nomount.ko" "0.0.0-another-kernel"
+nm_lkm_load_best "$WORK/no-bundled-set" >/dev/null
+check "with no bundled set (00_) it is kernel-supplied, not strict" \
+	"$NM_LKM_SOURCE $(echo "$STRICT_OF" | tr ' ' '\n' | grep -m1 '^nomount')" "device nomount.ko=no"
+setup "nomount.ko"
 lkm_ko "$WORK/dev/nomount.ko" "$(uname -r)"; mk "$WORK/lkm/nomount-android16-6.12.ko"
 nm_lkm_load_best "$WORK/lkm" >/dev/null
 check "one built for this kernel is still kernel-supplied, first and not strict" \

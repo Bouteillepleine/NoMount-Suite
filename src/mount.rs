@@ -1707,6 +1707,42 @@ pub(crate) const MODULE_SUMMARY: &str = "/data/adb/nomount/modules.tsv";
 /// of reading a half-built state as the truth.
 const PASS_INFLIGHT: &str = "/data/adb/nomount/.mount.inflight";
 
+/// The my_* rules this boot's pass planned. Reload leaves them to the boot pass, so the
+/// check needs to know whether one that is not live was tried this boot or added since.
+const BOOT_DEFERRED: &str = "/data/adb/nomount/boot-deferred.list";
+
+fn boot_id() -> Option<String> {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|s| s.trim().to_string())
+}
+
+fn write_boot_deferred(plan: &[PlanEntry]) {
+    let Some(id) = boot_id() else { return };
+    let mut body = format!("boot {id}\n");
+    for e in plan.iter().filter(|e| e.kind != PlanKind::Bind && deferred_to_boot(&e.target)) {
+        let (t, s) = (e.target.to_string_lossy(), e.source.to_string_lossy());
+        if t.contains(['\t', '\n']) || s.contains(['\t', '\n']) {
+            continue;
+        }
+        body.push_str(&format!("{t}\t{s}\n"));
+    }
+    let _ = crate::statefile::write_atomic(BOOT_DEFERRED, body);
+}
+
+/// (target, source) of the my_* rules this boot's pass planned; empty for an earlier boot.
+pub(crate) fn boot_deferred_tried() -> HashSet<(PathBuf, PathBuf)> {
+    let (Some(id), Ok(txt)) = (boot_id(), fs::read_to_string(BOOT_DEFERRED)) else {
+        return HashSet::new();
+    };
+    let mut lines = txt.lines();
+    if lines.next() != Some(&format!("boot {id}")) {
+        return HashSet::new();
+    }
+    lines
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(t, s)| (PathBuf::from(t), PathBuf::from(s)))
+        .collect()
+}
+
 fn write_module_summary(plan: &[PlanEntry]) -> std::io::Result<()> {
     use std::collections::BTreeMap;
     let mut per: BTreeMap<&str, (usize, bool, bool)> = BTreeMap::new();
@@ -1787,6 +1823,7 @@ pub fn run_mount() -> Result<()> {
     if let Err(e) = write_module_summary(&plan) {
         eprintln!("nomount: could not write {MODULE_SUMMARY}: {e} - per-module badges will be stale");
     }
+    write_boot_deferred(&plan);
 
     if crate::dirshape::rom_dirs_are_dirent_packed() {
         if let Err(e) = nm.set_dir_shape(true) {

@@ -389,12 +389,14 @@ static int nm_krp_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+/* A drained pool skips both handlers and the line keeps the shadow's dev:ino, so these
+ * take the slot table's bound, not the kretprobe default. */
 static struct kretprobe nm_krp_vma = {
 	.kp.symbol_name = "show_map_vma",
 	.entry_handler  = nm_krp_vma_entry,
 	.handler        = nm_krp_vma_ret,
 	.data_size      = sizeof(struct nm_maps_rw),
-	.maxactive      = 64,
+	.maxactive      = NM_MAPS_SLOTS,
 };
 
 static struct kretprobe nm_krp_map = {
@@ -402,7 +404,7 @@ static struct kretprobe nm_krp_map = {
 	.entry_handler  = nm_krp_vma_entry,
 	.handler        = nm_krp_vma_ret,
 	.data_size      = sizeof(struct nm_maps_rw),
-	.maxactive      = 64,
+	.maxactive      = NM_MAPS_SLOTS,
 };
 
 static bool nm_maps_rw_vma_armed, nm_maps_rw_map_armed;
