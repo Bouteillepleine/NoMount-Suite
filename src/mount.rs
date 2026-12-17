@@ -1835,7 +1835,6 @@ pub fn run_mount() -> Result<()> {
     if let Err(e) = write_module_summary(&plan) {
         eprintln!("nomount: could not write {MODULE_SUMMARY}: {e} - per-module badges will be stale");
     }
-    write_boot_deferred(&plan);
 
     if crate::dirshape::rom_dirs_are_dirent_packed() {
         if let Err(e) = nm.set_dir_shape(true) {
@@ -1846,6 +1845,7 @@ pub fn run_mount() -> Result<()> {
     let mounted = crate::absorb::mounted_targets().context(
         "cannot read /proc/self/mountinfo - refusing to serve, because assuming \"nothing is mounted\" injects over live mounts and strands each one in mountinfo until reboot",
     )?;
+    write_boot_deferred(&plan);
 
     if std::path::Path::new(PASS_INFLIGHT).exists() {
         eprintln!(

@@ -714,8 +714,9 @@ nm_guard_fg_done() {
     nm_stage foreground-done
     _gfp=""
     [ -e "$NMDIR/probation" ] && _gfp=probation
-    rm -f "$NMDIR/bootcount" "$NMDIR/probation"
-    echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg"
+    rm -f "$NMDIR/bootcount"
+    echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg" &&
+        rm -f "$NMDIR/probation"
     unset _gfp
 }
 
