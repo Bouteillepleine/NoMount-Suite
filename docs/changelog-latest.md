@@ -1,16 +1,15 @@
-**v1.3.221 — engine v36 · 1.36.12 ([engine]: rebuilt kernel or the 01_ zip)**
+**v1.3.222 — engine v36 · 1.36.14 ([engine]: rebuilt kernel or the 01_ zip)**
 
-- [engine] O_DIRECT and direct reads as stock (6.0+, OPlus overlays, past EOF, 6.18 erofs)
-- [engine] taken-over dirs stat as fast as stock; injected files answer ioctls as stock
-- [LKM] guards hold under thread floods; hidden names fail like absent ones on create, rename, unlink, connect
-- [LKM] mountinfo, mincore, map_files, pagemap hides hold; TracerPid 0 for hidden apps
-- [Suite] recorded binds taken over before zygote, dropped on park
-- [Suite] check: no false ghost "verified"; busybox timeout and absorbed tmpfs hide fixed
-- [WebUI] Simplified Chinese
+- [engine] close events as stock, 4.x crash fixed, faster big dirs
+- [LKM] maps lines and priority calls as stock
+- [Suite] guard probation and boot history; CLI explain, config export/import
+- [WebUI] clearer wording, KernelSU gap banner
 
 > `00_NoMount-Module` for a kernel with NoMount built in, `01_NoMount-Module-LKM` for one without.
 
 ```
-916e0aef14bfd89e73f1426c79b9502905938917028652481860e75f9886f7fa  00_NoMount-Module-v1.3.221.zip
-225d7b3dafa51bb720730aad15843334ce64f1ec448547219d65d007d25394b0  01_NoMount-Module-LKM-v1.3.221.zip
+028c43fa95c8236bf9cb8f602c188ae03d2811d88909c6bd545e24737cbc6e69  00_NoMount-Module-v1.3.222.zip
+f06bdfd1e3fe767fea82604884c2e535a8d30c8a65054cea5f75e0774167ea2a  01_NoMount-Module-LKM-v1.3.222.zip
 ```
+
+Built by https://github.com/Bouteillepleine/NoMount-Suite/actions/runs/50234929539 at 903d84f8428ea13c15426a49c6c4a4bff13eb7a7
