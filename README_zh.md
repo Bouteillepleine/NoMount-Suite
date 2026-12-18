@@ -5,6 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Bouteillepleine/NoMount-Suite/total?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/releases)
 [![Stars](https://img.shields.io/github/stars/Bouteillepleine/NoMount-Suite?style=flat-square)](https://github.com/Bouteillepleine/NoMount-Suite/stargazers)
+[![一加内核](https://img.shields.io/badge/%E4%B8%80%E5%8A%A0%E5%86%85%E6%A0%B8-bouteillepleine.github.io-0A7EA4?style=flat-square)](https://bouteillepleine.github.io/)
 
 **[English](README.md)** | 简体中文
 
