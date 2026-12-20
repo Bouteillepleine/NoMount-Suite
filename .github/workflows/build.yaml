@@ -270,14 +270,17 @@ jobs:
           # also read off the OP15 6.12.69's 564 modules). The kernel compares it before resolving
           # a single symbol, so ko-loader and ksud insmod cannot get past a wrong one.
           # versions: stock = rebuild modpost so __versions carries CRCs, which must match layout;
-          # empty = keep the image's modpost and ship an empty __versions, which loads with a
-          # "no symbol version" warning. 6.12 is empty: its DDK CRCs (gendwarfksyms) differ from
+          # layout = keep the image's modpost and ship a __versions holding only module_layout, at
+          # this row's layout value. 6.12 is layout: its DDK CRCs (gendwarfksyms) differ from
           # Google's for every KMI symbol, type-free ones included, so v1.3.218's could not load.
+          # The loaders bind every import as SHN_ABS, so module_layout is the only name the kernel
+          # looks up; an empty __versions loaded too, but logged "nomount: no symbol version for
+          # module_layout" whenever it was the boot's first module without one (OP15 6.12.69).
           # ship: false builds and gates the row but keeps it out of the zip.
           # ksrc: a kernel/common commit to build against instead of the image's own tree. 6.18's
           # image is built from android17-6.18-lts, whose layout is not the KMI's, so the row
           # prepares the android17-6.18 KMI branch itself at that commit and keeps only the
-          # image's toolchain; versions stay empty as on 6.12, which is safe exactly because the
+          # image's toolchain; versions are layout as on 6.12, which is safe exactly because the
           # tree is the KMI's.
           # To move one, read the new digest off the registry rather than trusting a pull:
           #   TOKEN=$(curl -s 'https://ghcr.io/token?scope=repository%3Aylarod%2Fddk%3Apull&service=ghcr.io' | jq -r .token)
@@ -290,8 +293,8 @@ jobs:
           - { kmi: android14-5.15, tag: '20251104', digest: 'sha256:9b4ba1f841d559552e37c6fed6a4e50b3b6ada00fd6ea1a8e554514b0b478349', versions: stock, layout: '0x4bcc9336', ship: true }
           - { kmi: android14-6.1,  tag: '20251104', digest: 'sha256:b71b1fbde7234a2784bb8f8cf367ecc2ed50c5e4544a924135fa3e9ef96cf3bd', versions: stock, layout: '0xea759d7f', ship: true }
           - { kmi: android15-6.6,  tag: '20251104', digest: 'sha256:e2a1c36aef4837865d0d269401f1403fdefda1b39affdb7a9eab66735f6defff', versions: stock, layout: '0x4e276f37', ship: true }
-          - { kmi: android16-6.12, tag: '20251104', digest: 'sha256:86216ff10dbe3e6d73477ac7fc3512414f394429b18b2f7be32182f34700ebd1', versions: empty, layout: '0x797f2b3e', ship: true }
-          - { kmi: android17-6.18, tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: empty, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
+          - { kmi: android16-6.12, tag: '20251104', digest: 'sha256:86216ff10dbe3e6d73477ac7fc3512414f394429b18b2f7be32182f34700ebd1', versions: layout, layout: '0x797f2b3e', ship: true }
+          - { kmi: android17-6.18, tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: layout, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
     container:
       image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ matrix.tag }}@${{ matrix.digest }}
     steps:
@@ -366,8 +369,8 @@ jobs:
           mp_cmd_src=$(sed -n 's|^[a-z]*cmd_scripts/mod/modpost\.o := .* \([^ ]*/scripts/mod/modpost\.c\)$|\1|p' \
                        "$KDIR/scripts/mod/.modpost.o.cmd" 2>/dev/null || true)
           case "$mp_cmd_src" in /*|'') mp_src=$mp_cmd_src ;; *) mp_src="$KDIR/$mp_cmd_src" ;; esac
-          if [ "${{ matrix.versions }}" = empty ]; then
-            echo "versions=empty for ${{ matrix.kmi }}: the image's own modpost, so __versions ships empty"
+          if [ "${{ matrix.versions }}" = layout ]; then
+            echo "versions=layout for ${{ matrix.kmi }}: the image's own modpost, module_layout row added after the strip"
           elif [ -n "$mp_src" ] && grep -qE '^[[:space:]]*//[[:space:]]*check_exports\(mod\);' "$mp_src"; then
             mp_stock="${mp_src%.c}.stock.c"
             sed -E -e 's#^[[:space:]]*//[[:space:]]*(check_exports\(mod\);)#\t\1#' \
@@ -407,6 +410,13 @@ jobs:
           # on kernels built with CONFIG_DEBUG_INFO_BTF_MODULES. The job stayed green and
           # the breakage surfaced on a user's device.
           llvm-strip --strip-unneeded -R .BTF "out/nomount-${{ matrix.kmi }}.ko"
+          # One struct modversion_info: the CRC as a little-endian u64, then the name in 56 bytes.
+          if [ "${{ matrix.versions }}" = layout ]; then
+            c=$(( ${{ matrix.layout }} ))
+            { printf "$(printf '\\%03o' $((c & 255)) $((c >> 8 & 255)) $((c >> 16 & 255)) $((c >> 24 & 255)) 0 0 0 0)"
+              printf module_layout; head -c 43 /dev/zero; } > "$RUNNER_TEMP/layout.bin"
+            llvm-objcopy --update-section __versions="$RUNNER_TEMP/layout.bin" "out/nomount-${{ matrix.kmi }}.ko"
+          fi
           for _re in llvm-readelf readelf; do
             command -v "$_re" >/dev/null 2>&1 || continue
             # The section name as its own field. A bare '\.BTF' also matches `.BTF_ids`,
@@ -455,13 +465,10 @@ jobs:
             voff=$(printf '%d' "0x${vrow% *}" 2>/dev/null || echo 0)
             vlen=$(printf '%d' "0x${vrow#* }" 2>/dev/null || echo 0)
             [ -n "$vrow" ] || vlen=0
-            if [ "${{ matrix.versions }}" = empty ]; then
-              if [ "$vlen" -ne 0 ]; then
-                echo "::error::$KO must ship an empty __versions (row versions=empty), it has $((vlen / 64)) CRCs"
-                exit 1
-              fi
-              [ -n "$vrow" ] || { echo "::error::$KO has no __versions section at all: insmod would need --force"; exit 1; }
-              echo "__versions: empty, as the row asks (loads with a \"no symbol version\" warning)"
+            if [ "${{ matrix.versions }}" = layout ]; then
+              [ "$vlen" -eq 64 ] || {
+                echo "::error::$KO must carry only the module_layout row (row versions=layout), it has $((vlen / 64)) rows"; exit 1; }
+              what="module_layout row only"
             else
               [ "$vlen" -ge 128 ] || {
                 echo "::error::$KO has $((vlen / 64)) CRC entries on a MODVERSIONS kernel"; exit 1; }
@@ -478,20 +485,21 @@ jobs:
               if [ "$u" -eq 0 ] || [ "$ncrc" -lt "$u" ]; then
                 echo "::error::$KO carries $ncrc CRCs for $u imports: modpost left some out"; exit 1
               fi
-              dd if="$KO" of=/tmp/versions.bin bs=1 skip="$voff" count="$vlen" 2>/dev/null
-              off=$(grep -obUa 'module_layout' /tmp/versions.bin | cut -d: -f1 | while read -r o; do
-                      [ $((o % 64)) -eq 8 ] && { echo "$o"; break; }; done)
-              [ -n "$off" ] || { echo "::error::$KO has no module_layout row in __versions"; exit 1; }
-              crc=0x$(dd if=/tmp/versions.bin bs=1 skip=$((off - 8)) count=4 2>/dev/null | od -An -tx4 | tr -d ' \n')
-              if [ "$crc" != "${{ matrix.layout }}" ]; then
-                if [ "${{ matrix.ship }}" = true ]; then
-                  echo "::error::$KO module_layout $crc, KMI ${{ matrix.layout }}: no ${{ matrix.kmi }} kernel would load it"
-                  exit 1
-                fi
-                echo "::warning::${{ matrix.kmi }} held back: module_layout $crc, KMI ${{ matrix.layout }}"
-              else
-                echo "__versions: $((vlen / 64)) CRC entries for $u imports, module_layout $crc = KMI"
+              what="$((vlen / 64)) CRC entries for $u imports"
+            fi
+            dd if="$KO" of=/tmp/versions.bin bs=1 skip="$voff" count="$vlen" 2>/dev/null
+            off=$(grep -obUa 'module_layout' /tmp/versions.bin | cut -d: -f1 | while read -r o; do
+                    [ $((o % 64)) -eq 8 ] && { echo "$o"; break; }; done)
+            [ -n "$off" ] || { echo "::error::$KO has no module_layout row in __versions"; exit 1; }
+            crc=0x$(dd if=/tmp/versions.bin bs=1 skip=$((off - 8)) count=4 2>/dev/null | od -An -tx4 | tr -d ' \n')
+            if [ "$crc" != "${{ matrix.layout }}" ]; then
+              if [ "${{ matrix.ship }}" = true ]; then
+                echo "::error::$KO module_layout $crc, KMI ${{ matrix.layout }}: no ${{ matrix.kmi }} kernel would load it"
+                exit 1
               fi
+              echo "::warning::${{ matrix.kmi }} held back: module_layout $crc, KMI ${{ matrix.layout }}"
+            else
+              echo "__versions: $what, module_layout $crc = KMI"
             fi
           else
             echo "::error::no CONFIG_MODVERSIONS=y in $KDIR/.config or auto.conf: every GKI KMI sets it, so the probe broke"
