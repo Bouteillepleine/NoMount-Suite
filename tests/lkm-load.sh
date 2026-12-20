@@ -27,6 +27,7 @@ setup() {
 	NM_LKM_SAY=:
 	. "$HERE/module/lkm-load.sh"
 	NM_LKM_DEVICE_KO="$WORK/dev/nomount.ko"   # re-assert: the file sets a default
+	NM_LKM_SYSMOD="$WORK/sysmod"; rm -rf "$NM_LKM_SYSMOD"; NM_LKM_NOMATCH=
 	nm_lkm_kver()  { echo "6.12"; }
 	nm_lkm_akver() { echo "android16"; }
 	nm_lkm_probe() { return 1; }
@@ -44,6 +45,19 @@ setup() {
 }
 
 mk() { mkdir -p "$(dirname "$1")"; echo ko > "$1"; }
+
+echo "built-in nomount holding the module name"
+
+setup "nomount-android16-6.12.ko"
+mk "$WORK/lkm/nomount-android16-6.12.ko"; mkdir -p "$NM_LKM_SYSMOD"
+nm_lkm_load_best "$WORK/lkm" >/dev/null; _rc=$?
+check "built-in nomount: nothing tried" "$_rc/${PICKED:-none}/$NM_LKM_NOMATCH" "1/none/builtin"
+
+setup "nomount-android16-6.12.ko"
+mk "$WORK/lkm/nomount-android16-6.12.ko"; mkdir -p "$NM_LKM_SYSMOD"; : > "$NM_LKM_SYSMOD/initstate"
+nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "a loaded module's sysfs dir does not block the search" "$NM_LKM_SOURCE/$NM_LKM_NOMATCH" "bundled/"
+
 
 echo "nm_lkm_load_best search order"
 
