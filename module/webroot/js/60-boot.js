@@ -52,7 +52,7 @@
     RULES = null;
     PLAN_BY_MODULE = null;
     STEALTH_PROBE = null;
-    ABSORB_SCAN_N = null;
+    forgetAbsorbScan();
     await loadCheckCache();
     const ev = await engineVersion();
     // A pending update lives in modules_update and swaps in on the next reboot; its presence IS

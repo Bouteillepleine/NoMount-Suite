@@ -2636,6 +2636,7 @@ mod tests {
         let r = crate::check::Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![crate::check::Section::Device],
             engine: Some(34),
             rules: Some(0),
@@ -2755,6 +2756,7 @@ mod tests {
         let r = crate::check::Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![crate::check::Section::Device],
             engine: Some(31),
             rules: Some(257),
@@ -3017,6 +3019,7 @@ mod tests {
         let r = crate::check::Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![crate::check::Section::Device],
             engine: Some(31),
             rules: Some(257),

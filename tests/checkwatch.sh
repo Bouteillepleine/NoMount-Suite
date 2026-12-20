@@ -49,17 +49,21 @@ check "its own refusal file is not a request" "$(consumed)" "left"
 
 echo
 echo "a request while a check runs"
-# A slow check that logs each start. The second request lands while the first run is busy.
-printf '#!/bin/sh\necho start >> "%s/runs"\nsleep 2\necho verdict=clean > "%s/health.txt"\n' "$NM" "$NM" \
-	> "$MOD/bin/arm64-v8a/nomount"
+# A check that says when it starts and holds until released, so the second request lands
+# inside the first run whatever the scheduler does.
+printf '#!/bin/sh\necho start >> "%s/runs"\n: > "%s/started"\ni=0\nwhile [ ! -e "%s/release" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done\necho verdict=clean > "%s/health.txt"\n' \
+	"$NM" "$NM" "$NM" "$NM" > "$MOD/bin/arm64-v8a/nomount"
+until_exists() { i=0; while [ ! -e "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
 fresh; run & a=$!
-sleep 1; : > "$NM/request/check"; t0=$(date +%s); run; t1=$(date +%s)
-check "the second request returns at once" "$([ $((t1 - t0)) -le 1 ] && echo yes || echo no)" "yes"
-wait "$a"
+until_exists "$NM/started"
+: > "$NM/request/check"; run
+check "the second request returns while the first check still runs" \
+	"$([ -e "$NM/.checkwatch.rerun" ] && ! [ -e "$NM/release" ] && echo yes || echo no)" "yes"
+: > "$NM/release"; wait "$a"
 check "  and the running handler checks once more for it" "$(grep -c start "$NM/runs")" "2"
 check "  leaving no marker behind" "$([ -e "$NM/.checkwatch.rerun" ] && echo left || echo none)" "none"
 check "  nor its lock" "$([ -e "$NM/.checkwatch.lock" ] && echo left || echo none)" "none"
-fresh; run
+fresh; : > "$NM/release"; run
 check "a request with nothing running checks once" "$(grep -c start "$NM/runs")" "1"
 
 echo

@@ -227,8 +227,10 @@
   // page's shell -- which carries the manager app's seccomp filter, cannot drop uid, and
   // leaves a SIGSYS tombstone per probe. 20s did exactly that on a slow device. Wait past
   // the watcher's own budget instead, so the fallback only fires when it really died.
-  // 0.5 s while the request may still be pending, then backing off to 2 s: ~70 polls, not 200.
-  const CHECK_WAIT_BUDGET_MS = 100000;
+  // A request that finds a check running waits for that one and then a rerun, so the budget
+  // covers two. A watcher that is not consuming requests is still caught within ~5 s below.
+  // 0.5 s while the request may still be pending, then backing off to 2 s.
+  const CHECK_WAIT_BUDGET_MS = 190000;
   function checkWaitMs(i) { return i < 10 ? 500 : i < 30 ? 1000 : 2000; }
 
   // Absolute toybox paths, not bare names: this pane's exec environment is the one whose
@@ -238,6 +240,13 @@
     const r = await exec('p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); ' +
                          'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1');
     return (r.stdout || "").trim() === "1";
+  }
+  // Whether a report's check began at or after a moment in ms. started_ms tells a request and
+  // a check start within one second apart; a report without it falls back to seconds.
+  function startedAfter(rep, ms) {
+    if (!rep) return false;
+    if (typeof rep.started_ms === "number") return rep.started_ms >= ms;
+    return typeof rep.ts === "number" && rep.ts >= Math.floor(ms / 1000);
   }
   async function readCheckCache() {
     return parseJson(await exec("/system/bin/cat " + CHECK_CACHE + " 2>/dev/null"));
@@ -249,8 +258,8 @@
     // parses as null -- degraded the floor to 0, after which any complete-but-old report
     // satisfied "newer" and was handed back as the answer to a request just made. The
     // page then showed a stale verdict under "Checked just now". Same clock on both
-    // sides: the report's ts is epoch seconds, as refreshStatus already assumes.
-    const asked = Math.floor(Date.now() / 1000);
+    // sides: the report's started_ms and ts are epoch time, as refreshStatus already assumes.
+    const asked = Date.now();
     // Remove before creating. `touch` on an EXISTING request raises only IN_ATTRIB, which
     // the watcher's `cn` mask does not carry -- service.sh documents the same trap and
     // clears this directory at boot because of it -- so one request left behind by a
@@ -266,7 +275,7 @@
       waited += ms;
       await new Promise((r) => setTimeout(r, ms));
       const rep = await readCheckCache();
-      if (rep && typeof rep.ts === "number" && rep.ts >= asked && ranSection(rep, "device")) {
+      if (startedAfter(rep, asked) && ranSection(rep, "device")) {
         return rep;
       }
       // checkwatch.sh removes the request as its first act, well before it starts the
@@ -317,13 +326,13 @@
   // A report this page asked for, kept with the state on both sides of it. A report that was
   // not made now, or a state that moved while it ran, is not remembered.
   async function fetchAndStamp() {
-    const gen = DIRTY_GEN, t0 = Math.floor(Date.now() / 1000);
+    const gen = DIRTY_GEN, t0 = Date.now();
     const before = await stateStamp();
     const rep = await fetchCheckReport();
     if (!rep || rep.error) return rep;
     const after = before ? await stateStamp() : null;
     try {
-      if (before && before === after && gen === DIRTY_GEN && typeof rep.ts === "number" && rep.ts >= t0) {
+      if (before && before === after && gen === DIRTY_GEN && typeof rep.ts === "number" && startedAfter(rep, t0)) {
         localStorage.setItem(FRESH_KEY, JSON.stringify({ ts: rep.ts, fp: after }));
       } else {
         localStorage.removeItem(FRESH_KEY);
@@ -336,7 +345,7 @@
     $("findlist").innerHTML = '<div class="empty">Checking...</div>';
     const rep = await fetchAndStamp();
     // A new report outdates the last Absorb Scan as well.
-    if (rep && !rep.error) { CHECK = rep; ABSORB_SCAN_N = null; }
+    if (rep && !rep.error) { CHECK = rep; forgetAbsorbScan(); }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
     refreshStealth(); refreshStatus(); paintModuleMetric();
@@ -375,7 +384,7 @@
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; ABSORB_SCAN_N = null; renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
+        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
       }
     } catch (e) {
     }
