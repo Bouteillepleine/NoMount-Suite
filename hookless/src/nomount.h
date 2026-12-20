@@ -681,6 +681,6 @@ static inline void nm_install_dentry_ops(struct dentry *dentry)
  */
 static void nm_tag_passthrough_dentry(struct dentry *dentry);
 static void nm_retag_passthrough_dentry(struct dentry *dentry);
-static void nm_keep_unserved_negative(struct dentry *dentry);
+static void nm_keep_unserved(struct dentry *dentry, bool stock);
 
 #endif

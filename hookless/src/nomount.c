@@ -883,7 +883,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
     const char *name = dentry->d_name.name;
     size_t len = dentry->d_name.len;
     struct dentry *ret = ERR_PTR(-EOPNOTSUPP);
-    bool unserved = false;
+    bool unserved = false, unserved_wo = false;
     u32 v_hash;
 
     rcu_read_lock();
@@ -907,6 +907,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
               nm_shareable_stock(d_backing_inode(rule_info.r_path.dentry)->i_mode,
                                  &rule_info.s_path, dir->i_sb, rule_info.flags))) {
             unserved = !(rule_info.flags & NM_FLAG_WHITEOUT);
+            unserved_wo = !unserved;
             nm_put_rule_info(&rule_info);
             goto fallback;
         }
@@ -957,8 +958,8 @@ fallback:
          */
         if (tagged && !IS_ERR(ret))
             nm_retag_passthrough_dentry(ret ? ret : dentry);
-        if (unserved && !IS_ERR(ret))
-            nm_keep_unserved_negative(ret ? ret : dentry);
+        if ((unserved || unserved_wo) && !IS_ERR(ret))
+            nm_keep_unserved(ret ? ret : dentry, unserved_wo);
     }
 
 out:
@@ -1245,6 +1246,20 @@ static struct file *nm_open_quiet(const struct path *p, int flags, const struct 
 #endif
 }
 
+/* A name stock does not have: inotify on the stock directory would name it, with every open,
+ * read and close a served caller makes, to a watcher the rule hides it from, who then stats
+ * ENOENT. Set after the fsnotify mode is chosen and before fsnotify_open(). */
+static __always_inline void nm_quiet_added(const struct nm_inode_info *info, struct file *file)
+{
+    if (info->flags & NM_FLAG_SHADOWS_STOCK)
+        return;
+#ifdef FMODE_FSNOTIFY_MASK
+    file->f_mode = (file->f_mode & ~FMODE_FSNOTIFY_MASK) | FMODE_NONOTIFY;
+#else
+    file->f_mode |= FMODE_NONOTIFY;
+#endif
+}
+
 static int nm_open(struct inode *inode, struct file *file)
 {
     struct nm_inode_info *info = inode->i_private;
@@ -1274,6 +1289,7 @@ static int nm_open(struct inode *inode, struct file *file)
         if (info->v_cap & NM_CAP_ODIRECT)
             file->f_mode |= FMODE_CAN_ODIRECT;
 #endif
+        nm_quiet_added(info, file);
         return 0;
     }
     if (unlikely(!info->r_path.dentry)) return -ENODEV;
@@ -1314,6 +1330,7 @@ static int nm_open(struct inode *inode, struct file *file)
         if (nd)
             replace_fops(file, nd);
     }
+    nm_quiet_added(info, file);
     return 0;
 }
 
@@ -3387,6 +3404,19 @@ static int nm_file_getattr(IDMAP_ARG const struct path *path, struct kstat *stat
 }
 #endif
 
+/* Write access to mnt for a write made inside a setattr on v_sb. The VFS took v_sb's before
+ * calling in, and a second sb_start_write() on it under the inode lock deadlocks against a
+ * freeze that starts in between (an absorbed APK and its source share /data): there only the
+ * read-only test is left. *took says whether mnt_drop_write() is owed. */
+static int nm_want_write_under(struct vfsmount *mnt, struct super_block *v_sb, bool *took)
+{
+    *took = false;
+    if (mnt->mnt_sb == v_sb)
+        return (mnt->mnt_flags & MNT_READONLY) || sb_rdonly(mnt->mnt_sb) ? -EROFS : 0;
+    *took = true;
+    return mnt_want_write(mnt);
+}
+
 static int nm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
 {
     struct inode *v_inode = d_inode(dentry);
@@ -3405,16 +3435,18 @@ static int nm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
         if (unlikely(stock)) {
             struct iattr sattr = *attr;
             struct inode *si = d_backing_inode(stock->dentry);
+            bool took;
 
             sattr.ia_valid &= ~ATTR_FILE;
             sattr.ia_file = NULL;
-            err = mnt_want_write(stock->mnt);
+            err = nm_want_write_under(stock->mnt, v_inode->i_sb, &took);
             if (unlikely(err))
                 return err;
             inode_lock_nested(si, I_MUTEX_NONDIR2);
             err = notify_change(IDMAP_CALL stock->dentry, &sattr, NULL);
             inode_unlock(si);
-            mnt_drop_write(stock->mnt);
+            if (took)
+                mnt_drop_write(stock->mnt);
             if (!err && (info->flags & NM_FLAG_HAVE_VOWN)) {
                 if (attr->ia_valid & ATTR_MODE) info->v_mode = si->i_mode & 07777;
                 if (attr->ia_valid & ATTR_UID) info->v_uid = si->i_uid;
@@ -3426,25 +3458,23 @@ static int nm_setattr(IDMAP_ARG struct dentry *dentry, struct iattr *attr)
 
     {
         struct iattr battr = *attr;
+        bool took;
 
         battr.ia_valid &= ~ATTR_FILE;
         battr.ia_file = NULL;
 
-        /* The write lands on the BACKING mount, and that is not the mount the
-         * VFS counted before calling here -- it counted the virtual path's.
-         * Unreachable while every rule shadows a read-only stock mount, because
-         * the syscall is refused with -EROFS long before this; a rule over a
-         * writable mount would otherwise write through a frozen or
-         * read-only-remounted filesystem. Taken outside inode_lock, which is
-         * the order every in-tree caller of notify_change() uses.
-         */
-        err = mnt_want_write(info->r_path.mnt);
+        /* The write lands on the BACKING mount, not the one the VFS counted before calling
+         * here (the virtual path's), so a frozen or read-only backing filesystem is refused
+         * here. This runs under the engine inode's lock, which the VFS took. The backing
+         * inode can share its lock class (same filesystem type), hence the nested class. */
+        err = nm_want_write_under(info->r_path.mnt, v_inode->i_sb, &took);
         if (unlikely(err))
             return err;
-        inode_lock(d_backing_inode(info->r_path.dentry));
+        inode_lock_nested(d_backing_inode(info->r_path.dentry), I_MUTEX_NONDIR2);
         err = notify_change(IDMAP_CALL info->r_path.dentry, &battr, NULL);
         inode_unlock(d_backing_inode(info->r_path.dentry));
-        mnt_drop_write(info->r_path.mnt);
+        if (took)
+            mnt_drop_write(info->r_path.mnt);
     }
 
     if (likely(!err)) {
@@ -4201,12 +4231,11 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
 #define NM_HAVE_OPEN_GATE 1
 #endif
 
-/* A negative dentry under a rule name, in RCU-walk: as the ref arm answers it, valid for a
- * caller the rule does not serve, so the walk fails there with ENOENT as for a missing name
- * (nm_keep_unserved_negative). A caller the rule serves, a whiteout, or a name whose rule is
- * gone re-walks. dir_node is freed through call_rcu and its children are an RCU hash, so
- * the walker's RCU read side covers every read here. */
-static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, unsigned int len)
+/* The live rule on a name under dir, read in RCU-walk, or NULL. dir_node is freed through
+ * call_rcu and its children are an RCU hash, so the walker's RCU read side covers every read
+ * here. One rule per name, so this is the rule the ref arm reads too. */
+static const struct nomount_rule *nm_rule_rcu(struct inode *dir, const unsigned char *name,
+                                              unsigned int len)
 {
     struct nomount_dir_node *pdir = NULL;
     struct nomount_child_node *child;
@@ -4214,7 +4243,7 @@ static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, u
     u32 hash;
 
     if (!dir)
-        return -ECHILD;
+        return NULL;
     nm_iop = __get_nm(smp_load_acquire(&dir->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
     if (nm_iop) {
         pdir = smp_load_acquire(&nm_iop->dir_node);
@@ -4224,24 +4253,62 @@ static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, u
         if (pinfo) pdir = READ_ONCE(pinfo->dir_node);
     }
     if (!pdir || !atomic_read(&pdir->refcount))
-        return -ECHILD;
+        return NULL;
     hash = full_name_hash(NULL, name, len);
     if (!nm_bloom_has(pdir, hash))
-        return -ECHILD;
+        return NULL;
     hash_for_each_possible_rcu(pdir->children_ht, child, hnode, hash) {
         if (child->name_hash == hash && child->name_len == len && memcmp(child->name, name, len) == 0) {
             const struct nomount_rule *rule = smp_load_acquire(&child->rule);
-            u32 rflags;
 
-            if (!nm_rule_live(rule))
-                return -ECHILD;
-            rflags = READ_ONCE(rule->flags);
-            if ((rflags & NM_FLAG_WHITEOUT) || (nm_rule_visible(rule) && !nm_uid_hidden(rflags)))
-                return -ECHILD;
-            return 1;
+            return nm_rule_live(rule) ? rule : NULL;
         }
     }
-    return -ECHILD;
+    return NULL;
+}
+
+static __always_inline bool nm_rule_serves(const struct nomount_rule *rule)
+{
+    return nm_rule_visible(rule) && !nm_uid_hidden(READ_ONCE(rule->flags));
+}
+
+/* A negative dentry under a rule name, in RCU-walk, as the ref arm answers it. A whiteout's
+ * is the absence it serves; any other rule's is what a caller it does not serve gets
+ * (nm_keep_unserved). Either way the walk fails there with ENOENT, as for a missing name.
+ * Everyone else re-walks. */
+static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, unsigned int len)
+{
+    const struct nomount_rule *rule = nm_rule_rcu(dir, name, len);
+
+    if (!rule)
+        return -ECHILD;
+    if (READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT)
+        return nm_rule_serves(rule) ? 1 : -ECHILD;
+    return nm_rule_serves(rule) ? -ECHILD : 1;
+}
+
+/* A real dentry under a rule name, in RCU-walk, as the ref arm answers it: right for a caller
+ * the rule does not serve, so a hidden caller's cached stock file stays an RCU hit as its
+ * siblings do. A whiteout fails a caller it serves without unhashing it; under
+ * openat2(RESOLVE_CACHED) the open gate answers that instead, as for an added name. Any other
+ * rule re-walks. */
+static int nm_reval_real_rcu(struct inode *dir, const unsigned char *name, unsigned int len,
+                             struct inode *ino, unsigned int flags)
+{
+    const struct nomount_rule *rule = nm_rule_rcu(dir, name, len);
+
+    if (!rule)
+        return -ECHILD;
+    if (!nm_rule_serves(rule))
+        return 1;
+    if (!(READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT))
+        return -ECHILD;
+#ifdef LOOKUP_CACHED
+    if (NM_HAVE_OPEN_GATE && !S_ISLNK(ino->i_mode) &&
+        (flags & (LOOKUP_CACHED | LOOKUP_OPEN)) == (LOOKUP_CACHED | LOOKUP_OPEN))
+        return 1;
+#endif
+    return nm_absent_errno(ino, flags);
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
@@ -4268,8 +4335,19 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
             return r;
 #endif
         }
-        if (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops)
-            return -ECHILD;
+        if (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+            return nm_reval_real_rcu(dir, name->name, name->len, ino, flags);
+#else
+            int r;
+
+            spin_lock(&dentry->d_lock);
+            r = nm_reval_real_rcu(d_inode_rcu(dentry->d_parent),
+                                  dentry->d_name.name, dentry->d_name.len, ino, flags);
+            spin_unlock(&dentry->d_lock);
+            return r;
+#endif
+        }
         rinfo = READ_ONCE(ino->i_private);
         if (!rinfo || READ_ONCE(rinfo->gen) != (u32)atomic_read(&nm_rule_gen))
             return -ECHILD;
@@ -4810,17 +4888,19 @@ static void nm_retag_passthrough_dentry(struct dentry *dentry)
         d_drop(dentry);
 }
 
-/* The negative dentry an added name's lookup leaves for a caller its rule does not serve.
- * Stock keeps a missing name's negative dentry, and openat2(RESOLVE_CACHED) answers that
- * from the dcache: ENOENT once anyone looked the name up, EAGAIN before. Dropped on the last
- * dput, this one read EAGAIN after the caller's own stat(). Kept only while it carries
- * nm_d_revalidate: nm_reval_negative_rcu() passes it for callers the rule does not serve, and
- * a caller it does serve re-walks past it to the injected file. */
-static void nm_keep_unserved_negative(struct dentry *dentry)
+/* What a lookup leaves for a caller the name's rule does not serve: an added name's negative
+ * dentry, or (stock) the real file a whiteout leaves it. Stock keeps both, and
+ * openat2(RESOLVE_CACHED) answers from the dcache: ENOENT or an fd once anyone looked the
+ * name up, EAGAIN before. Dropped on the last dput, these read EAGAIN after the caller's own
+ * stat(). Kept only while they carry nm_d_revalidate: the RCU arm passes them for callers
+ * the rule does not serve, a caller an added name serves re-walks past its negative, and one
+ * a whiteout serves fails the lookup on its stock file without unhashing it. */
+static void nm_keep_unserved(struct dentry *dentry, bool stock)
 {
 #ifdef DCACHE_DONTCACHE
     spin_lock(&dentry->d_lock);
-    if (d_is_negative(dentry) && (dentry->d_flags & DCACHE_OP_REVALIDATE) &&
+    if ((stock ? d_really_is_positive(dentry) : d_is_negative(dentry)) &&
+        (dentry->d_flags & DCACHE_OP_REVALIDATE) &&
         (dentry->d_op == &nm_dops || nm_is_dops_chain(dentry->d_op)))
         dentry->d_flags &= ~DCACHE_DONTCACHE;
     spin_unlock(&dentry->d_lock);
@@ -8348,12 +8428,15 @@ static void __nomount_clear_all(bool is_exit)
     nm_sib_cache_valid = false;
     nm_range_cache_flush();
 
-    static_branch_disable(&nomount_active_uids);
+    /* Rules first, the uid gate after: while a rule is live, a hidden uid must still read as
+     * hidden, or it is served module content for the length of the clear. idr_destroy()
+     * frees its nodes through RCU, so a reader still in idr_find() is safe. */
     hash_for_each_safe(nomount_rules_ht, bkt, tmp, rule, vpath_node) {
         nm_detach_rule_locked(rule, &r_victims, false);
     }
     nm_rule_gen_bump();
     synchronize_rcu();
+    static_branch_disable(&nomount_active_uids);
     idr_destroy(&nomount_uid_idr);
     hlist_for_each_entry_safe(rule, tmp, &r_victims, victim_node) {
         nm_free_rule(rule);
@@ -8946,6 +9029,31 @@ bool nm_inode_hidden_from_caller(const struct inode *inode)
 }
 
 #ifndef NM_OOT_COMPANION_STUBS
+/* A real file a caller's whiteout hides: what nm_reval_real_rcu() passes to the open gate
+ * under openat2(RESOLVE_CACHED). Only a dentry carrying nm_d_revalidate can be one. */
+static bool nm_whited_out_for_caller(struct dentry *dentry)
+{
+    const struct dentry_operations *ops = dentry ? READ_ONCE(dentry->d_op) : NULL;
+    const struct nomount_rule *rule;
+    struct inode *ino;
+    bool hit = false;
+
+    if (likely(ops != &nm_dops && !nm_is_dops_chain(ops)))
+        return false;
+    ino = d_inode(dentry);
+    if (!ino || ino->i_op == &nm_file_iops || ino->i_op == &nm_dir_iops)
+        return false;
+    rcu_read_lock();
+    spin_lock(&dentry->d_lock);
+    rule = nm_rule_rcu(d_inode_rcu(dentry->d_parent), dentry->d_name.name, dentry->d_name.len);
+    hit = rule && (READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT) && nm_rule_serves(rule);
+    spin_unlock(&dentry->d_lock);
+    rcu_read_unlock();
+    return hit;
+}
+#endif
+
+#ifndef NM_OOT_COMPANION_STUBS
 /* The fs/namei.c do_open() hook (nomount_fionread_do_vfs_ioctl.patch), right after
  * complete_walk(). Under openat2(RESOLVE_CACHED) nm_d_revalidate() passes an added name to a
  * caller its rule does not serve rather than fail the walk with EAGAIN, and this answers it:
@@ -8955,9 +9063,10 @@ bool nm_inode_hidden_from_caller(const struct inode *inode)
 int nm_open_gate(const struct path *path, int open_flag);
 int nm_open_gate(const struct path *path, int open_flag)
 {
-    struct inode *inode = path && path->dentry ? d_inode(path->dentry) : NULL;
+    struct dentry *dentry = path ? path->dentry : NULL;
+    struct inode *inode = dentry ? d_inode(dentry) : NULL;
 
-    if (likely(!nm_inode_hidden_from_caller(inode)))
+    if (likely(!nm_inode_hidden_from_caller(inode) && !nm_whited_out_for_caller(dentry)))
         return 0;
     return nm_absent_errno(inode, (open_flag & O_CREAT) ? LOOKUP_CREATE : 0);
 }

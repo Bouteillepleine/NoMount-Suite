@@ -1366,6 +1366,69 @@ static void cached_open_check(const char *check_name, const char *hidden, const 
 	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
 }
 
+/* A served open, read and close of an added name and of a stock sibling, under an inotify
+ * watch on their directory: only the sibling may be named, since the watcher could be a
+ * caller the added name is hidden from. */
+static void inotify_added_check(void)
+{
+	static const char *const names[] = { "/v/etc/injected.conf", "/v/etc/a.conf" };
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC), w, i, added = 0, stock = 0;
+	ssize_t n;
+
+	if (in < 0) {
+		check("inotify_added_quiet", 0, "inotify_init1: %s", strerror(errno));
+		return;
+	}
+	w = inotify_add_watch(in, "/v/etc", IN_OPEN | IN_ACCESS | IN_CLOSE);
+	for (i = 0; w >= 0 && i < 2; i++) {
+		int fd = open(names[i], O_RDONLY | O_CLOEXEC);
+
+		if (fd >= 0) {
+			if (read(fd, buf, 1) < 0)
+				say("NMSMOKE INFO read %s: %s", names[i], strerror(errno));
+			close(fd);
+		}
+	}
+	while (w >= 0 && (n = read(in, buf, sizeof(buf))) > 0) {
+		char *q = buf;
+
+		while (q < buf + n) {
+			struct inotify_event *ev = (struct inotify_event *)q;
+
+			if (ev->len && !strcmp(ev->name, "injected.conf"))
+				added++;
+			else if (ev->len && !strcmp(ev->name, "a.conf"))
+				stock++;
+			q += sizeof(*ev) + ev->len;
+		}
+	}
+	check("inotify_added_quiet", w >= 0 && !added && stock,
+	      "watch %d, events naming injected.conf %d, a.conf %d", w < 0 ? -errno : w, added, stock);
+	close(in);
+}
+
+/* Two names this caller sees, both stat()ed first: openat2(RESOLVE_CACHED) answers them
+ * alike, an fd for O_RDONLY. EINVAL or ENOSYS for both where the kernel has no RESOLVE_CACHED. */
+static void cached_open_same(const char *check_name, const char *a, const char *b)
+{
+	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
+	char got[64];
+	size_t o = 0;
+	struct stat s;
+	int i, ok = 1;
+
+	stat(a, &s);
+	stat(b, &s);
+	for (i = 0; i < 3; i++) {
+		int x = cached_open_errno(a, fl[i]), y = cached_open_errno(b, fl[i]);
+
+		ok &= x == y && (i || x == 0 || x == EINVAL || x == ENOSYS);
+		o += snprintf(got + o, sizeof(got) - o, " %d/%d", x, y);
+	}
+	say("%s %s errno whited-out/stock for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+}
+
 #define SMOKE_IOPRIO_WHO_USER	3
 #define SMOKE_IOPRIO_BE4	(2 << 13 | 4) /* IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 4) */
 
@@ -1504,6 +1567,11 @@ static void hidden_checks(int builtin)
 	warm = open("/v/etc/warm.conf", O_RDONLY | O_CLOEXEC);
 	if (warm < 0)
 		say("NMSMOKE INFO served open of /v/etc/warm.conf: %s", strerror(errno));
+	/* Whiteouts on a stock file and a stock directory. Served here, so absent, as a missing
+	 * name; the hidden child is not served and sees both. */
+	nm("w", "/v/etc/b.conf", NULL);
+	nm("w", "/v/etc/wo", NULL);
+	cached_open_check("cached_wo_served", "/v/etc/b.conf", "/v/etc/never-wo.conf");
 	if (!builtin) {
 		/* What `nomount ghost sync` adds for every rule target. */
 		nm("k", "g", "p+/v/etc/cold.conf");
@@ -1594,6 +1662,8 @@ static void hidden_checks(int builtin)
 		}
 		cached_open_check("cached_cold_hidden", "/v/etc/cold.conf", "/v/etc/never-cold.conf");
 		cached_open_check("cached_warm_hidden", "/v/etc/warm.conf", "/v/etc/never-warm.conf");
+		cached_open_same("cached_wo_hidden", "/v/etc/b.conf", "/v/etc/a.conf");
+		cached_open_same("cached_wodir_hidden", "/v/etc/wo/d.conf", "/v/etc/a.conf");
 		n = slurp("/v/etc/hosts", buf, sizeof(buf));
 		say("%s hidden_stock_bytes read %ld bytes", same(buf, n, stock_hosts) ? "ok" : "bad", n);
 		e = stat("/v/etc/hosts", &s) ? errno : 0;
@@ -1764,8 +1834,13 @@ static void hidden_checks(int builtin)
 		check("open_guard_no_trunc", !stat("/tmp/g/x", &s) && s.st_size == 5,
 		      "/tmp/g/x is %lld bytes after the hidden open(O_TRUNC), was 5", (long long)s.st_size);
 	}
+	/* Served again, now with the hidden child's stock dentry of b.conf in the dcache. */
+	if (builtin)
+		cached_open_check("cached_wo_cross", "/v/etc/b.conf", "/v/etc/never-wo2.conf");
 	if (warm >= 0)
 		close(warm);
+	nm("del", "/v/etc/b.conf", NULL);
+	nm("del", "/v/etc/wo", NULL);
 	nm("del", "/v/etc/cold.conf", NULL);
 	nm("del", "/v/etc/warm.conf", NULL);
 	nm("del", "/v/etc/shrink.conf", NULL);
@@ -1936,6 +2011,7 @@ int main(void)
 	victim_checks("/v", "erofs", n);
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
+	inotify_added_check();
 	hidden_checks(builtin);
 	if (!builtin)
 		map_files_check();
