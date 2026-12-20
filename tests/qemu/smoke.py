@@ -318,7 +318,7 @@ def verdict(args, lines, timed_out):
     if args.bl:
         bl = [l for l in lines if "nomount: bl: " in l]
         for l in bl:
-            if "failed" in l:
+            if "failed" in l or "redirects stay kprobes" in l:
                 problems.append("bl=%d: %s" % (args.bl, l.strip()))
     if args.bl and not args.bl_hidden:
         took = "redirected at" if args.bl == 1 else "would patch"
@@ -415,6 +415,8 @@ def main():
         ap.error("--bl-like and --bl-hidden need --bl")
     if args.bl_like and args.bl != 1:
         ap.error("--bl-like needs --bl 1")
+    if args.bl_like and args.bl_hidden:
+        ap.error("--bl-like reads the redirect lines a hidden load does not print")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):
         if not shutil.which(tool):
             sys.exit("smoke: %s is not installed" % tool)
