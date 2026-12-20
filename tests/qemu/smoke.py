@@ -12,6 +12,10 @@ off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). 
 the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took; --bl 1|2
 loads it with bl=1|2 and hide=0 (its lines are quiet on a hidden load), so module_listed stands in
 for uevent_quiet and module_hidden, and needs a line saying it patched (1) or would patch (2).
+--bl-like LOG (with --bl 1) also needs every redirect a --bl 2 run's LOG said it would patch to
+be patched. --bl-hidden keeps hide=1 with --bl, the load users get, and runs the full set.
+--pkvm boots with EL2 and kvm-arm.mode=protected, where the hypervisor's sections are not the
+kernel's to read, and needs the line saying protected mode came up.
 """
 import argparse
 import gzip
@@ -196,7 +200,13 @@ def boot(args, rd, log):
         append += " nmsmoke.maps_rw=%d" % args.maps_rw
     if args.bl:
         append += " nmsmoke.bl=%d" % args.bl
-    cmd = [args.qemu, "-M", "virt", "-cpu", args.cpu, "-smp", "2", "-m", "1536",
+    if args.bl_hidden:
+        append += " nmsmoke.bl_hidden=1"
+    machine = "virt"
+    if args.pkvm:
+        machine += ",virtualization=on,gic-version=3"
+        append += " kvm-arm.mode=protected"
+    cmd = [args.qemu, "-M", machine, "-cpu", args.cpu, "-smp", "2", "-m", "1536",
            "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none", "-no-reboot",
            "-kernel", args.kernel, "-initrd", rd, "-append", append]
     print("+ " + " ".join(cmd), flush=True)
@@ -234,7 +244,7 @@ def boot(args, rd, log):
 
 def expected(args):
     want = EXPECTED[args.mode]
-    if args.bl:
+    if args.bl and not args.bl_hidden:
         want = ["module_listed"] + [n for n in want if n not in ("uevent_quiet", "module_hidden")]
     return want
 
@@ -303,14 +313,20 @@ def verdict(args, lines, timed_out):
         did = "nomount: maps spoof: rewrote a line (forced)"
         if v and (int(v.group(1)), int(v.group(2))) < (6, 8) and not any(did in l for l in lines):
             problems.append("maps_rw=%d never rewrote a line: no \"%s\" line" % (args.maps_rw, did))
+    if args.pkvm and not any(PKVM_UP.search(l) for l in lines):
+        problems.append("protected KVM did not come up: no \"Protected hVHE/nVHE mode initialized\" line")
     if args.bl:
         bl = [l for l in lines if "nomount: bl: " in l]
-        took = "redirected at" if args.bl == 1 else "would patch"
-        if not any(took in l for l in bl):
-            problems.append("bl=%d did not take: no \"nomount: bl: ... %s\" line" % (args.bl, took))
         for l in bl:
             if "failed" in l:
                 problems.append("bl=%d: %s" % (args.bl, l.strip()))
+    if args.bl and not args.bl_hidden:
+        took = "redirected at" if args.bl == 1 else "would patch"
+        if not any(took in l for l in bl):
+            problems.append("bl=%d did not take: no \"nomount: bl: ... %s\" line" % (args.bl, took))
+        for sym in bl_promised(args.bl_like) if args.bl == 1 and args.bl_like else []:
+            if not any("nomount: bl: %s redirected at" % sym in l for l in bl):
+                problems.append("bl=1: %s stayed a kprobe, but the bl=2 run would patch it" % sym)
         # Reached only through the syscall table from 6.1, exported from 6.6: entry patches.
         v = re.search(r"-(\d+)\.(\d+)$", args.kmi or "")
         kv = (int(v.group(1)), int(v.group(2))) if v else (0, 0)
@@ -328,6 +344,22 @@ def verdict(args, lines, timed_out):
     passed = sum(1 for n in want if seen.get(n) == ["PASS"])
     xfailed = sorted(n for n in want if seen.get(n) == ["XFAIL"])
     return problems, passed, xfailed
+
+
+PKVM_UP = re.compile(r"Protected [hn]VHE mode initialized successfully")
+
+
+def bl_promised(log):
+    """The redirects a bl=2 run's console log said it would patch."""
+    syms = []
+    with open(log, errors="replace") as f:
+        for l in f:
+            m = re.search(r"nomount: bl: (\S+) would patch", l)
+            if m and m.group(1) not in syms:
+                syms.append(m.group(1))
+    if not syms:
+        sys.exit("smoke: %s names no redirect a bl=2 run would patch" % log)
+    return syms
 
 
 def known_issues(path, kmi=None):
@@ -353,6 +385,12 @@ def main():
                     help="force the LKM's maps line rewrite: 1 from show_map_vma, 2 from show_map")
     ap.add_argument("--bl", type=int, choices=(1, 2),
                     help="load the LKM with bl=1 (branch-link redirects) or bl=2 (dry run)")
+    ap.add_argument("--bl-like", metavar="LOG",
+                    help="with --bl 1: every redirect a bl=2 run's console LOG would patch must patch")
+    ap.add_argument("--bl-hidden", action="store_true",
+                    help="with --bl: keep hide=1, as users load it, and run the full set")
+    ap.add_argument("--pkvm", action="store_true",
+                    help="boot with EL2 and kvm-arm.mode=protected")
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
     ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
@@ -373,6 +411,10 @@ def main():
         ap.error("--maps-rw needs --mode lkm")
     if args.bl and args.mode != "lkm":
         ap.error("--bl needs --mode lkm")
+    if (args.bl_like or args.bl_hidden) and not args.bl:
+        ap.error("--bl-like and --bl-hidden need --bl")
+    if args.bl_like and args.bl != 1:
+        ap.error("--bl-like needs --bl 1")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):
         if not shutil.which(tool):
             sys.exit("smoke: %s is not installed" % tool)

@@ -142,6 +142,11 @@ def wiring(wfs):
     ls = job(wfs, "build.yaml", "lkm-smoke")
     if "if" in ls:
         bad("build.yaml lkm-smoke has an if:, so it can be skipped")
+    runs = "\n".join(st.get("run") or "" for st in ls.get("steps") or [])
+    for want in ("--maps-rw", "--bl 2", "--bl 1 --bl-like", "--bl 1 --bl-hidden --log",
+                 "--bl 1 --bl-hidden --pkvm"):
+        if want not in runs:
+            bad("build.yaml lkm-smoke no longer boots with %s" % want)
     sm = job(wfs, "hookless-matrix.yml", "smoke")
     if (sm.get("outputs") or {}).get("verdict") != "${{ steps.smoke.outputs.verdict }}":
         bad("hookless-matrix.yml smoke no longer outputs its step's verdict")
