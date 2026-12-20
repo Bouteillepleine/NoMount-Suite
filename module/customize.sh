@@ -149,12 +149,16 @@ unset _k
 _eng=0
 _lrc=1
 _denied=0
-# No live insmod from recovery (wrong kernel) or while the Suite is parked; boot loads it.
+# No live insmod from recovery (wrong kernel), while the Suite is parked, or under the
+# manager app's seccomp filter, which blocks init_module and finit_module; boot loads it.
 _lskip=""
 if [ "$_booted" != "1" ]; then
     _lskip=recovery
 elif [ -e /data/adb/nomount/disabled ]; then
     _lskip=disabled
+elif [ "$(sed -n 's/^Seccomp:[[:space:]]*//p' /proc/self/status 2>/dev/null)" != 0 ] &&
+     grep -q '^Seccomp:' /proc/self/status 2>/dev/null; then
+    _lskip=filtered
 fi
 [ "$_bundled" = 1 ] && command -v nm_lkm_retire_kept >/dev/null 2>&1 && nm_lkm_retire_kept "$_lskip"
 # A marker left by an earlier install whose live load never returned. This install decides
@@ -246,6 +250,12 @@ if [ -x "$_nm" ]; then
         elif [ "$_lskip" = recovery ] && [ "$_bundled" = 1 ]; then
             ui_print "! Installed from recovery: the engine module loads at the"
             ui_print "! next normal boot, not into the recovery kernel."
+        elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
+            ui_print "! This installer runs under the manager app's seccomp"
+            ui_print "! filter, which blocks loading a kernel module, so the"
+            ui_print "! engine module was NOT loaded now. The next boot loads"
+            ui_print "! it, with the bootloop guard armed. The kernel is not"
+            ui_print "! implicated."
         elif [ "$_bundled" = 0 ]; then
             ui_print "! This zip bundles NO engine module - it is the lite zip,"
             ui_print "! for a kernel that already has NoMount built in. Nothing"
@@ -423,6 +433,9 @@ elif [ "$_denied" = 1 ]; then
     ui_print "  the kernel is the wrong move - the socket was refused, not absent."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = disabled ]; then
     ui_print "- next step: clear the disable flag (see above), then reboot."
+elif [ "$_eng" != 1 ] && [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
+    ui_print "- next step: reboot. The boot loads the engine module outside the"
+    ui_print "  manager's seccomp filter."
 elif [ "$_eng" != 1 ] && [ "$_booted" != "1" ]; then
     ui_print "- Installed from recovery, where the engine cannot answer."
     ui_print "- next step: reboot, then open the WebUI - it says whether your kernel has it."
@@ -454,6 +467,9 @@ if [ "$_eng" != 1 ]; then
     elif [ "$_booted" != "1" ]; then
         ui_print "! INSTALLED - engine state UNKNOWN (no running kernel to"
         ui_print "! ask). Reboot and re-check before relying on it."
+    elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
+        ui_print "! INSTALLED - the engine module loads at the next boot,"
+        ui_print "! not now: the manager's seccomp filter blocks it here."
     else
         ui_print "! INSTALLED BUT INACTIVE - nothing will be injected on"
         ui_print "! this kernel. See the next step above."

@@ -24,7 +24,7 @@ if [ "$3" = ".allowlist" ]; then
     fi
 else
     _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.cache" \
-        || _has_entries "$NMDIR/absorbed.list" || exit 0
+        || { _has_entries "$NMDIR/absorbed.list" && nm_pass_ran; } || exit 0
 fi
 
 nm_set_bin
@@ -98,7 +98,7 @@ if _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.
     fi
 fi
 
-if _has_entries "$NMDIR/absorbed.list"; then
+if _has_entries "$NMDIR/absorbed.list" && nm_pass_ran; then
     _abs_all=$(nmto 60 "$BIN" absorb 2>&1)
     _abs_rc=$?
     nmlog_absorb_notes "$_abs_all"

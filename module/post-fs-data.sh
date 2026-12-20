@@ -16,8 +16,7 @@ nm_boot_log_rotate
 # whole boot -- which sends the page back to running the check in its own seccomp context.
 # .checkwatch.pid the same way: only an armed boot's service.sh rewrites it, and on a parked
 # one the page took a live reused pid for the watcher.
-rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
-    "$NMDIR/.checkwatch.pid" 2>/dev/null
+nm_watch_state_reset
 nm_set_bin
 nm_lkm_boot_load
 if [ -n "$KSU" ] || [ -n "$APATCH" ]; then
@@ -27,6 +26,7 @@ fi
 
 cat /proc/sys/kernel/random/boot_id > "$NMDIR/mountpass.ts" 2>/dev/null \
     || nmlog "⚠ could not stamp mountpass.ts - service.sh will report that no boot entry point ran"
+nm_ssc_base_record "$(getprop sys.system_server.start_count 2>/dev/null)"
 
 nm_state_dir_repair
 

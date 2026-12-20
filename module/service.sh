@@ -44,6 +44,7 @@ nm_guard_armed || _armed=0
 # Only a boot that injected under an armed guard can own a crash loop before boot_completed.
 _soft=0
 [ "$_hookran" = 1 ] && [ "$_armed" = 1 ] && [ ! -e "$NMDIR/disabled" ] && _soft=1
+_ssc_base=$(nm_ssc_base)
 i=0
 booted=0
 _parked=""
@@ -51,7 +52,7 @@ nm_stage waiting-for-boot-completed
 while [ "$i" -lt 450 ]; do
     if [ "$(getprop sys.boot_completed)" = "1" ]; then booted=1; nm_stage boot-completed; nm_history_reason; break; fi
     _ssc=$(getprop sys.system_server.start_count)
-    if [ "$_soft" = 1 ] && nm_guard_soft_loop "$_ssc"; then
+    if [ "$_soft" = 1 ] && nm_guard_soft_loop "$(nm_ssc_since "$_ssc" "$_ssc_base")"; then
         _soft=0
         _parked=$_ssc
     fi
@@ -66,7 +67,7 @@ if [ -n "$_parked" ]; then
     echo "after_park=system_server started $((_ssc - _parked)) more time(s) after the Suite parked; boot completed: $([ "$booted" = 1 ] && echo yes || echo no)" \
         >> "$NMDIR/incident.log" 2>/dev/null
 fi
-unset _soft _parked _ssc
+unset _soft _parked _ssc _ssc_base
 
 sleep 10
 
@@ -431,7 +432,8 @@ fi
 # again only while its own passes run (nm_guard_late_hold), then clears it. Holding the
 # count from boot to the end of the late pass parked a healthy Suite after two reboots.
 if [ "$booted" = "1" ] && [ "${_late_owns_reset:-0}" != 1 ]; then
-    rm -f "$NMDIR/bootcount" "$NMDIR/probation"
+    rm -f "$NMDIR/bootcount"
+    nm_probation_end
     nm_stage finished
     nm_lastgood_write
     nmlog "boot completed and the late passes returned, guard counter reset"
@@ -475,6 +477,7 @@ nm_watch() {
 # past its own `[ -f ]` test. Each spawn tests for its own handler.
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] \
    && command -v inotifyd >/dev/null 2>&1; then
+    nm_watchers_stop
     _watchers=""
     if [ -f "$MODDIR/uidwatch.sh" ]; then
         nm_watch "$MODDIR/uidwatch.sh" /data/system wDMmynd "hide-list-package" \
@@ -508,11 +511,14 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] \
     # already being gone. Swept here rather than at each spawn so the intervening work
     # gives a doomed exec time to land; still a race, so silence here is weaker evidence
     # than the -x test above, and a complaint is worth believing.
+    _wpids=""
     for _w in $_watchers; do
         kill -0 "${_w%%=*}" 2>/dev/null \
             || nmlog "⛔ ${_w#*=} watcher died immediately after starting (pid ${_w%%=*})"
+        _wpids="$_wpids ${_w%%=*}"
     done
-    unset _w _watchers NM_WATCH_PID
+    echo "$_bootid$_wpids" > "$NMDIR/.watchers" 2>/dev/null
+    unset _w _watchers _wpids NM_WATCH_PID
 fi
 
 if [ ! -x "$BIN" ]; then

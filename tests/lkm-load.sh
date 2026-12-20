@@ -46,6 +46,25 @@ setup() {
 
 mk() { mkdir -p "$(dirname "$1")"; echo ko > "$1"; }
 
+echo "the bl parameter"
+setup ""
+printf 'x\0parm=bl:redirect backend\0' > "$WORK/new.ko"; echo old > "$WORK/old.ko"
+NM_LKM_BL_SWITCH="$WORK/lkm-bl"; rm -f "$NM_LKM_BL_SWITCH"
+check "a module that declares bl gets bl=1 by default" "$(nm_lkm_params "$WORK/new.ko")" "bl=1"
+check "a module built before bl gets no bl= at all" "$(nm_lkm_params "$WORK/old.ko")" ""
+: > "$NM_LKM_BL_SWITCH"
+check "a touched switch file turns it off" "$(nm_lkm_params "$WORK/new.ko")" "bl=0"
+echo off > "$NM_LKM_BL_SWITCH"
+check "  and so does one with no digit in it" "$(nm_lkm_params "$WORK/new.ko")" "bl=0"
+echo 2 > "$NM_LKM_BL_SWITCH"
+check "  while 2 still asks for the scan-only mode" "$(nm_lkm_params "$WORK/new.ko")" "bl=2"
+rm -f "$NM_LKM_BL_SWITCH"
+dmesg() {
+	printf '%s\n' "<4>[    1.0] nomount: unknown parameter 'bl' ignored" "<3>[    1.1] nomount: guard x failed"
+}
+check "the kernel's unknown-parameter warning is not a guard gap" "$(nm_lkm_guard_lines)" "nomount: guard x failed"
+unset -f dmesg
+
 echo "built-in nomount holding the module name"
 
 setup "nomount-android16-6.12.ko"

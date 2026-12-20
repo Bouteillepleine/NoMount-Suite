@@ -82,7 +82,7 @@ for _abi in arm64-v8a armeabi-v7a x86_64 x86; do
     else
         _wipe_ok=0
         _keep_why="unbind did not finish, and binds.list is the only record of which source files still carry a ROM label - the next boot retries it"
-        _nmlog "⚠ could not umount every recorded bind - keeping /data/adb/nomount so binds.list survives"
+        _nmlog "⚠ could not umount every recorded bind"
     fi
     # unbind takes down the real binds. The injections are rules inside the
     # kernel, and each holds a reference on the module tree that is about to be
@@ -95,6 +95,14 @@ for _abi in arm64-v8a armeabi-v7a x86_64 x86; do
         else
             _nmlog "⚠ could not clear the engine rule table - injected paths keep being served until the next reboot"
         fi
+        # clear drops the rules and hidden uids only. Run in a soft reboot, with the engine
+        # still loaded, this leaves the ghost and maps cloaks acting with no Suite to manage
+        # them until the next cold boot.
+        for _gk in p u c; do
+            _nmto 5 "$_nmcli" k g "${_gk}-" >/dev/null 2>&1
+        done
+        _nmto 5 "$_nmcli" k p - >/dev/null 2>&1
+        unset _gk
     else
         _nmlog "⚠ no nm client at bin/$_abi/nm - injected paths keep being served until the next reboot"
     fi
@@ -106,7 +114,7 @@ if [ "$_ran" = 0 ]; then
     # its source and no record anywhere of which file that was.
     _wipe_ok=0
     _keep_why="no executable engine binary was found, so no recorded bind was taken down and binds.list is the only record of which source files still carry a ROM label"
-    _nmlog "⛔ no executable nomount under $MODDIR/bin - recorded binds were NOT umounted; keeping /data/adb/nomount"
+    _nmlog "⛔ no executable nomount under $MODDIR/bin - recorded binds were NOT umounted"
 fi
 unset _abi _nmbin _nmcli _urc _ran
 
