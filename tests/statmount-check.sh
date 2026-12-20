@@ -78,7 +78,8 @@ echo "== verdict =="
 # the two "could not measure" cases, which are NOT passes.
 case "$hid_out" in
 *"verdict: clean"*)
-	echo "ok    statmount/listmount hand that uid no module-rooted mount"
+	echo "ok    statmount/listmount hand that uid no module-rooted mount, and every id"
+	echo "      it was not given answers ENOENT"
 	;;
 *"verdict: not applicable"*)
 	echo "UNMEASURED: this kernel predates listmount, so there is nothing to hide"
@@ -88,8 +89,9 @@ case "$hid_out" in
 	echo "UNMEASURED: the probe could not read the mount list for that uid"
 	unmeasured=1
 	;;
-*"contradiction(s): listmount offered"*)
-	echo "FAIL  listmount offered that uid ids statmount then refused: the refusal is the tell"
+*"contradiction(s):"*)
+	echo "FAIL  statmount refused an id listmount offered, or an id not offered answered"
+	echo "      other than ENOENT: either one tells a hidden mount from an unused id"
 	fail=1
 	;;
 *"verdict:"*)

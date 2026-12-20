@@ -601,7 +601,7 @@ static bool ghost_mount_root_is_module(const char *p)
  * further root can be added at runtime without a kernel change -- but the guard
  * no longer DEPENDS on it, and deliberately does not return early on an empty
  * table. */
-bool ghost_hidden_mount(struct vfsmount *mnt)
+bool ghost_hidden_root(struct dentry *root)
 {
 	char (*bufp)[PATH_MAX];
 	char *p;
@@ -610,7 +610,7 @@ bool ghost_hidden_mount(struct vfsmount *mnt)
 
 	if (!nm_uid_blocked && !READ_ONCE(ghost_nuids))
 		return false;
-	if (!mnt || !mnt->mnt_root)
+	if (!root)
 		return false;
 
 	uid = from_kuid(&init_user_ns, current_uid());
@@ -618,7 +618,7 @@ bool ghost_hidden_mount(struct vfsmount *mnt)
 		return false;
 
 	bufp = get_cpu_ptr(GHOST_PATHBUF);
-	p = dentry_path_raw(mnt->mnt_root, *bufp, PATH_MAX);
+	p = dentry_path_raw(root, *bufp, PATH_MAX);
 	if (!IS_ERR(p)) {
 		size_t plen = strlen(p);
 
@@ -632,6 +632,12 @@ bool ghost_hidden_mount(struct vfsmount *mnt)
 	put_cpu_ptr(GHOST_PATHBUF);
 
 	return hit;
+}
+
+/* The same test, from the mount. */
+bool ghost_hidden_mount(struct vfsmount *mnt)
+{
+	return mnt && ghost_hidden_root(mnt->mnt_root);
 }
 
 static int ghost_rule_sane(const char *s)
