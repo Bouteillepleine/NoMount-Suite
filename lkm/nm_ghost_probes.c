@@ -174,17 +174,21 @@ struct nm_gp_upa_ctx {
 	struct path *out;
 };
 
+/* A lookup by name passes a struct path from the stack and is answered here. A path
+ * anywhere else is a struct file's f_path: fstat or statx(AT_EMPTY_PATH) through a
+ * handle the caller already holds, which stock answers for any live file. The in-tree
+ * cloak gates the lookup in vfs_statx() and leaves those alone too. */
+static bool nm_gp_stat_hide(const struct path *path)
+{
+	return nm_gp_on_task_stack(path) &&
+	       (ghost_hidden_path(path) || nm_gp_owner_concealed(path));
+}
+
 static int nm_gp_stat_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_gp_ctx *ctx = (struct nm_gp_ctx *)ri->data;
-	const struct path *path = (const struct path *)regs->regs[0];
 
-	/* A lookup by name passes a struct path from the stack and is answered here. A path
-	 * anywhere else is a struct file's f_path: fstat or statx(AT_EMPTY_PATH) through a
-	 * handle the caller already holds, which stock answers for any live file. The in-tree
-	 * cloak gates the lookup in vfs_statx() and leaves those alone too. */
-	ctx->hide = nm_gp_on_task_stack(path) &&
-		    (ghost_hidden_path(path) || nm_gp_owner_concealed(path));
+	ctx->hide = nm_gp_stat_hide((const struct path *)regs->regs[0]);
 	return ctx->hide ? 0 : 1;
 }
 
@@ -228,15 +232,39 @@ static int nm_gp_stat_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  * task's stack; anything else means we do not understand this kernel, and then we leave the
  * return alone. Failing open on one socket lookup is a cost; crashing is not.
  */
+static bool nm_gp_sock_hidden(const struct sockaddr_un *sunaddr, int addr_len)
+{
+	int namelen = addr_len - (int)offsetof(struct sockaddr_un, sun_path) - 1;
+
+	return sunaddr && namelen > 0 && !sunaddr->sun_path[0] &&
+	       ghost_abstract_hidden(sunaddr->sun_path + 1, namelen);
+}
+
+/* What a refused lookup returns in place of ret, in this kernel's convention. */
+static unsigned long nm_gp_sock_refuse(unsigned long ret, int *perr)
+{
+	struct sock *sk = (struct sock *)ret;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+	if (!perr || !nm_gp_on_task_stack(perr))
+		return ret;
+#endif
+	if (!IS_ERR_OR_NULL(sk))
+		sock_put(sk);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+	*perr = -ECONNREFUSED;
+	return 0;
+#else
+	return (unsigned long)ERR_PTR(-ECONNREFUSED);
+#endif
+}
+
 static int nm_gp_sock_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_gp_sock_ctx *ctx = (struct nm_gp_sock_ctx *)ri->data;
-	struct sockaddr_un *sunaddr = (struct sockaddr_un *)regs->regs[1];
-	int addr_len = (int)regs->regs[2];
-	int namelen = addr_len - (int)offsetof(struct sockaddr_un, sun_path) - 1;
 
-	ctx->hide = sunaddr && namelen > 0 && !sunaddr->sun_path[0] &&
-		    ghost_abstract_hidden(sunaddr->sun_path + 1, namelen);
+	ctx->hide = nm_gp_sock_hidden((const struct sockaddr_un *)regs->regs[1],
+				      (int)regs->regs[2]);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
 	ctx->perr = (int *)regs->regs[5];
 #else
@@ -248,26 +276,9 @@ static int nm_gp_sock_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 static int nm_gp_sock_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_gp_sock_ctx *ctx = (struct nm_gp_sock_ctx *)ri->data;
-	struct sock *sk;
 
-	if (!ctx->hide)
-		return 0;
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
-	if (!ctx->perr || !nm_gp_on_task_stack(ctx->perr))
-		return 0;
-#endif
-
-	sk = (struct sock *)regs->regs[0];
-	if (!IS_ERR_OR_NULL(sk))
-		sock_put(sk);
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
-	*ctx->perr = -ECONNREFUSED;
-	regs->regs[0] = 0;
-#else
-	regs->regs[0] = (unsigned long)ERR_PTR(-ECONNREFUSED);
-#endif
+	if (ctx->hide)
+		regs->regs[0] = nm_gp_sock_refuse(regs->regs[0], ctx->perr);
 	return 0;
 }
 
@@ -988,7 +999,7 @@ static int nm_gp_dopen_pre(struct kprobe *p, struct pt_regs *regs)
 }
 
 static struct kprobe nm_gp_dopen = { .pre_handler = nm_gp_dopen_pre };
-static bool nm_gp_dopen_armed;
+static bool nm_gp_dopen_armed, nm_gp_dopen_kp;
 
 /* The open path's functions, and do_dentry_open last: where its body can end up inlined. */
 static const char * const nm_gp_open_hosts[] = { "path_openat", "vfs_open", "finish_open",
@@ -1147,6 +1158,11 @@ static enum nm_gp_fopen_mode nm_gp_fopen_scan(void)
 	if (!sfo && fsn_dopen && !fsn_elsewhere && nm_gp_dopen.addr)
 		return NM_GP_FOPEN_DOPEN;
 	return NM_GP_FOPEN_NONE;
+}
+
+static bool nm_gp_gate(struct pt_regs *regs)
+{
+	return nm_uid_blocked(from_kuid(&init_user_ns, current_uid()));
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
@@ -1380,11 +1396,6 @@ static bool nm_gp_rd_user(const struct nm_rd *rd) { return false; }
 static bool nm_gp_rd_abi_known(const struct nm_rd *rd) { return true; }
 #define NM_GP_KNAME(p) true
 #endif
-
-static bool nm_gp_gate(struct pt_regs *regs)
-{
-	return nm_uid_blocked(from_kuid(&init_user_ns, current_uid()));
-}
 
 static int nm_gp_lookup_rd(int dfd, struct filename *name, unsigned int flags,
 			   struct path *path, struct path *root)
@@ -1863,6 +1874,88 @@ static struct nm_rd * const nm_gp_rds[] = { &nm_gp_rd_open, &nm_gp_rd_lookup, &n
 #define NM_GP_MAXACTIVE_HOT  512
 #define NM_GP_MAXACTIVE_COLD 64
 
+/* The open check, the getattr guards and the socket guard as redirects: no per-call
+ * instance, and under bl=1 their callers branch here without a trap. Each falls back to
+ * its kprobe or kretprobe where it cannot arm. Arguments pass through untouched, so one
+ * wrapper serves every arity these functions have across KMIs. */
+static struct nm_rd nm_gp_rd_fopen;
+
+static unsigned long nm_gp_fopen_rd(unsigned long a0, unsigned long a1, unsigned long a2,
+				    unsigned long a3, unsigned long a4)
+{
+	struct file *file = (struct file *)a0;
+	int err = file && !(file->f_flags & O_PATH) ? nm_gp_fopen_verdict(file) : 0;
+	unsigned long r = err ? (unsigned long)(long)err :
+				nm_rd_call(nm_gp_rd_fopen.orig, a0, a1, a2, a3, a4);
+
+	nm_rd_leave();
+	return r;
+}
+
+static struct nm_rd nm_gp_rd_fopen = { .wrapper = nm_gp_fopen_rd, .gate = nm_gp_gate };
+
+static struct nm_rd nm_gp_rd_stat[3];
+
+static unsigned long nm_gp_stat_through(struct nm_rd *rd, unsigned long a0, unsigned long a1,
+					unsigned long a2, unsigned long a3, unsigned long a4)
+{
+	bool hide = nm_gp_stat_hide((const struct path *)a0);
+	unsigned long r = nm_rd_call(rd->orig, a0, a1, a2, a3, a4);
+
+	nm_rd_leave();
+	return hide ? (unsigned long)(long)-ENOENT : r;
+}
+
+static unsigned long nm_gp_getattr_rd(unsigned long a0, unsigned long a1, unsigned long a2,
+				      unsigned long a3, unsigned long a4)
+{
+	return nm_gp_stat_through(&nm_gp_rd_stat[0], a0, a1, a2, a3, a4);
+}
+
+static unsigned long nm_gp_getattr_nosec_rd(unsigned long a0, unsigned long a1,
+					    unsigned long a2, unsigned long a3,
+					    unsigned long a4)
+{
+	return nm_gp_stat_through(&nm_gp_rd_stat[1], a0, a1, a2, a3, a4);
+}
+
+static unsigned long nm_gp_inode_getattr_rd(unsigned long a0, unsigned long a1,
+					    unsigned long a2, unsigned long a3,
+					    unsigned long a4)
+{
+	return nm_gp_stat_through(&nm_gp_rd_stat[2], a0, a1, a2, a3, a4);
+}
+
+static struct nm_rd nm_gp_rd_stat[3] = {
+	{ .sym = "vfs_getattr", .wrapper = nm_gp_getattr_rd, .gate = nm_gp_gate },
+	{ .sym = "vfs_getattr_nosec", .wrapper = nm_gp_getattr_nosec_rd, .gate = nm_gp_gate },
+	{ .sym = "security_inode_getattr", .wrapper = nm_gp_inode_getattr_rd, .gate = nm_gp_gate },
+};
+
+static struct nm_rd nm_gp_rd_sock;
+
+/* Six arguments up to 5.16, where int *error is a5. */
+static unsigned long nm_gp_sock_rd(unsigned long a0, unsigned long a1, unsigned long a2,
+				   unsigned long a3, unsigned long a4, unsigned long a5)
+{
+	bool hide = nm_gp_sock_hidden((const struct sockaddr_un *)a1, (int)a2);
+	unsigned long r = nm_rd_call6(nm_gp_rd_sock.orig, a0, a1, a2, a3, a4, a5);
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+	if (hide)
+		r = nm_gp_sock_refuse(r, (int *)a5);
+#else
+	if (hide)
+		r = nm_gp_sock_refuse(r, NULL);
+#endif
+	nm_rd_leave();
+	return r;
+}
+
+static struct nm_rd nm_gp_rd_sock = {
+	.sym = "unix_find_other", .wrapper = nm_gp_sock_rd, .gate = nm_gp_gate,
+};
+
 /* nm_gp_krp[NM_GP_FILP] moves to path_openat where nm_gp_open_site() says so. */
 #define NM_GP_FILP 0
 
@@ -1912,6 +2005,11 @@ static struct kretprobe nm_gp_krp[] = {
 };
 
 #define NM_GP_UPA 1
+
+/* The redirect tried before each kretprobe, indexed with nm_gp_krp. */
+static struct nm_rd * const nm_gp_krp_rd[] = {
+	NULL, NULL, &nm_gp_rd_stat[0], &nm_gp_rd_stat[1], &nm_gp_rd_stat[2], &nm_gp_rd_sock,
+};
 
 static struct kretprobe nm_gp_own = {
 	.kp.symbol_name = "path_openat",
@@ -2020,6 +2118,7 @@ int nm_ghost_probes_init(void)
 	 */
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_alt) != ARRAY_SIZE(nm_gp_krp));
 	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_surface) != ARRAY_SIZE(nm_gp_krp));
+	BUILD_BUG_ON(ARRAY_SIZE(nm_gp_krp_rd) != ARRAY_SIZE(nm_gp_krp));
 
 	mode = nm_gp_fopen_scan();
 	site = nm_gp_open_site();
@@ -2038,6 +2137,11 @@ int nm_ghost_probes_init(void)
 		int rc;
 
 		if ((i == NM_GP_FILP && rd_open) || (i == NM_GP_UPA && rd_lookup)) {
+			nm_gp_armed[i] = false;
+			armed++;
+			continue;
+		}
+		if (nm_gp_krp_rd[i] && !nm_rd_arm(nm_gp_krp_rd[i])) {
 			nm_gp_armed[i] = false;
 			armed++;
 			continue;
@@ -2080,12 +2184,18 @@ int nm_ghost_probes_init(void)
 	if (site == NM_GP_SITE_FOLDED && (rd_open || nm_gp_armed[NM_GP_FILP]))
 		nm_say("nomount: ghost guard: do_filp_open is folded into the open syscalls on this "
 			"kernel; probed path_openat instead\n");
-	if (mode == NM_GP_FOPEN_CALLEE) {
-		nm_gp_dopen.addr = NULL;
-		nm_gp_dopen.symbol_name = "security_file_open";
-	}
 	if (mode != NM_GP_FOPEN_NONE) {
-		dopen_rc = register_kprobe(&nm_gp_dopen);
+		nm_gp_rd_fopen.sym = mode == NM_GP_FOPEN_DOPEN ? "do_dentry_open" : "security_file_open";
+		nm_gp_rd_fopen.at = mode == NM_GP_FOPEN_DOPEN ? (unsigned long)nm_gp_dopen.addr : 0;
+		dopen_rc = nm_rd_arm(&nm_gp_rd_fopen);
+		if (dopen_rc) {
+			if (mode == NM_GP_FOPEN_CALLEE) {
+				nm_gp_dopen.addr = NULL;
+				nm_gp_dopen.symbol_name = "security_file_open";
+			}
+			dopen_rc = register_kprobe(&nm_gp_dopen);
+			nm_gp_dopen_kp = !dopen_rc;
+		}
 		nm_gp_dopen_armed = !dopen_rc;
 		if (nm_gp_dopen_armed && mode == NM_GP_FOPEN_DOPEN)
 			nm_say("nomount: ghost guard: security_file_open is inlined on this kernel; "
@@ -2135,9 +2245,14 @@ void nm_ghost_probes_exit(void)
 	WRITE_ONCE(nm_gp_fopen_live, false);
 	if (nm_gp_dopen_armed) {
 		nm_gp_dopen_armed = false;
-		unregister_kprobe(&nm_gp_dopen);
+		if (nm_gp_dopen_kp)
+			unregister_kprobe(&nm_gp_dopen);
+		nm_gp_dopen_kp = false;
 	}
+	nm_rd_disarm(&nm_gp_rd_fopen);
 	for (i = 0; i < ARRAY_SIZE(nm_gp_krp); i++) {
+		if (nm_gp_krp_rd[i])
+			nm_rd_disarm(nm_gp_krp_rd[i]);
 		if (!nm_gp_armed[i])
 			continue;
 		nm_gp_armed[i] = false;

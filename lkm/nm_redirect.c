@@ -16,26 +16,27 @@
 #endif
 
 typedef unsigned long (*nm_rd_fn)(unsigned long, unsigned long, unsigned long,
-				  unsigned long, unsigned long);
+				  unsigned long, unsigned long, unsigned long);
 
 static unsigned long nm_rd_site;
 
 /* Not a tail call: the probe lets a call through when x30 is this return site. */
-noinline __nocfi unsigned long nm_rd_call(unsigned long fn, unsigned long a0,
-					  unsigned long a1, unsigned long a2,
-					  unsigned long a3, unsigned long a4)
+noinline __nocfi unsigned long nm_rd_call6(unsigned long fn, unsigned long a0,
+					   unsigned long a1, unsigned long a2,
+					   unsigned long a3, unsigned long a4,
+					   unsigned long a5)
 {
 	unsigned long r;
 
 	asm volatile("" : "+r"(fn));
-	r = ((nm_rd_fn)fn)(a0, a1, a2, a3, a4);
+	r = ((nm_rd_fn)fn)(a0, a1, a2, a3, a4, a5);
 	asm volatile("" : "+r"(r));
 	return r;
 }
 
 static noinline unsigned long nm_rd_where(unsigned long a0, unsigned long a1,
 					  unsigned long a2, unsigned long a3,
-					  unsigned long a4)
+					  unsigned long a4, unsigned long a5)
 {
 	return (unsigned long)__builtin_return_address(0);
 }
@@ -81,7 +82,7 @@ int nm_rd_arm(struct nm_rd *rd)
 
 	if (!nm_rd_site)
 		return -ENOENT;
-	rd->orig = nm_oot_lookup_opt(rd->sym);
+	rd->orig = rd->at ? rd->at : nm_oot_lookup_opt(rd->sym);
 	if (!rd->orig)
 		return -ENOENT;
 	if (!nm_bl_arm(rd)) {
@@ -90,7 +91,10 @@ int nm_rd_arm(struct nm_rd *rd)
 		return 0;
 	}
 	memset(&rd->kp, 0, sizeof(rd->kp));
-	rd->kp.symbol_name = rd->sym;
+	if (rd->at)
+		rd->kp.addr = (kprobe_opcode_t *)rd->at;
+	else
+		rd->kp.symbol_name = rd->sym;
 	rd->kp.pre_handler = nm_rd_pre;
 	rc = register_kprobe(&rd->kp);
 	if (rc)
