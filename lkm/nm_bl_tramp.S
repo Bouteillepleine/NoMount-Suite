@@ -25,15 +25,16 @@ SYM_CODE_START(nm_bl_ethunks)
 	.endr
 SYM_CODE_END(nm_bl_ethunks)
 
-/* rd->orig of an entry-patched function: bti c for the trampoline's br, then words 1-3
- * are patched to the re-sign (or nop), the moved instruction and `b` back past it. */
-	.align	4
+/* rd->orig of an entry-patched function: bti c for the trampoline's br, then words 1-4
+ * are patched to the re-sign (or nop), the moved instruction and `b` back past it, or for
+ * a moved conditional branch its inverse over a `b` to its target, then the `b` back. */
+	.align	5
 SYM_CODE_START(nm_bl_stubs)
 	.rept	32
 	hint	#34
+	.rept	7
 	nop
-	nop
-	nop
+	.endr
 	.endr
 SYM_CODE_END(nm_bl_stubs)
 
