@@ -33,6 +33,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <termios.h>
@@ -46,6 +47,7 @@
 static char mode[32] = "builtin";
 static char xfails[256];
 static char maps_rw[32];
+static char bl_mode[8];
 static int n_pass, n_fail, n_xfail, n_xpass;
 
 static void say(const char *fmt, ...)
@@ -348,6 +350,9 @@ static void cmdline(void)
 		else if (!strncmp(t, "nmsmoke.maps_rw=", 16))
 			snprintf(maps_rw, sizeof(maps_rw), "%s", !strcmp(t + 16, "1") ? "maps_rw_vma=1" :
 				 !strcmp(t + 16, "2") ? "maps_rw_map=1" : "");
+		else if (!strncmp(t, "nmsmoke.bl=", 11))
+			snprintf(bl_mode, sizeof(bl_mode), "%s", !strcmp(t + 11, "1") ? "bl=1" :
+				 !strcmp(t + 11, "2") ? "bl=2" : "");
 	}
 }
 
@@ -1281,6 +1286,52 @@ static void prio_answers(int uid, long *out)
 
 /* The uid sweep: a concealed uid that runs a task answers what one no task runs as does,
  * while root still finds the task. IOPRIO_CLASS_RT stays the kernel's and is not asked. */
+/* An abstract socket name: its sockaddr and length, the name one byte past sun_path's NUL. */
+static socklen_t abstract_addr(struct sockaddr_un *a, const char *name)
+{
+	size_t n = strlen(name);
+
+	memset(a, 0, sizeof(*a));
+	a->sun_family = AF_UNIX;
+	memcpy(a->sun_path + 1, name, n);
+	return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
+}
+
+static int abstract_listen(const char *name)
+{
+	struct sockaddr_un a;
+	socklen_t len = abstract_addr(&a, name);
+	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+	if (s >= 0 && (bind(s, (struct sockaddr *)&a, len) || listen(s, 4))) {
+		close(s);
+		s = -1;
+	}
+	return s;
+}
+
+static int abstract_connect(const char *name)
+{
+	struct sockaddr_un a;
+	socklen_t len = abstract_addr(&a, name);
+	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), e;
+
+	if (s < 0)
+		return errno;
+	e = connect(s, (struct sockaddr *)&a, len) ? errno : 0;
+	close(s);
+	return e;
+}
+
+/* The socket guard: a ghosted abstract name refuses this caller, its control still connects. */
+static void abstract_sock_check(void)
+{
+	int g = abstract_connect("nmsmoke-ghost"), c = abstract_connect("nmsmoke-ctrl");
+
+	say("%s abstract_sock_hidden ghost errno %d (want ECONNREFUSED), control errno %d (want 0)",
+	    g == ECONNREFUSED && !c ? "ok" : "bad", g, c);
+}
+
 static void prio_conceal_check(void)
 {
 	static const char *const what[] = { "getpriority", "setpriority", "ioprio_get", "ioprio_set" };
@@ -1301,7 +1352,7 @@ static void prio_conceal_check(void)
 
 static void hidden_checks(int builtin)
 {
-	int p[2], st, fd, warm, i;
+	int p[2], st, fd, warm, i, sock_g = -1, sock_c = -1;
 	pid_t pid, sleeper = -1;
 	char res[8192];
 	size_t got = 0;
@@ -1364,6 +1415,12 @@ static void hidden_checks(int builtin)
 		nm("k", "g", "p+/tmp/q/y");
 		nm("k", "g", "p+/x/etc/fstab.stub");
 		nm("k", "g", "c+10777");
+		nm("k", "g", "p+@nmsmoke-ghost");
+		sock_g = abstract_listen("nmsmoke-ghost");
+		sock_c = abstract_listen("nmsmoke-ctrl");
+		if (sock_g < 0 || sock_c < 0)
+			say("NMSMOKE INFO abstract listen: ghost %d, control %d: %s", sock_g, sock_c,
+			    strerror(errno));
 		sleeper = conceal_sleeper();
 		root_prio = sysret(syscall(SYS_getpriority, PRIO_USER, CONCEALED_UID));
 		root_ioprio = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, CONCEALED_UID));
@@ -1503,6 +1560,7 @@ static void hidden_checks(int builtin)
 		if (!builtin) {
 			prio_conceal_check();
 			hidden_ghost_checks();
+			abstract_sock_check();
 		}
 		_exit(0);
 	}
@@ -1521,6 +1579,10 @@ static void hidden_checks(int builtin)
 		kill(sleeper, SIGKILL);
 		waitpid(sleeper, NULL, 0);
 	}
+	if (sock_g >= 0)
+		close(sock_g);
+	if (sock_c >= 0)
+		close(sock_c);
 	{
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden",
 					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
@@ -1536,7 +1598,8 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "ghost_rows_hidden",
 					builtin ? NULL : "flood_hidden",
 					builtin ? NULL : "mountinfo_hidden",
-					builtin ? NULL : "prio_conceal_hidden" };
+					builtin ? NULL : "prio_conceal_hidden",
+					builtin ? NULL : "abstract_sock_hidden" };
 		unsigned int i;
 
 		for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -1653,12 +1716,31 @@ static void module_hidden_check(int loaded)
 	      "/proc/kallsyms %ld lines, %ld [nomount]", loaded, ml, mh, sn, sh, se, kl, kh);
 }
 
+/* hide=0 for a bl boot: its lines go through nm_say, which a hidden load keeps quiet. */
+static void module_listed_check(int loaded)
+{
+	long ml, mh;
+
+	ml = count_lines("/proc/modules", "nomount ", 1, &mh);
+	check("module_listed", loaded && ml >= 0 && mh == 1, "loaded %d; /proc/modules %ld lines, %ld nomount",
+	      loaded, ml, mh);
+}
+
 static int load_module(void)
 {
-	char *argv[] = { "/bin/loader", "/nomount.ko", maps_rw[0] ? maps_rw : NULL, NULL };
+	char *argv[6] = { "/bin/loader", "/nomount.ko" };
+	int n = 2;
 	char out[4096], *l, *save = NULL;
-	int rc = run(argv, out, sizeof(out));
+	int rc;
 
+	if (maps_rw[0])
+		argv[n++] = maps_rw;
+	if (bl_mode[0]) {
+		argv[n++] = bl_mode;
+		argv[n++] = "hide=0";
+	}
+	argv[n] = NULL;
+	rc = run(argv, out, sizeof(out));
 	for (l = strtok_r(out, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
 		say("NMSMOKE INFO loader: %s", l);
 	return rc;
@@ -1695,8 +1777,14 @@ int main(void)
 
 		rc = load_module();
 		check("module_loaded", rc == 0, "ko-loader exited %d", rc);
-		uevent_check(ue);
-		module_hidden_check(rc == 0);
+		if (bl_mode[0]) {
+			if (ue >= 0)
+				close(ue);
+			module_listed_check(rc == 0);
+		} else {
+			uevent_check(ue);
+			module_hidden_check(rc == 0);
+		}
 	}
 	rc = run(vargv, ver, sizeof(ver));
 	check("engine_answers", rc == 0 && atoi(ver) >= 36, "nm v rc %d: %s", rc, ver);

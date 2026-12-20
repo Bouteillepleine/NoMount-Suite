@@ -9,7 +9,9 @@ victim image and a module tree. Every check the mode expects must report PASS (o
 a name in tests/qemu/xfail); a missing check, a FAIL, an XPASS, no END line, a qemu that does
 not power off, a kernel splat after BEGIN, or an LKM line saying a guard or one of its probes is
 off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). --maps-rw 1|2 loads
-the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took.
+the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took; --bl 1|2
+loads it with bl=1|2 and hide=0 (its lines are quiet on a hidden load), so module_listed stands in
+for uevent_quiet and module_hidden, and needs a line saying it patched (1) or would patch (2).
 """
 import argparse
 import gzip
@@ -46,7 +48,7 @@ EXPECTED = {
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
             "flood_hidden", "mountinfo_hidden", "open_guard_no_trunc", "map_files_hidden",
-            "map_files_root_exempt"] + COMMON,
+            "map_files_root_exempt", "abstract_sock_hidden"] + COMMON,
 }
 
 STOCK_HOSTS = "127.0.0.1 localhost\n::1 ip6-localhost\n"
@@ -192,6 +194,8 @@ def boot(args, rd, log):
         append += " nmsmoke.xfail=%s" % args.xfail
     if args.maps_rw:
         append += " nmsmoke.maps_rw=%d" % args.maps_rw
+    if args.bl:
+        append += " nmsmoke.bl=%d" % args.bl
     cmd = [args.qemu, "-M", "virt", "-cpu", args.cpu, "-smp", "2", "-m", "1536",
            "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none", "-no-reboot",
            "-kernel", args.kernel, "-initrd", rd, "-append", append]
@@ -228,6 +232,13 @@ def boot(args, rd, log):
     return lines, timed_out, time.monotonic() - t0
 
 
+def expected(args):
+    want = EXPECTED[args.mode]
+    if args.bl:
+        want = ["module_listed"] + [n for n in want if n not in ("uevent_quiet", "module_hidden")]
+    return want
+
+
 def verdict(args, lines, timed_out):
     problems = []
     begin = next((i for i, l in enumerate(lines) if "NMSMOKE BEGIN" in l), None)
@@ -245,7 +256,7 @@ def verdict(args, lines, timed_out):
         m = RESULT.search(l)
         if m:
             seen.setdefault(m.group(2), []).append(m.group(1))
-    want = EXPECTED[args.mode]
+    want = expected(args)
     xfail = set(filter(None, args.xfail.split(","))) if args.xfail else set()
     for name in sorted(xfail - set(want)):
         problems.append("--xfail names %s, which this mode does not run" % name)
@@ -292,6 +303,14 @@ def verdict(args, lines, timed_out):
         did = "nomount: maps spoof: rewrote a line (forced)"
         if v and (int(v.group(1)), int(v.group(2))) < (6, 8) and not any(did in l for l in lines):
             problems.append("maps_rw=%d never rewrote a line: no \"%s\" line" % (args.maps_rw, did))
+    if args.bl:
+        bl = [l for l in lines if "nomount: bl: " in l]
+        took = "redirected at" if args.bl == 1 else "would patch"
+        if not any(took in l for l in bl):
+            problems.append("bl=%d did not take: no \"nomount: bl: ... %s\" line" % (args.bl, took))
+        for l in bl:
+            if "failed" in l:
+                problems.append("bl=%d: %s" % (args.bl, l.strip()))
     for l in lines:
         if "was not in the shape" in l:
             problems.append("maps line rewrite refused a line: %s" % l.strip())
@@ -324,6 +343,8 @@ def main():
     ap.add_argument("--loader")
     ap.add_argument("--maps-rw", type=int, choices=(1, 2),
                     help="force the LKM's maps line rewrite: 1 from show_map_vma, 2 from show_map")
+    ap.add_argument("--bl", type=int, choices=(1, 2),
+                    help="load the LKM with bl=1 (branch-link redirects) or bl=2 (dry run)")
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
     ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
@@ -342,6 +363,8 @@ def main():
         ap.error("--mode lkm needs --ko and --loader")
     if args.maps_rw and args.mode != "lkm":
         ap.error("--maps-rw needs --mode lkm")
+    if args.bl and args.mode != "lkm":
+        ap.error("--bl needs --mode lkm")
     for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):
         if not shutil.which(tool):
             sys.exit("smoke: %s is not installed" % tool)
@@ -355,7 +378,7 @@ def main():
     problems, passed, xfailed = verdict(args, lines, timed_out)
     print()
     print("smoke %s: %d of %d checks passed in %.0f s%s" % (
-        args.mode, passed, len(EXPECTED[args.mode]), secs,
+        args.mode, passed, len(expected(args)), secs,
         (", known issues still failing: " + ", ".join(xfailed)) if xfailed else ""))
     if problems:
         for p in problems:

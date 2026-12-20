@@ -580,7 +580,7 @@ jobs:
           # panics CFI_CLANG kernels (5.10/5.15) at init. lkm/nomount.ko is the linked module
           # before the strip; with LTO its .o files are bitcode, and names may carry a suffix.
           dis=$("$OD" -dr --no-show-raw-insn lkm/nomount.ko)
-          for fn in nm_oot_lookup_opt nm_ph_hole nm_rd_call; do
+          for fn in nm_oot_lookup_opt nm_ph_hole nm_rd_call6; do
             body=$(printf '%s\n' "$dis" | awk -v f="$fn" '
               /^[0-9a-f]+ <.*>:$/ { inb = ($0 ~ ("<" f "(\\.[^>]*)?>:$")) }
               inb { print }')
@@ -983,6 +983,19 @@ jobs:
             python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
               --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
               --kmi "$KMI" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
+          done
+
+      - name: Boot again with branch-link redirects
+        env:
+          KMI: ${{ matrix.kmi }}
+          CPU: ${{ matrix.cpu }}
+        run: |
+          set -eu
+          Z="$RUNNER_TEMP/z"
+          for bl in 2 1; do
+            python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
+              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
+              --kmi "$KMI" --bl "$bl" --log "$RUNNER_TEMP/smoke-console-bl$bl.log"
           done
 
       - name: Upload the console log

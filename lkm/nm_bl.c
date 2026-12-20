@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Branch-link redirect backend: no BRK, no single-step, so a redirected function costs a
+ * stat() or open() a few direct branches instead of two exceptions per call.
+ *
+ * Every direct `bl sym` / `b sym` in kernel text is rewritten to a module thunk. The thunk
+ * asks the redirect's gate and enters the wrapper or the original with the caller's own
+ * registers, so both return straight to the caller. A target is taken only when nothing
+ * reaches it except those branches: a conditional branch, an adr/adrp+add or a stored
+ * pointer to it means an indirect caller this cannot see, and the kprobe stays.
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/slab.h>
+#include <linux/mutex.h>
+#include <linux/cpu.h>
+#include <linux/delay.h>
+#include <linux/rcupdate.h>
+#include <linux/ptrace.h>
+#include <linux/sizes.h>
+#include <linux/kallsyms.h>
+#include <asm/byteorder.h>
+
+#include "nm_oot.h"
+#include "nm_hide.h"
+#include "nm_redirect.h"
+#include "nm_bl.h"
+
+#ifndef __nocfi
+#define __nocfi
+#endif
+
+#define NM_BL_SLOTS	32
+#define NM_BL_MAXSITES	256
+#define NM_BL_RANGE	(SZ_128M - SZ_4K)
+
+#if __has_attribute(__uninitialized__)
+#define NM_BL_NOINIT __attribute__((__uninitialized__))
+#else
+#define NM_BL_NOINIT
+#endif
+
+static int nm_bl_mode;
+
+/* Own parser: param_ops_int is exported only through a macro, and it takes any int. */
+static int nm_bl_param_set(const char *val, const struct kernel_param *kp)
+{
+	int v, rc = kstrtoint(val, 0, &v);
+
+	if (rc)
+		return rc;
+	if (v < 0 || v > 2)
+		return -EINVAL;
+	*(int *)kp->arg = v;
+	return 0;
+}
+
+static const struct kernel_param_ops nm_bl_param_ops = { .set = nm_bl_param_set };
+module_param_cb(bl, &nm_bl_param_ops, &nm_bl_mode, 0);
+MODULE_PARM_DESC(bl, "redirect backend: 0 kprobe (default), 1 patch call sites, 2 scan and log only");
+
+extern char nm_bl_thunks[];
+unsigned long nm_bl_decide(unsigned int slot, unsigned long *args);
+
+/* One allocation per redirect: addr[MAXSITES], then orig[], then patched[]. */
+struct nm_bl_rec {
+	struct nm_rd *rd;
+	int n;
+	void **addr;
+	u32 *orig;
+	u32 *patched;
+};
+
+static struct nm_bl_rec nm_bl_slot[NM_BL_SLOTS];
+static DEFINE_MUTEX(nm_bl_lock);
+
+static unsigned long nm_bl_stext, nm_bl_etext;
+static int (*nm_bl_patch_fn)(void *addrs[], u32 insns[], int cnt);
+static struct mutex *nm_bl_text_mutex;
+static void (*nm_bl_sync_tasks)(void);
+static bool nm_bl_ready;
+
+/* Called from nm_bl_tramp with the caller's x0-x7 in args. */
+unsigned long nm_bl_decide(unsigned int slot, unsigned long *args)
+{
+	struct nm_rd *rd = READ_ONCE(nm_bl_slot[slot].rd);
+	/* Gates read regs[0..2] only; skip INIT_STACK_ALL_ZERO's memset on every call. */
+	struct pt_regs regs NM_BL_NOINIT;
+
+	memcpy(regs.regs, args, 8 * sizeof(unsigned long));
+	if (rd->gate(&regs) && try_module_get(THIS_MODULE))
+		return (unsigned long)rd->wrapper;
+	return rd->orig;
+}
+
+static int nm_bl_init(void)
+{
+	if (nm_bl_ready)
+		return 0;
+	nm_bl_stext = nm_oot_lookup_opt("_stext");
+	nm_bl_etext = nm_oot_lookup_opt("_etext");
+	nm_bl_patch_fn = (void *)nm_oot_lookup_opt("aarch64_insn_patch_text");
+	nm_bl_text_mutex = (void *)nm_oot_lookup_opt("text_mutex");
+	nm_bl_sync_tasks = (void *)nm_oot_lookup_opt("synchronize_rcu_tasks");
+	if (!nm_bl_stext || nm_bl_etext <= nm_bl_stext || !nm_bl_patch_fn) {
+		pr_warn("nomount: bl: _stext %d, _etext %d, aarch64_insn_patch_text %d in kallsyms; redirects stay kprobes\n",
+			!!nm_bl_stext, !!nm_bl_etext, !!nm_bl_patch_fn);
+		return -ENOENT;
+	}
+	nm_bl_ready = true;
+	return 0;
+}
+
+static long nm_bl_sext(u32 v, int bits)
+{
+	return (long)((u64)v << (64 - bits)) >> (64 - bits);
+}
+
+/* What the instruction at pc does with target: 1 a b/bl to it, -1 any other reference, 0 none. */
+static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target)
+{
+	if ((insn & 0x7c000000) == 0x14000000)
+		return pc + nm_bl_sext((insn & 0x03ffffff) << 2, 28) == target;
+	if ((insn & 0xff000010) == 0x54000000 || (insn & 0x7e000000) == 0x34000000)
+		return pc + nm_bl_sext(((insn >> 5) & 0x7ffff) << 2, 21) == target ? -1 : 0;
+	if ((insn & 0x7e000000) == 0x36000000)
+		return pc + nm_bl_sext(((insn >> 5) & 0x3fff) << 2, 16) == target ? -1 : 0;
+	if ((insn & 0x9f000000) == 0x10000000)
+		return pc + nm_bl_sext(((insn >> 3) & 0x1ffffc) | ((insn >> 29) & 3), 21) == target ?
+			-1 : 0;
+	if ((insn & 0x9f000000) == 0x90000000) {
+		unsigned long page = (pc & ~0xfffUL) +
+			(nm_bl_sext(((insn >> 3) & 0x1ffffc) | ((insn >> 29) & 3), 21) << 12);
+		u32 rd = insn & 0x1f;
+		int i;
+
+		if (page != (target & ~0xfffUL))
+			return 0;
+		for (i = 1; i <= 16 && pc + 4 * i + 4 <= nm_bl_etext; i++) {
+			u32 next = le32_to_cpu(*(const __le32 *)(pc + 4 * i));
+
+			if ((next & 0xffc00000) == 0x91000000 && ((next >> 5) & 0x1f) == rd &&
+			    ((next >> 10) & 0xfff) == (target & 0xfff))
+				return -1;
+		}
+	}
+	return 0;
+}
+
+static bool nm_bl_stored(const char *lo, const char *hi, unsigned long target)
+{
+	unsigned long a = lo ? nm_oot_lookup_opt(lo) : 0, b = hi ? nm_oot_lookup_opt(hi) : 0;
+
+	if (!a || b <= a)
+		return false;
+	for (a = ALIGN(a, 8); a + 8 <= b; a += 8)
+		if (*(const unsigned long *)a == target)
+			return true;
+	return false;
+}
+
+/* br x16 from the trampoline sets BTYPE 01; a BTI kernel faults unless orig takes it. */
+static bool nm_bl_landing_ok(unsigned long fn)
+{
+#ifdef CONFIG_ARM64_BTI_KERNEL
+	u32 insn = le32_to_cpu(*(const __le32 *)fn);
+
+	return insn == 0xd503245f || insn == 0xd503249f || insn == 0xd50324df ||
+	       insn == 0xd503233f || insn == 0xd503237f;
+#else
+	return true;
+#endif
+}
+
+static u32 nm_bl_branch(unsigned long pc, u32 old, unsigned long to)
+{
+	return (old & 0xfc000000) | (((to - pc) >> 2) & 0x03ffffff);
+}
+
+static int nm_bl_scan(struct nm_rd *rd, unsigned long thunk, struct nm_bl_rec *rec,
+		      const char **why)
+{
+	unsigned long pc, target = rd->orig;
+	char ksym[KSYM_NAME_LEN + 10];
+	void **addr;
+	u32 *orig;
+	int n = 0;
+
+	*why = NULL;
+	snprintf(ksym, sizeof(ksym), "__ksymtab_%s", rd->sym);
+	if (nm_oot_lookup_opt(ksym)) {
+		*why = "it is exported, and module call sites are not scanned";
+		return -EXDEV;
+	}
+	if (!nm_bl_landing_ok(target)) {
+		*why = "the original has no landing pad for the trampoline's br";
+		return -EPERM;
+	}
+	if (nm_bl_stored("__start_rodata", "__end_rodata", target) ||
+	    nm_bl_stored("_sdata", "_edata", target) ||
+	    nm_bl_stored("__bss_start", "__bss_stop", target)) {
+		*why = "a pointer to it is stored in kernel data";
+		return -EADDRINUSE;
+	}
+	addr = kcalloc(NM_BL_MAXSITES, sizeof(*addr) + 2 * sizeof(u32), GFP_KERNEL);
+	if (!addr)
+		return -ENOMEM;
+	orig = (u32 *)(addr + NM_BL_MAXSITES);
+	for (pc = nm_bl_stext; pc + 4 <= nm_bl_etext; pc += 4) {
+		u32 insn = le32_to_cpu(*(const __le32 *)pc);
+		int r;
+
+		if (!(pc & 0x3fffff))
+			cond_resched();
+		if (!(pc & 7) && pc + 8 <= nm_bl_etext && *(const unsigned long *)pc == target) {
+			*why = "its address is a literal in kernel text";
+			goto refuse;
+		}
+		r = nm_bl_ref(pc, insn, target);
+		if (!r)
+			continue;
+		if (r < 0) {
+			*why = "a conditional branch or address computation reaches it";
+			goto refuse;
+		}
+		if (n == NM_BL_MAXSITES) {
+			*why = "more call sites than the prototype patches";
+			goto refuse;
+		}
+		if (abs((long)(thunk - pc)) >= NM_BL_RANGE) {
+			*why = "the module is out of branch range of a call site";
+			goto refuse;
+		}
+		addr[n] = (void *)pc;
+		orig[n++] = insn;
+	}
+	if (!n) {
+		*why = "no direct call site in kernel text";
+		goto refuse;
+	}
+	rec->addr = addr;
+	rec->orig = orig;
+	rec->patched = orig + NM_BL_MAXSITES;
+	rec->n = n;
+	return n;
+refuse:
+	kfree(addr);
+	return -ENOENT;
+}
+
+static noinline __nocfi int nm_bl_patch(void **addr, u32 *insn, int n)
+{
+	int rc;
+
+	cpus_read_lock();
+	if (nm_bl_text_mutex)
+		mutex_lock(nm_bl_text_mutex);
+	rc = nm_bl_patch_fn(addr, insn, n);
+	if (nm_bl_text_mutex)
+		mutex_unlock(nm_bl_text_mutex);
+	cpus_read_unlock();
+	return rc;
+}
+
+static noinline __nocfi void nm_bl_quiesce(void)
+{
+	/* A task can be preempted between a restored call site and the branch out of the
+	 * trampoline; only a tasks-RCU grace period proves none is left. */
+	if (nm_bl_sync_tasks) {
+		nm_bl_sync_tasks();
+		return;
+	}
+	synchronize_rcu();
+	msleep(100);
+}
+
+int nm_bl_arm(struct nm_rd *rd)
+{
+	struct nm_bl_rec rec = { .rd = rd };
+	unsigned long thunk;
+	const char *why;
+	int slot, n, i, rc;
+
+	if (!nm_bl_mode)
+		return -EOPNOTSUPP;
+	mutex_lock(&nm_bl_lock);
+	rc = nm_bl_init();
+	if (rc)
+		goto out;
+	for (slot = 0; slot < NM_BL_SLOTS && nm_bl_slot[slot].rd; slot++)
+		;
+	if (slot == NM_BL_SLOTS) {
+		rc = -ENOSPC;
+		goto out;
+	}
+	thunk = (unsigned long)nm_bl_thunks + 8 * slot;
+	n = nm_bl_scan(rd, thunk, &rec, &why);
+	if (n < 0) {
+		nm_say("nomount: bl: %s stays a kprobe: %s\n", rd->sym, why ? why : "no memory");
+		rc = n;
+		goto out;
+	}
+	if (nm_bl_mode == 2) {
+		for (i = 0; i < n; i++)
+			nm_say("nomount: bl: %s site %pS\n", rd->sym, rec.addr[i]);
+		nm_say("nomount: bl: %s would patch %d sites (dry run, kprobe kept)\n", rd->sym, n);
+		kfree(rec.addr);
+		rc = -EAGAIN;
+		goto out;
+	}
+	for (i = 0; i < n; i++)
+		rec.patched[i] = nm_bl_branch((unsigned long)rec.addr[i], rec.orig[i], thunk);
+	nm_bl_slot[slot] = rec;
+	rc = nm_bl_patch(rec.addr, rec.patched, n);
+	if (rc) {
+		nm_bl_slot[slot] = (struct nm_bl_rec){ 0 };
+		kfree(rec.addr);
+		pr_warn("nomount: bl: patching %s failed (%d); it stays a kprobe\n", rd->sym, rc);
+		goto out;
+	}
+	rd->bl_slot = slot;
+	nm_say("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
+out:
+	mutex_unlock(&nm_bl_lock);
+	return rc;
+}
+
+void nm_bl_disarm(struct nm_rd *rd)
+{
+	struct nm_bl_rec *rec;
+
+	mutex_lock(&nm_bl_lock);
+	rec = &nm_bl_slot[rd->bl_slot];
+	if (rec->rd == rd) {
+		/* Left in place on failure: the thunk still reads this slot. */
+		if (nm_bl_patch(rec->addr, rec->orig, rec->n)) {
+			pr_err("nomount: bl: restoring %s failed; its call sites still enter this module\n",
+			       rd->sym);
+			goto out;
+		}
+		nm_bl_quiesce();
+		kfree(rec->addr);
+		*rec = (struct nm_bl_rec){ 0 };
+	}
+out:
+	mutex_unlock(&nm_bl_lock);
+}

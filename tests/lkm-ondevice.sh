@@ -89,7 +89,8 @@ echo "== does it name itself in the ring buffer? =="
 # line is a per-guard line whatever it ends with.
 # The per-probe warnings (a surface one guard cannot reach) are deliberate too: they are what
 # lkm-guards keeps for check. Same patterns as tests/qemu/smoke.py's PROBE_OFF.
-k=$(dmesg 2>/dev/null | grep 'nomount:' \
+# Anchored like smoke.py's PROBE_OFF: SELinux relabel lines end in ".../meta-nomount:".
+k=$(dmesg 2>/dev/null | grep -E '(^|\] ?)nomount:' \
 	| grep -vE 'nomount: guard [a-z_]+ |[0-9]+ of [0-9]+ guards armed' \
 	| grep -vE 'nomount: .*(cannot (probe|redirect)|staying visible|is inlined into|not inside nm_rd_call)' \
 	| grep -c .)
@@ -101,7 +102,7 @@ elif [ "${k:-0}" = 0 ]; then
 	ok "no 'nomount:' line in dmesg"
 else
 	bad "$k 'nomount:' line(s) in dmesg with no opt-in marker"
-	dmesg | grep 'nomount:' | head -4 | sed 's/^/     /'
+	dmesg | grep -E '(^|\] ?)nomount:' | head -4 | sed 's/^/     /'
 fi
 
 echo "== hammer the path and stat guards, then look for a sleep in atomic =="
