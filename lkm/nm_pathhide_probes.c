@@ -376,6 +376,8 @@ static int nm_ph_link_rd(struct dentry *dentry, struct path *path, struct task_s
 
 	if (!r && pathhide_match_path(path)) {
 		path_put(path);
+		path->dentry = NULL;
+		path->mnt = NULL;
 		r = -ENOENT;
 	}
 	nm_rd_leave();
