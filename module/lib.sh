@@ -843,7 +843,7 @@ nm_watchers_stop() {
     if [ -n "$_wb" ] && [ "$_wb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
         for _w in $_wp; do
             case "$_w" in ''|*[!0-9]*) continue ;; esac
-            case "$(tr '\0' ' ' < "/proc/$_w/cmdline" 2>/dev/null)" in
+            case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_w/cmdline")" in
                 inotifyd\ *|*/inotifyd\ *)
                     kill "$_w" 2>/dev/null && nmlog "stopped watcher pid $_w, started earlier in this boot" ;;
             esac
