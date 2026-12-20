@@ -41,7 +41,22 @@
 #endif
 
 static int nm_bl_mode;
-module_param_named(bl, nm_bl_mode, int, 0);
+
+/* Own parser: param_ops_int is exported only through a macro, and it takes any int. */
+static int nm_bl_param_set(const char *val, const struct kernel_param *kp)
+{
+	int v, rc = kstrtoint(val, 0, &v);
+
+	if (rc)
+		return rc;
+	if (v < 0 || v > 2)
+		return -EINVAL;
+	*(int *)kp->arg = v;
+	return 0;
+}
+
+static const struct kernel_param_ops nm_bl_param_ops = { .set = nm_bl_param_set };
+module_param_cb(bl, &nm_bl_param_ops, &nm_bl_mode, 0);
 MODULE_PARM_DESC(bl, "redirect backend: 0 kprobe (default), 1 patch call sites, 2 scan and log only");
 
 extern char nm_bl_thunks[];
