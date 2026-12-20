@@ -15,6 +15,13 @@ ifeq ($(shell expr $(VERSION) \* 100 + $(PATCHLEVEL) \>= 510),1)
 nomount-y += pathhide.o
 endif
 
+# Branch-link redirects: arm64 5.10 and newer, where aarch64_insn_patch_text and
+# SYM_CODE_START are what nm_bl.c and nm_bl_tramp.S assume.
+ifeq ($(ARCH)$(shell expr $(VERSION) \* 100 + $(PATCHLEVEL) \>= 510),arm641)
+nomount-y += nm_bl.o nm_bl_tramp.o
+ccflags-y += -DNM_BL
+endif
+
 ccflags-y += -I$(src) -I$(src)/../hookless/src
 
 # NM_OVL_SRC=<kernel source>/fs lets the out-of-tree build find overlayfs/ovl_entry.h, so
