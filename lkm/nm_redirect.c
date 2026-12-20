@@ -9,6 +9,7 @@
 
 #include "nm_oot.h"
 #include "nm_redirect.h"
+#include "nm_bl.h"
 
 #ifndef __nocfi
 #define __nocfi
@@ -83,6 +84,11 @@ int nm_rd_arm(struct nm_rd *rd)
 	rd->orig = nm_oot_lookup_opt(rd->sym);
 	if (!rd->orig)
 		return -ENOENT;
+	if (!nm_bl_arm(rd)) {
+		rd->bl = true;
+		rd->armed = true;
+		return 0;
+	}
 	memset(&rd->kp, 0, sizeof(rd->kp));
 	rd->kp.symbol_name = rd->sym;
 	rd->kp.pre_handler = nm_rd_pre;
@@ -102,5 +108,10 @@ void nm_rd_disarm(struct nm_rd *rd)
 	if (!rd->armed)
 		return;
 	rd->armed = false;
+	if (rd->bl) {
+		rd->bl = false;
+		nm_bl_disarm(rd);
+		return;
+	}
 	unregister_kprobe(&rd->kp);
 }

@@ -12,6 +12,8 @@ struct nm_rd {
 	unsigned long orig;
 	struct kprobe kp;
 	bool armed;
+	bool bl;
+	u8 bl_slot;
 };
 
 int nm_rd_init(void);
