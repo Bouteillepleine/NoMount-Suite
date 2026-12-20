@@ -1383,6 +1383,12 @@ fn durable_not_planned(durable: Vec<PathBuf>, plan: &[PlanEntry]) -> Vec<PathBuf
     durable.into_iter().filter(|w| !planned.contains(w.as_path())).collect()
 }
 
+/// A live inject needs no re-add: same source, no public.txt edit for it since the last pass,
+/// and no newer content behind the same path.
+fn inject_current(live: &Path, want: &Path, public_changed: bool, stale: bool) -> bool {
+    live == want && !public_changed && !stale
+}
+
 /// A module that could not be listed is not unloaded: Some, with whether the rule is an
 /// inject whose recorded identity has to go with it. Dropping that row made the next reload
 /// read a hot-installed replacement as up to date. A whiteout names no source to attribute,
@@ -1434,6 +1440,7 @@ pub fn run_reload() -> Result<()> {
     // What the engine was last given per target: a source path can be unchanged
     // while the file behind it is not, and the live rule text cannot show that.
     let last_served = crate::rulestate::read();
+    let applied_public = crate::pmcache::applied_public();
 
     let (plan, skipped, refused) = collect_plan_with(&EngineEdits::from_list(&live_txt))?;
     let plan = yield_whiteouts_to_absorbed(plan);
@@ -1493,8 +1500,12 @@ pub fn run_reload() -> Result<()> {
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
             Some(PassRule::Inject(src)) => {
                 e.kind == PlanKind::Inject
-                    && src.as_path() == e.source.as_path()
-                    && !crate::rulestate::is_stale(&last_served, t, &e.source)
+                    && inject_current(
+                        src,
+                        &e.source,
+                        crate::pmcache::public_changed(applied_public.as_ref(), t),
+                        crate::rulestate::is_stale(&last_served, t, &e.source),
+                    )
             }
             Some(PassRule::Whiteout) => e.kind == PlanKind::Whiteout,
             None => false,
@@ -1587,7 +1598,7 @@ pub fn run_reload() -> Result<()> {
         }
         if deferred_to_boot(t) {
             deferred += 1;
-            if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(_))) {
+            if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(..))) {
                 kept_identity.push(t.clone());
             }
             continue;
@@ -1649,6 +1660,7 @@ pub fn run_reload() -> Result<()> {
         &last_served,
         &kept_identity,
     );
+    crate::pmcache::record_applied_public(applied_public.as_ref(), &kept_identity);
 
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
@@ -1876,6 +1888,7 @@ pub fn run_mount() -> Result<()> {
             Vec::new()
         }
     };
+    let recorded = crate::absorb::drop_held_expired(recorded);
     let mut reserve_failed = 0u32;
     if !recorded.is_empty() {
         let (n, failed) = crate::absorb::reapply_absorbed_pairs(&nm, &recorded);
@@ -1966,6 +1979,7 @@ pub fn run_mount() -> Result<()> {
     let (ksu_umount, _) = crate::bind::register_try_umount();
 
     crate::rulestate::write(&injected_pairs(&plan, &applied_apks));
+    crate::pmcache::record_applied_public(None, &[]);
 
     let pm = crate::pmcache::sync(&served_apks_applied(&applied_apks, &recorded));
     crate::pmcache::clear_pending();
@@ -3611,6 +3625,15 @@ mod tests {
         assert_eq!(held_for_unlisted(Some(&ours), &[]), None);
         let sibling = PassRule::Inject(PathBuf::from("/data/adb/modules/M2/system/etc/x"));
         assert_eq!(held_for_unlisted(Some(&sibling), &unlisted), None, "a prefix is not a module");
+    }
+
+    #[test]
+    fn a_public_txt_edit_makes_a_live_inject_out_of_date() {
+        let src = Path::new("/data/adb/modules/M/system/etc/x");
+        assert!(inject_current(src, src, false, false));
+        assert!(!inject_current(src, src, true, false), "added to or taken off public.txt");
+        assert!(!inject_current(src, Path::new("/data/adb/modules/N/x"), false, false));
+        assert!(!inject_current(src, src, false, true));
     }
 
     #[test]

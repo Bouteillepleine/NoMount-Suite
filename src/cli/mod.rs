@@ -56,6 +56,9 @@ pub enum Commands {
         /// The pre-zygote pass: may take my_* mounts, which the runtime pass refuses
         #[arg(long, hide = true)]
         early: bool,
+        /// The boot's last pass: drops a recorded bind its module has stopped making
+        #[arg(long, hide = true, conflicts_with = "early")]
+        late: bool,
     },
     /// The durable hide-a-path list, re-applied on every boot
     Whiteout {
@@ -455,7 +458,7 @@ mod tests {
         for c in [
             Commands::Mount,
             Commands::Reload,
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
             Commands::Vfs {
                 action: VfsAction::Add {
                     virtual_path: "/a".into(),
@@ -476,7 +479,7 @@ mod tests {
         for c in [
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Plan { json: false },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
             Commands::Export { dir: None },
             Commands::Snapshot,
             Commands::Verify,
@@ -540,7 +543,7 @@ mod tests {
             Commands::Whiteout { action: WhiteoutAction::Add { path: "/a".into(), force: false } },
             Commands::Whiteout { action: WhiteoutAction::Remove { path: "/a".into() } },
             Commands::Whiteout { action: WhiteoutAction::Apply { early: false } },
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
         ] {
             assert!(changes_ghost_inputs(&c), "a mutating verb must re-derive the _ghost tables");
         }
@@ -567,7 +570,7 @@ mod tests {
             Commands::Vfs { action: VfsAction::List },
             Commands::Whiteout { action: WhiteoutAction::List },
             Commands::Whiteout { action: WhiteoutAction::Suggest },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
             Commands::Mount,
             Commands::Reload,
             Commands::Plan { json: false },

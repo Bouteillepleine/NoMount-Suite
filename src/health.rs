@@ -779,6 +779,9 @@ pub fn run_snapshot() -> Result<()> {
     crate::statefile::write_atomic(SNAPSHOT, &body).context("write snapshot.txt")?;
     print!("{body}");
     println!("snapshot saved to {SNAPSHOT}");
+    for l in body.lines().filter(|l| l.split_once('=').is_some_and(|(_, v)| v == "unknown" || v.starts_with("unchecked"))) {
+        println!("note: {l} was not measured here, so verify cannot compare it against this snapshot");
+    }
     Ok(())
 }
 
@@ -825,14 +828,32 @@ pub fn run_verify() -> Result<()> {
     } else {
         String::new()
     };
-    if drifted == 0 {
-        println!("verify: live matches snapshot (no drift){tail}");
-    } else {
+    if drifted > 0 {
         println!("verify: {drifted} field(s) drifted from snapshot{tail}");
         return Err(Drift.into());
     }
+    if skipped > 0 {
+        println!(
+            "verify: incomplete - no drift in what was compared, but {skipped} field(s) were \
+             not compared"
+        );
+        return Err(Incomplete.into());
+    }
+    println!("verify: live matches snapshot (no drift)");
     Ok(())
 }
+
+/// Already printed; exit 2 like Drift, since a field that was not compared is not a match.
+#[derive(Debug)]
+pub struct Incomplete;
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not every field was compared with the snapshot")
+    }
+}
+
+impl std::error::Error for Incomplete {}
 
 /// Already printed; main turns it into exit 2, the same "not clean" as `check --strict`.
 #[derive(Debug)]
@@ -872,13 +893,15 @@ fn drift_lines(saved: &str, live: &str) -> Vec<String> {
             });
             continue;
         };
-        if &sval == lval || is_version_context(k, &sval, lval) {
-            continue;
-        }
+        // Ahead of the equality test: two unmeasured values that match are still two
+        // probes that did not run, not a field that held still.
         if unmeasured(&sval) || unmeasured(lval) {
             out.push(format!(
                 "not compared {k}: snapshot={sval} -> live={lval} (one side was not measured)"
             ));
+            continue;
+        }
+        if &sval == lval || is_version_context(k, &sval, lval) {
             continue;
         }
         out.push(format!("DRIFT {k}: snapshot={sval} -> live={lval}"));
@@ -1465,14 +1488,15 @@ fn redact_for_shared(name: &str, body: &str) -> String {
     }
 }
 
-/// A tombstone line names the crashed process, which can be an app on the hide list. The
-/// same substitution as the WebUI's redactIncident (30-checks.js): a dotted name after
-/// `>>> ` or `name: `, followed by `:` or a space, unless it is the platform's own.
+/// A tombstone line names the crashed process, which can be an app on the hide list, and
+/// lib.sh's `hint=` line repeats it. The same substitution as the WebUI's redactIncident
+/// (30-checks.js): a dotted name after `>>> `, `name: ` or `hint=`, followed by `:` or a
+/// space, unless it is the platform's own.
 fn redact_tombstone_names(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     while let Some((i, len)) =
-        [">>> ", "name: "].iter().filter_map(|m| rest.find(m).map(|i| (i, m.len()))).min()
+        [">>> ", "name: ", "hint="].iter().filter_map(|m| rest.find(m).map(|i| (i, m.len()))).min()
     {
         let (head, tail) = rest.split_at(i + len);
         out.push_str(head);
@@ -2220,5 +2244,26 @@ rules=3
             live.iter().filter(|r| r.kind == crate::nm::LiveKind::Whiteout).count(),
             1
         );
+    }
+
+    #[test]
+    fn two_unmeasured_values_are_not_a_match() {
+        let saved = "version=1.3.222\nconsistency=unchecked:seccomp-filtered\nrules=12\n";
+        assert_eq!(
+            drift_lines(saved, saved),
+            vec!["not compared consistency: snapshot=unchecked:seccomp-filtered -> \
+                  live=unchecked:seccomp-filtered (one side was not measured)"]
+        );
+    }
+
+    #[test]
+    fn the_hint_line_loses_the_crashed_app_too() {
+        let body = "hint=com.bank.app crashed in code another module loaded\n\
+                    hint=system_server crashed in code no file backs\n\
+                    hint=com.android.phone crashed in code\n";
+        let out = redact_tombstone_names(body);
+        assert!(!out.contains("com.bank.app"), "{out}");
+        assert!(out.contains("hint=<app> crashed"), "{out}");
+        assert!(out.contains("hint=system_server") && out.contains("hint=com.android.phone"));
     }
 }

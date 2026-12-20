@@ -52,8 +52,8 @@ fn main() -> Result<()> {
         }
         Commands::Plan { json } => mount::run_plan(json),
         Commands::Reload => mount::run_reload(),
-        Commands::Absorb { dry_run, include_dirs, early } => {
-            absorb::run_absorb(dry_run, include_dirs, early)
+        Commands::Absorb { dry_run, include_dirs, early, late } => {
+            absorb::run_absorb(dry_run, include_dirs, early, late)
         }
         Commands::Whiteout { action } => match action {
             cli::WhiteoutAction::Add { path, force } => whiteout::add(&path, force),
@@ -127,7 +127,7 @@ fn main() -> Result<()> {
     if r.as_ref().is_err_and(|e| e.is::<mount::PartialPass>()) {
         std::process::exit(mount::PARTIAL_EXIT);
     }
-    if r.as_ref().is_err_and(|e| e.is::<health::Drift>()) {
+    if r.as_ref().is_err_and(|e| e.is::<health::Drift>() || e.is::<health::Incomplete>()) {
         std::process::exit(2);
     }
     // One line, cause chain included: a WebUI toast and a boot.log line both show one.

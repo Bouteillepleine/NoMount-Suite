@@ -79,6 +79,51 @@ pub fn is_public(target: &Path) -> bool {
         || target.to_str().is_some_and(|s| declared_public().contains(s))
 }
 
+const APPLIED: &str = "/data/adb/nomount/public.applied";
+
+/// public.txt as the last mount or reload pass applied it. The engine drops the flag on a
+/// rule that replaces a stock file outside the PackageManager dirs, and `nm list` cannot
+/// say which rules do, so reload compares the declaration rather than the live flag.
+pub fn applied_public() -> Option<HashSet<String>> {
+    fs::read_to_string(APPLIED).ok().map(|b| parse_declared(&b))
+}
+
+/// Was this target added to or taken off public.txt since the last pass? No record is no.
+pub fn public_changed(applied: Option<&HashSet<String>>, target: &Path) -> bool {
+    declaration_changed(applied, declared_public(), target)
+}
+
+fn declaration_changed(applied: Option<&HashSet<String>>, now: &HashSet<String>, t: &Path) -> bool {
+    let (Some(a), Some(s)) = (applied, t.to_str()) else { return false };
+    a.contains(s) != now.contains(s)
+}
+
+/// Record what this pass applied. A target it did not re-apply keeps its old declaration,
+/// so the next reload still sees the edit.
+pub fn record_applied_public(applied: Option<&HashSet<String>>, held: &[PathBuf]) {
+    if let Err(e) = crate::statefile::write_atomic(APPLIED, applied_body(applied, declared_public(), held)) {
+        eprintln!("nomount: could not record which public.txt entries were applied: {e:#}");
+    }
+}
+
+fn applied_body(applied: Option<&HashSet<String>>, now: &HashSet<String>, held: &[PathBuf]) -> String {
+    let mut set = now.clone();
+    for s in held.iter().filter_map(|t| t.to_str()) {
+        match applied {
+            Some(a) if a.contains(s) => set.insert(s.to_string()),
+            _ => set.remove(s),
+        };
+    }
+    let mut rows: Vec<String> = set.into_iter().collect();
+    rows.sort();
+    let mut body = String::from("# public.txt as the last pass applied it\n");
+    for r in rows {
+        body.push_str(&r);
+        body.push('\n');
+    }
+    body
+}
+
 pub fn is_rom_apk(target: &Path) -> bool {
     target.extension().is_some_and(|e| e == "apk") && is_pm_published(target)
 }
@@ -504,5 +549,27 @@ mod tests {
             !retry_unproven_change(&own.join("Foo.apk"), Some(&before), &now, 0, false),
             "a dedicated directory's key is derivable, so zero matches means nothing was cached"
         );
+    }
+
+    #[test]
+    fn reload_sees_a_public_txt_edit_and_not_the_flag_the_engine_dropped() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
+        let (hosts, lib) = (Path::new("/system/etc/hosts"), Path::new("/system/lib64/libx.so"));
+        let applied = set(&["/system/etc/hosts"]);
+        let now = set(&["/system/etc/hosts", "/system/lib64/libx.so"]);
+        assert!(!declaration_changed(Some(&applied), &now, hosts), "declared both times");
+        assert!(declaration_changed(Some(&applied), &now, lib), "added since");
+        assert!(declaration_changed(Some(&now), &applied, lib), "taken off since");
+        assert!(!declaration_changed(None, &now, lib), "no record yet adopts what is live");
+    }
+
+    #[test]
+    fn a_target_the_pass_did_not_reapply_keeps_its_old_declaration() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
+        let applied = set(&["/a"]);
+        let now = set(&["/b"]);
+        let held = [PathBuf::from("/a"), PathBuf::from("/b")];
+        assert_eq!(parse_declared(&applied_body(Some(&applied), &now, &held)), applied);
+        assert_eq!(parse_declared(&applied_body(Some(&applied), &now, &[])), now);
     }
 }
