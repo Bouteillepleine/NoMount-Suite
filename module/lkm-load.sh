@@ -118,7 +118,7 @@ nm_lkm_insert() {
 
 	if [ "$_strict" != strict ] && command -v ksud >/dev/null 2>&1 &&
 	   ksud -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
-		if _out=$(ksud insmod "$_ko" $_params 2>&1); then
+		if _out=$(ksud insmod "$_ko" "$_params" 2>&1); then
 			nm_lkm_probe && return 0
 			return 2
 		fi
@@ -138,7 +138,7 @@ nm_lkm_insert() {
 		# ko-loader is the only step that can rewrite vermagic, so its output is
 		# the one line that explains why a module did or did not go in. Throwing
 		# it away left an install log with two "trying" lines and no reason.
-		if _out=$("$NM_LKM_LOADER" "$_ko" $_params 2>&1); then
+		if _out=$("$NM_LKM_LOADER" "$_ko" "$_params" 2>&1); then
 			nm_lkm_echo "$_out"
 			nm_lkm_probe && return 0
 			return 2
@@ -149,7 +149,7 @@ nm_lkm_insert() {
 	fi
 
 	if command -v insmod >/dev/null 2>&1; then
-		if _out=$(insmod "$_ko" $_params 2>&1); then
+		if _out=$(insmod "$_ko" "$_params" 2>&1); then
 			nm_lkm_probe && return 0
 			return 2
 		else
