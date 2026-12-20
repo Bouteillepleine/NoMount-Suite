@@ -12,7 +12,7 @@
   // A tombstone line names the crashed process, which can be an app on the hide list, and
   // its abort message can name one by path. Keep in step with APP_PATH_ROOTS in src/health.rs.
   function redactIncident(s) {
-    return redactUids(s).replace(/(>>> |name: )([\w]+(?:\.[\w]+)+)(?=[: ])/g, (m, a, n) =>
+    return redactUids(s).replace(/(>>> |name: |hint=)([\w]+(?:\.[\w]+)+)(?=[: ])/g, (m, a, n) =>
       /^(com\.android|android)\./.test(n) ? m : a + "<app>")
       .replace(/(\/data\/(?:app|data|user|user_de)\/|\/Android\/(?:data|obb)\/)[^\s(),']*/g,
         "$1<redacted>");
@@ -659,8 +659,10 @@
     _healthShow(txt);
     // A newer CLI exits 2 on drift; an older one exits 0 and only says so.
     const drift = /DRIFT|\b[1-9]\d* field\(s\) drifted/.test(txt);
-    if ((r.errno !== 0 && !(r.errno === 2 && drift)) || !txt.trim()) toast("Verify did not run", "bad");
+    const incomplete = /^verify: incomplete/m.test(txt);
+    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete))) || !txt.trim()) toast("Verify did not run", "bad");
     else if (drift) toast("Drift from snapshot · see output", "bad");
+    else if (incomplete) toast("Not every field was compared · see output", "");
     else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Take a snapshot first", "");
     else if (/no drift/.test(txt)) toast("Matches snapshot", "ok");
     else toast("Verify gave no verdict · see output", "");

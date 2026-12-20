@@ -1881,7 +1881,7 @@ fn check_no_rom_tmpfs() -> Check {
             continue;
         }
         let Some(target) = pre.split_whitespace().nth(4) else { continue };
-        if crate::absorb::on_rom_path(target) {
+        if crate::absorb::on_rom_path_seen(target) {
             hits.push(target.to_string());
         }
     }
@@ -3006,5 +3006,26 @@ mod tests {
             crate::absorb::module_dir_of(&src).as_deref(),
             Some(Path::new("/data/adb/modules/zygisk_lsposed"))
         );
+    }
+
+    #[test]
+    fn accepted_rows_are_named_in_the_verdict_and_fail_strict() {
+        let warn = soft(N_SYNTH_DIR_INO, "ino=89750657".into(), "a filtered find");
+        let id = warn.id.clone();
+        let mut v = vec![warn, pass(N_SURFACES, "none".into())];
+        apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))));
+        let r = crate::check::Report {
+            cache_kept: None,
+            ts: 0,
+            sections: vec![crate::check::Section::Device],
+            engine: Some(31),
+            rules: Some(257),
+            directories: Some(40),
+            facts: Vec::new(),
+            checks: v,
+        };
+        assert_eq!(r.verdict(), "clean, 1 accepted");
+        assert_eq!(r.tally().accepted, 1);
+        assert!(r.tally().complete(), "accepting is not the same as not measuring");
     }
 }

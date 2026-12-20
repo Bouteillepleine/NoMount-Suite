@@ -127,7 +127,7 @@ fn main() -> Result<()> {
     if r.as_ref().is_err_and(|e| e.is::<mount::PartialPass>()) {
         std::process::exit(mount::PARTIAL_EXIT);
     }
-    if r.as_ref().is_err_and(|e| e.is::<health::Drift>()) {
+    if r.as_ref().is_err_and(|e| e.is::<health::Drift>() || e.is::<health::Incomplete>()) {
         std::process::exit(2);
     }
     // One line, cause chain included: a WebUI toast and a boot.log line both show one.

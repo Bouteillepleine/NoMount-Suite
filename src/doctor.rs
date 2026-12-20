@@ -442,9 +442,13 @@ fn reconcile_plan_and_live(
         .filter(|e| e.kind != PlanKind::Bind)
         .map(|e| (e.target.as_path(), e))
         .collect();
+    // A scoped rule is uid 0 too, but the Suite writes one only under apkscope on a target
+    // it absorbed. Any other is another writer's (Morphe, `vfs add --uid-excluded`), which
+    // reload leaves alone, so it is neither extra nor something reload would prune.
     let global: HashMap<&Path, &LiveRule> = live
         .iter()
         .filter(|r| r.uid == 0 && r.kind != crate::nm::LiveKind::VirtualDir)
+        .filter(|r| !r.scoped || absorbed.is_some_and(|a| a.contains(&r.target)))
         .map(|r| (r.target.as_path(), r))
         .collect();
 
@@ -3547,5 +3551,17 @@ uid=10123
             expand_rom_vars("rm -f ${F}", &vars),
             "rm -f /my_product/etc/extension/$CC/appfeature.country.dynamic_features.xml"
         );
+    }
+
+    #[test]
+    fn another_writers_scoped_rule_is_not_an_extra_rule() {
+        let plan: Vec<PlanEntry> = Vec::new();
+        let morphe = "/data/app/~~j9==/com.google.android.youtube-Zv==/base.apk -> \
+                      /data/adb/rvhc/yt.apk [SCOPE: 0-4294967295] [DENY: 10397]\n";
+        let live = crate::nm::parse_list(morphe);
+        assert!(live[0].scoped && live[0].uid == 0, "the shape this test is about");
+        let empty = HashSet::new();
+        let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty), &HashSet::new());
+        assert!(f.is_empty(), "{:?}", f.iter().map(|x| x.detail.as_str()).collect::<Vec<_>>());
     }
 }

@@ -1898,6 +1898,11 @@ pub(crate) fn on_rom_path(p: &str) -> bool {
     })
 }
 
+/// on_rom_path over ROM_ROOTS_SEEN: for the checks that report a mount, not for absorb.
+pub(crate) fn on_rom_path_seen(p: &str) -> bool {
+    ROM_ROOTS_SEEN.iter().any(|r| p.starts_with(r) || p == r.trim_end_matches('/'))
+}
+
 pub(crate) const ROM_ROOTS: &[&str] =
     &["/system/", "/product/", "/vendor/", "/system_ext/", "/odm/", "/oem/", "/my_"];
 
@@ -4553,5 +4558,14 @@ mod tests {
         assert_eq!(serves_nothing(d.path(), Path::new("/system/etc")), None, "one file is served");
         assert_eq!(serves_nothing(&d.path().join("hosts"), Path::new("/system/etc/hosts")), None);
         assert!(serves_nothing(&d.path().join("hosts"), Path::new("/system/etc/a b ")).is_some());
+    }
+
+    #[test]
+    fn the_report_checks_see_the_dlkm_partitions_and_mi_ext_and_absorb_does_not() {
+        for p in ["/vendor_dlkm/lib/modules", "/system_dlkm/lib", "/odm_dlkm/x", "/mi_ext/product/app/X"] {
+            assert!(on_rom_path_seen(p), "{p}");
+            assert!(!on_rom_path(p), "absorb takes no mount over {p} yet");
+        }
+        assert!(on_rom_path_seen("/system/app/X") && !on_rom_path_seen("/data/local/tmp"));
     }
 }

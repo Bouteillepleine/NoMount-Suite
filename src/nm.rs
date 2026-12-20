@@ -554,6 +554,7 @@ pub(crate) enum LiveKind {
     VirtualDir,
 }
 
+#[derive(Clone)]
 pub(crate) struct LiveRule {
     pub target: PathBuf,
     pub source: Option<PathBuf>,

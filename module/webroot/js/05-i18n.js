@@ -291,6 +291,7 @@
     "Snapshot failed": "快照失败",
     "Verify did not run": "校验未运行",
     "Drift from snapshot · see output": "与快照存在偏差 · 查看输出",
+    "Not every field was compared · see output": "并非每个字段都已比较 · 查看输出",
     "No baseline yet. Take a snapshot first": "还没有基线。请先拍摄快照",
     "Matches snapshot": "与快照一致",
     "Verify gave no verdict · see output": "校验没有给出结论 · 查看输出",

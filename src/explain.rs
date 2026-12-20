@@ -24,9 +24,12 @@ struct Facts {
 
 struct AppView {
     name: String,
-    uid: Option<u32>,
+    // Err: the package could not be looked up, which is not the same as not installed.
+    uid: Result<Option<u32>, String>,
     // None: the engine's hide list could not be read.
     hidden: Option<bool>,
+    // The live rules at this path. None: the engine could not be read.
+    rules: Option<Vec<crate::nm::LiveRule>>,
 }
 
 fn kind_word(k: &PlanKind) -> &'static str {
@@ -97,15 +100,19 @@ fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
 
     let app = as_pkg.map(|pkg| {
         let uid = match crate::blocklist::resolve(pkg) {
-            Ok(crate::blocklist::Resolved::Uid(u)) => Some(u),
-            _ => None,
+            Ok(crate::blocklist::Resolved::Uid(u)) => Ok(Some(u)),
+            Ok(crate::blocklist::Resolved::NotInstalled) => Ok(None),
+            Err(e) => Err(format!("{e:#}")),
         };
-        let hidden = uid.and_then(|u| {
+        let hidden = uid.as_ref().ok().copied().flatten().and_then(|u| {
             nm.uid_list_live().ok().map(|live| {
                 live.iter().any(|l| crate::blocklist::appid(*l) == crate::blocklist::appid(u))
             })
         });
-        AppView { name: pkg.to_string(), uid, hidden }
+        let rules = rules
+            .as_ref()
+            .map(|rs| rs.iter().filter(|r| r.target == path).cloned().collect());
+        AppView { name: pkg.to_string(), uid, hidden, rules }
     });
 
     Ok(Facts {
@@ -160,19 +167,56 @@ fn lines(f: &Facts) -> Vec<(&'static str, String)> {
         out.push(("boot only", "a my_* path: rules here change only at boot".to_string()));
     }
     if let Some(a) = &f.app {
-        out.push((
-            "app",
-            match (a.uid, a.hidden) {
-                (None, _) => format!("{} is not installed", a.name),
-                (Some(u), Some(true)) => {
-                    format!("{} (uid {u}) is on the hide list: it sees the stock file", a.name)
-                }
-                (Some(u), Some(false)) => format!("{} (uid {u}) is not hidden: it sees what is live", a.name),
-                (Some(u), None) => format!("{} (uid {u}): the engine's hide list could not be read", a.name),
-            },
-        ));
+        out.push(("app", app_line(a, f.under_whiteout.as_deref())));
     }
     out
+}
+
+/// What this app is served at the path, from the rule that applies to it: its scope and
+/// exclusions, whether it is public, and whether the app is on the hide list. Hide-list
+/// membership alone said "stock" for a public rule and "what is live" for an excluded app.
+fn app_line(a: &AppView, under: Option<&Path>) -> String {
+    use crate::nm::LiveKind;
+    let n = &a.name;
+    let u = match &a.uid {
+        Err(e) => return format!("{n} could not be looked up: {e}"),
+        Ok(None) => return format!("{n} is not installed"),
+        Ok(Some(u)) => *u,
+    };
+    let (Some(hidden), Some(rules)) = (a.hidden, &a.rules) else {
+        return format!("{n} (uid {u}): the engine's rules or hide list could not be read");
+    };
+    let who = if hidden { "is on the hide list" } else { "is not hidden" };
+    let rules: Vec<&crate::nm::LiveRule> =
+        rules.iter().filter(|r| r.kind != LiveKind::VirtualDir).collect();
+    let Some(r) = rules.iter().find(|r| r.serves(u)) else {
+        return match under {
+            _ if !rules.is_empty() => {
+                format!("{n} (uid {u}) is outside the rule's scope: it sees the stock file")
+            }
+            Some(w) if !hidden => {
+                format!("{n} (uid {u}) {who}: {} is hidden, so this is too", w.display())
+            }
+            _ => format!("{n} (uid {u}) {who}: nothing is served here, it sees the stock file"),
+        };
+    };
+    match r.kind {
+        LiveKind::Whiteout if !hidden || r.public => {
+            format!("{n} (uid {u}) {who}: the path is hidden from it")
+        }
+        _ if hidden && !r.public => format!(
+            "{n} (uid {u}) is on the hide list: it sees the stock file, or no file where the ROM \
+             has none"
+        ),
+        _ => {
+            let from = r.source.as_ref().map(|s| s.display().to_string());
+            let public = if hidden { ", but the rule is public" } else { "" };
+            format!(
+                "{n} (uid {u}) {who}{public}: it sees {}",
+                from.as_deref().unwrap_or("what is live")
+            )
+        }
+    }
 }
 
 pub fn run(path: &str, as_pkg: Option<&str>, json: bool) -> Result<()> {
@@ -224,11 +268,42 @@ mod tests {
         assert!(lines(&f)[1].1.contains("apps see stock"));
         f.refused = vec![("M".into(), "a directory target")];
         f.live = None;
-        f.app = Some(AppView { name: "com.b".into(), uid: Some(10123), hidden: Some(true) });
+        f.app = Some(AppView {
+            name: "com.b".into(),
+            uid: Ok(Some(10123)),
+            hidden: Some(true),
+            rules: None,
+        });
         let l = lines(&f);
         assert_eq!(l[0].1, "refused");
         assert_eq!(l[1].1, "M: a directory target");
         assert!(l[2].1.starts_with("unknown"), "{}", l[2].1);
-        assert!(l.last().unwrap().1.contains("sees the stock file"));
+        assert!(l.last().unwrap().1.contains("could not be read"));
+    }
+
+    #[test]
+    fn the_app_line_follows_the_rule_that_applies_to_it() {
+        let view = |rule: &str, hidden: bool| AppView {
+            name: "com.b".into(),
+            uid: Ok(Some(10123)),
+            hidden: Some(hidden),
+            rules: Some(crate::nm::parse_list(rule)),
+        };
+        let line = |rule: &str, hidden: bool| app_line(&view(rule, hidden), None);
+        let inject = "/system/etc/x -> /data/adb/modules/M/system/etc/x\n";
+        assert!(line(inject, false).ends_with("it sees /data/adb/modules/M/system/etc/x"));
+        assert!(line(inject, true).contains("sees the stock file"));
+        let public = "/system/etc/x -> /data/adb/modules/M/system/etc/x (public)\n";
+        assert!(line(public, true).contains("the rule is public: it sees /data/adb/modules/M"));
+        let excluded = "/system/etc/x -> /data/adb/modules/M/system/etc/x [DENY: 10123]\n";
+        assert!(line(excluded, false).contains("outside the rule's scope"));
+        assert!(line("/system/etc/x (whiteout)\n", false).contains("hidden from it"));
+        assert!(line("/system/etc/x (whiteout)\n", true).contains("sees the stock file"));
+        assert!(line("", false).contains("nothing is served here"));
+        let mut a = view("", false);
+        a.uid = Err("packages.list: permission denied".into());
+        assert!(app_line(&a, None).contains("could not be looked up"));
+        a.uid = Ok(None);
+        assert!(app_line(&a, None).ends_with("is not installed"));
     }
 }

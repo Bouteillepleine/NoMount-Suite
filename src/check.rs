@@ -149,12 +149,18 @@ pub struct Tally {
     pub pass: usize,
     pub na: usize,
     pub note: usize,
+    /// Measured rows the owner accepted in accepted.list: kept out of the findings, not clean.
+    pub accepted: usize,
 }
 
 impl Tally {
     pub fn of(checks: &[Check]) -> Tally {
-        let mut t = Tally { fail: 0, reboot: 0, unmeasured: 0, warn: 0, pass: 0, na: 0, note: 0 };
+        let mut t =
+            Tally { fail: 0, reboot: 0, unmeasured: 0, warn: 0, pass: 0, na: 0, note: 0, accepted: 0 };
         for c in checks {
+            if c.name == crate::audit::N_ACCEPTED {
+                t.accepted += c.evidence.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            }
             match c.verdict {
                 Verdict::Fail => t.fail += 1,
                 Verdict::Reboot => t.reboot += 1,
@@ -182,6 +188,7 @@ impl Tally {
             ("pass", J::Num(self.pass as i64)),
             ("not_applicable", J::Num(self.na as i64)),
             ("note", J::Num(self.note as i64)),
+            ("accepted", J::Num(self.accepted as i64)),
             ("open_failures", J::Num(self.open_failures() as i64)),
             ("complete", J::Bool(self.complete())),
         ])
@@ -261,6 +268,8 @@ impl Report {
             )
         } else if t.warn > 0 {
             format!("{} {} worth reading", t.warn, n(t.warn))
+        } else if t.accepted > 0 {
+            format!("clean, {} accepted", t.accepted)
         } else {
             "clean".to_string()
         }
@@ -422,6 +431,9 @@ pub fn build(plan: bool, device: bool) -> Result<Report> {
         let fp = crate::health::gather();
         checks.extend(fp.checks());
         facts = fp.facts();
+        if !plan && rules == Some(0) {
+            checks.extend(planned_but_idle());
+        }
     }
     if plan {
         // Degrade, do not abandon. `plan_checks` propagates collect_plan()'s error, which
@@ -465,6 +477,27 @@ pub fn build(plan: bool, device: bool) -> Result<Report> {
         Report { ts: now_secs(), sections, engine, rules, directories, facts, checks, cache_kept: None };
     r.sort();
     Ok(r)
+}
+
+/// A device-only run reads zero live rules as "nothing to serve", and every rule-dependent
+/// row goes N/A. Only the module set can tell that from an engine that was cleared, or a
+/// boot pass that died after clearing it, so ask it.
+fn planned_but_idle() -> Option<Check> {
+    let row = |evidence: String| {
+        Check::new(Section::Device, "planned-rules-live", "planned rules are live", Verdict::Unmeasured, evidence)
+            .meaning(
+                "No rule is live, so the rows that need one had nothing to test. The modules \
+                 plan rules, so that is not \"nothing to serve\": the engine was cleared, or \
+                 the boot pass stopped after clearing it. Run the full `nomount check`.",
+            )
+    };
+    match crate::mount::collect_plan() {
+        Ok((plan, _, _)) => {
+            let planned = plan.iter().filter(|e| e.kind == crate::mount::PlanKind::Inject).count();
+            (planned > 0).then(|| row(format!("0 injections live, {planned} planned")))
+        }
+        Err(e) => Some(row(format!("0 injections live, and the module set could not be read: {e:#}"))),
+    }
 }
 
 /// `now - uptime`, or `None` when either is unreadable. Mirrors service.sh's
@@ -643,7 +676,7 @@ pub fn run_check(plan: bool, device: bool, json: bool, write: bool, strict: bool
     if t.open_failures() > 0 {
         std::process::exit(1);
     }
-    if strict && (t.warn > 0 || !t.complete()) {
+    if strict && (t.warn > 0 || !t.complete() || t.accepted > 0) {
         std::process::exit(2);
     }
     Ok(())
