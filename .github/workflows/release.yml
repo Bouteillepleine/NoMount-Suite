@@ -153,6 +153,20 @@ jobs:
           { echo "### Payload ids"; echo '```'; sh scripts/payload-id.sh dist/0*_NoMount-Module-*.zip; echo '```'; } \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Before the attestation: a signed record of a branch build would verify by repo alone.
+      - name: Refuse a real publish off main or the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "${DRY_RUN:-}" != 'true' ] \
+             && [ "$GITHUB_REF" != "refs/heads/main" ] \
+             && [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            echo "FATAL: a real publish runs from main or from $TAG, not $GITHUB_REF." >&2
+            echo "       Re-run with the tag selected as the ref, or with dry_run." >&2
+            exit 1
+          fi
+
       - name: Attest the zips
         if: ${{ inputs.dry_run != 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -167,13 +181,6 @@ jobs:
           REPLACE_ASSETS: ${{ inputs.replace_assets }}
         run: |
           set -euo pipefail
-          if [ "${DRY_RUN:-}" != 'true' ] \
-             && [ "$GITHUB_REF" != "refs/heads/main" ] \
-             && [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
-            echo "FATAL: a real publish runs from main or from $TAG, not $GITHUB_REF." >&2
-            echo "       Re-run with the tag selected as the ref, or with dry_run." >&2
-            exit 1
-          fi
           zip=$(ls dist/00_NoMount-Module-*.zip | head -1)
           test -s "$zip"
           # `-` sorts before `.`, so `ls | head -1` picks the -debug zip over the release

@@ -113,5 +113,43 @@ check "a module file no rule ships is fatal" "$(refused 'module/extra.conf is sh
 fresh; printf '#!/bin/sh\necho nomount v9.9.9\n' > "$R/target/aarch64-linux-android/release/nomount"
 check "a binary reporting another version is fatal" "$(refused 'does not report 1.3.221' --version v1.3.221)" "1"
 
+echo "the tag gate's engine label (scripts/engine-label-gate.sh)"
+L="$WORK/lg"
+mkdir -p "$L/scripts" "$L/hookless/src" "$L/hookless/patches" "$L/lkm"
+cp "$HERE/scripts/engine-label-gate.sh" "$L/scripts/"
+lg() { git -C "$L" -c user.name=t -c user.email=t@example.invalid "$@"; }
+llabel() { printf '#define NOMOUNT_VERSION 36\n#define NM_MODULE_VERSION "%s"\n' "$1" > "$L/hookless/src/nomount.h"; }
+lhead() {
+	{ [ -z "$1" ] || printf '## v1.3.223 — engine v36 · %s ([engine]: rebuilt kernel)\n\n' "$1"
+	  printf '## v1.3.222 — engine v36 · 1.36.14 ([engine]: rebuilt kernel)\n'; } > "$L/CHANGELOG.md"
+}
+llabel 1.36.14; lhead ""
+for f in lkm/nm_bl.c lkm/nm_bl_tramp.S lkm/Makefile lkm/README.md hookless/patches/x.patch; do echo base > "$L/$f"; done
+if ! { lg init -q && lg add -A && lg commit -qm base && lg tag v1.3.222; }; then echo "could not make the label repo"; exit 1; fi
+# $1 the label nomount.h builds, $2 the one the v1.3.223 heading names, $3 a file the release changes.
+lgate() {
+	lg reset -q --hard v1.3.222; lg clean -qfd
+	llabel "$1"; lhead "$2"; [ -z "$3" ] || echo next >> "$L/$3"
+	lg add -A; lg commit -qm next
+	(cd "$L" && sh scripts/engine-label-gate.sh v1.3.223) > "$WORK/out" 2>&1
+	echo $?
+}
+lrefused() {
+	_why=$1; shift
+	_rc=$(lgate "$@")
+	if [ "$_rc" = 1 ] && grep -qF -- "$_why" "$WORK/out"; then echo 1
+	else echo "rc $_rc: $(grep -m1 . "$WORK/out")"; fi
+}
+check "a bump with engine code changed passes" "$(lgate 1.36.15 1.36.15 lkm/nm_bl.c)" "0"
+check "a heading the label is only a prefix of is fatal" "$(lrefused 'heading must name' 1.36.1 1.36.15 lkm/nm_bl.c)" "1"
+check "an empty label is fatal" "$(lrefused 'names no engine' '' 1.36.15 '')" "1"
+check "engine code changed under the same label is fatal" "$(lrefused 'must go above 1.36.14' 1.36.14 1.36.14 lkm/nm_bl.c)" "1"
+check "  a lower one too" "$(lrefused 'must go above 1.36.14' 1.36.13 1.36.13 lkm/nm_bl.c)" "1"
+check "  the bl trampoline counts as engine code" "$(lrefused 'must go above' 1.36.14 1.36.14 lkm/nm_bl_tramp.S)" "1"
+check "  the LKM Makefile counts" "$(lrefused 'must go above' 1.36.14 1.36.14 lkm/Makefile)" "1"
+check "  the built-in integration patches count" "$(lrefused 'must go above' 1.36.14 1.36.14 hookless/patches/x.patch)" "1"
+check "  the LKM README does not" "$(lgate 1.36.14 1.36.14 lkm/README.md)" "0"
+check "the label goes up by version, not by string (1.36.14 -> 1.36.100)" "$(lgate 1.36.100 1.36.100 lkm/nm_bl.c)" "0"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

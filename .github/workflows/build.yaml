@@ -82,7 +82,7 @@ jobs:
           sudo apt-get install -y shellcheck >/dev/null 2>&1 || true
           shellcheck -x -s sh -S info -f gcc module/*.sh
           shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh
+          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh
 
       - name: Workflow lint and release wiring
         run: |
