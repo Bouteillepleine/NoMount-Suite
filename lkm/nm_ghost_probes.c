@@ -1434,6 +1434,14 @@ static bool nm_gp_rd_abi_known(const struct nm_rd *rd) { return true; }
 #define NM_GP_KNAME(p) true
 #endif
 
+/* Emptied as well: a 6.18 caller that declared the path __free(path_put) puts it again. */
+static void nm_gp_path_drop(struct path *path)
+{
+	path_put(path);
+	path->dentry = NULL;
+	path->mnt = NULL;
+}
+
 static int nm_gp_lookup_rd(int dfd, struct filename *name, unsigned int flags,
 			   struct path *path, struct path *root)
 {
@@ -1443,7 +1451,7 @@ static int nm_gp_lookup_rd(int dfd, struct filename *name, unsigned int flags,
 	err = (int)nm_rd_call(nm_gp_lookup_fn, (unsigned long)(long)dfd, (unsigned long)name,
 			      flags, (unsigned long)path, (unsigned long)root);
 	if (!err && nm_gp_path_hidden(path)) {
-		path_put(path);
+		nm_gp_path_drop(path);
 		err = -ENOENT;
 	} else if (nm_gp_found_err(err) && !IS_ERR_OR_NULL(name) &&
 		   nm_gp_stop_hidden(dfd, name->name, root, flags & LOOKUP_FOLLOW)) {
@@ -1470,7 +1478,7 @@ static int nm_gp_upa_rd(int dfd, const char __user *uname, unsigned int flags,
 	err = (int)nm_rd_call(nm_gp_rd_upa.orig, (unsigned long)(long)dfd, (unsigned long)uname,
 			      flags, (unsigned long)path, (unsigned long)empty);
 	if (!err && nm_gp_path_hidden(path)) {
-		path_put(path);
+		nm_gp_path_drop(path);
 		err = -ENOENT;
 	} else if (nm_gp_found_err(err) && (buf = nm_gp_ucopy(uname))) {
 		if (nm_gp_stop_hidden(dfd, buf, NULL, flags & LOOKUP_FOLLOW))
@@ -1494,7 +1502,7 @@ static int nm_gp_kp_rd(const char *name, unsigned int flags, struct path *path)
 				  (unsigned long)path, 0, 0);
 
 	if (!err && nm_gp_path_hidden(path)) {
-		path_put(path);
+		nm_gp_path_drop(path);
 		err = -ENOENT;
 	} else if (nm_gp_found_err(err) && name &&
 		   nm_gp_stop_hidden(AT_FDCWD, name, NULL, flags & LOOKUP_FOLLOW)) {
@@ -1864,15 +1872,19 @@ static bool nm_gp_rd_ready(void)
 static bool nm_gp_rd_lookup_init(void)
 {
 	static const char * const kp[] = { "kern_path" };
+	/* Asked before arming: bl rewrites these hosts' calls to filename_lookup. */
+	bool kp_reach = nm_gp_reached(kp, 1, "filename_lookup");
+	bool upa_reach = nm_gp_reached(nm_gp_upa_hosts, ARRAY_SIZE(nm_gp_upa_hosts),
+				       "filename_lookup");
 	bool fl = !nm_rd_arm(&nm_gp_rd_lookup);
 
-	if (!fl || !nm_gp_reached(kp, 1, "filename_lookup")) {
+	if (!fl || !kp_reach) {
 		if (nm_rd_arm(&nm_gp_rd_kp))
 			pr_warn("nomount: ghost guard: cannot redirect kern_path. connect() to a hidden unix path still answers as if it exists.\n");
 		else
 			nm_say("nomount: ghost guard: kern_path does not reach filename_lookup on this kernel; redirected it\n");
 	}
-	if (fl && nm_gp_reached(nm_gp_upa_hosts, ARRAY_SIZE(nm_gp_upa_hosts), "filename_lookup"))
+	if (fl && upa_reach)
 		return true;
 	nm_gp_rd_upa.sym = nm_oot_lookup_opt("user_path_at_empty") ? "user_path_at_empty" :
 								     "user_path_at";

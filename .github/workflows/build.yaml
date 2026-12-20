@@ -875,7 +875,7 @@ jobs:
     name: load ${{ matrix.kmi }} on stock GKI
     needs: [package, gki-src-kernel]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -1002,18 +1002,25 @@ jobs:
               --kmi "$KMI" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
           done
 
+      # bl=2 lists what it would patch and bl=1 must patch all of it. Then the load users get,
+      # bl=1 with the module hidden, plain and under protected KVM (EL2, kvm-arm.mode=protected),
+      # where the hypervisor's sections inside the kernel image are not the kernel's to read.
       - name: Boot again with branch-link redirects
         env:
           KMI: ${{ matrix.kmi }}
           CPU: ${{ matrix.cpu }}
         run: |
           set -eu
-          Z="$RUNNER_TEMP/z"
-          for bl in 2 1; do
+          Z="$RUNNER_TEMP/z"; L="$RUNNER_TEMP/smoke-console"
+          smoke() {
             python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
               --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
-              --kmi "$KMI" --bl "$bl" --log "$RUNNER_TEMP/smoke-console-bl$bl.log"
-          done
+              --kmi "$KMI" "$@"
+          }
+          smoke --bl 2 --log "$L-bl2.log"
+          smoke --bl 1 --bl-like "$L-bl2.log" --log "$L-bl1.log"
+          smoke --bl 1 --bl-hidden --log "$L-bl1-hidden.log"
+          smoke --bl 1 --bl-hidden --pkvm --log "$L-bl1-pkvm.log"
 
       - name: Upload the console log
         if: always()

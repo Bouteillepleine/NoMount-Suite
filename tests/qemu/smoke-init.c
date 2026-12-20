@@ -48,6 +48,7 @@ static char mode[32] = "builtin";
 static char xfails[256];
 static char maps_rw[32];
 static char bl_mode[8];
+static int bl_hidden;
 static int n_pass, n_fail, n_xfail, n_xpass;
 
 static void say(const char *fmt, ...)
@@ -353,6 +354,8 @@ static void cmdline(void)
 		else if (!strncmp(t, "nmsmoke.bl=", 11))
 			snprintf(bl_mode, sizeof(bl_mode), "%s", !strcmp(t + 11, "1") ? "bl=1" :
 				 !strcmp(t + 11, "2") ? "bl=2" : "");
+		else if (!strcmp(t, "nmsmoke.bl_hidden=1"))
+			bl_hidden = 1;
 	}
 }
 
@@ -1865,7 +1868,8 @@ static int load_module(void)
 		argv[n++] = maps_rw;
 	if (bl_mode[0]) {
 		argv[n++] = bl_mode;
-		argv[n++] = "hide=0";
+		if (!bl_hidden)
+			argv[n++] = "hide=0";
 	}
 	argv[n] = NULL;
 	rc = run(argv, out, sizeof(out));
@@ -1905,7 +1909,7 @@ int main(void)
 
 		rc = load_module();
 		check("module_loaded", rc == 0, "ko-loader exited %d", rc);
-		if (bl_mode[0]) {
+		if (bl_mode[0] && !bl_hidden) {
 			if (ue >= 0)
 				close(ue);
 			module_listed_check(rc == 0);

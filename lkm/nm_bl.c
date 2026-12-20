@@ -77,6 +77,17 @@ static struct nm_bl_rec nm_bl_slot[NM_BL_SLOTS];
 static DEFINE_MUTEX(nm_bl_lock);
 
 static unsigned long nm_bl_stext, nm_bl_etext;
+/* Under protected KVM the hypervisor owns these, and a host read of one is an abort the
+ * kernel oopses on. Nothing in them calls or points to a kernel function. */
+static const char * const nm_bl_hyp[][2] = {
+	{ "__hyp_idmap_text_start", "__hyp_idmap_text_end" },
+	{ "__hyp_text_start", "__hyp_text_end" },
+	{ "__hyp_rodata_start", "__hyp_rodata_end" },
+	{ "__hyp_data_start", "__hyp_data_end" },
+	{ "__hyp_bss_start", "__hyp_bss_end" },
+};
+#define NM_BL_HOLES ARRAY_SIZE(nm_bl_hyp)
+static unsigned long nm_bl_hole[NM_BL_HOLES][2];
 static int (*nm_bl_patch_fn)(void *addrs[], u32 insns[], int cnt);
 static struct mutex *nm_bl_text_mutex;
 static void (*nm_bl_sync_tasks)(void);
@@ -97,8 +108,22 @@ unsigned long nm_bl_decide(unsigned int slot, unsigned long *args)
 
 static int nm_bl_init(void)
 {
+	int i;
+
 	if (nm_bl_ready)
 		return 0;
+	for (i = 0; i < NM_BL_HOLES; i++) {
+		unsigned long lo = nm_oot_lookup_opt(nm_bl_hyp[i][0]),
+			      hi = nm_oot_lookup_opt(nm_bl_hyp[i][1]);
+
+		if (!lo != !hi || hi < lo) {
+			pr_warn("nomount: bl: %s %d, %s %d in kallsyms; redirects stay kprobes\n",
+				nm_bl_hyp[i][0], !!lo, nm_bl_hyp[i][1], !!hi);
+			return -ENOENT;
+		}
+		nm_bl_hole[i][0] = lo;
+		nm_bl_hole[i][1] = hi;
+	}
 	nm_bl_stext = nm_oot_lookup_opt("_stext");
 	nm_bl_etext = nm_oot_lookup_opt("_etext");
 	nm_bl_patch_fn = (void *)nm_oot_lookup_opt("aarch64_insn_patch_text");
@@ -118,8 +143,30 @@ static long nm_bl_sext(u32 v, int bits)
 	return (long)((u64)v << (64 - bits)) >> (64 - bits);
 }
 
-/* What the instruction at pc does with target: 1 a b/bl to it, -1 any other reference, 0 none. */
-static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target)
+/* Moves *a past any hypervisor range it is in and returns where the next one starts, or b. */
+static unsigned long nm_bl_run(unsigned long *a, unsigned long b)
+{
+	unsigned long end = b;
+	bool moved;
+	int i;
+
+	do {
+		moved = false;
+		for (i = 0; i < NM_BL_HOLES; i++)
+			if (nm_bl_hole[i][0] <= *a && *a < nm_bl_hole[i][1]) {
+				*a = ALIGN(nm_bl_hole[i][1], 4);
+				moved = true;
+			}
+	} while (moved);
+	for (i = 0; i < NM_BL_HOLES; i++)
+		if (nm_bl_hole[i][0] > *a && nm_bl_hole[i][0] < end)
+			end = nm_bl_hole[i][0];
+	return end;
+}
+
+/* What the instruction at pc does with target: 1 a b/bl to it, -1 any other reference, 0 none.
+ * end bounds the adrp's look-ahead. */
+static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target, unsigned long end)
 {
 	if ((insn & 0x7c000000) == 0x14000000)
 		return pc + nm_bl_sext((insn & 0x03ffffff) << 2, 28) == target;
@@ -138,7 +185,7 @@ static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target)
 
 		if (page != (target & ~0xfffUL))
 			return 0;
-		for (i = 1; i <= 16 && pc + 4 * i + 4 <= nm_bl_etext; i++) {
+		for (i = 1; i <= 16 && pc + 4 * i + 4 <= end; i++) {
 			u32 next = le32_to_cpu(*(const __le32 *)(pc + 4 * i));
 
 			if ((next & 0xffc00000) == 0x91000000 && ((next >> 5) & 0x1f) == rd &&
@@ -151,13 +198,16 @@ static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target)
 
 static bool nm_bl_stored(const char *lo, const char *hi, unsigned long target)
 {
-	unsigned long a = lo ? nm_oot_lookup_opt(lo) : 0, b = hi ? nm_oot_lookup_opt(hi) : 0;
+	unsigned long a = lo ? nm_oot_lookup_opt(lo) : 0, b = hi ? nm_oot_lookup_opt(hi) : 0, end, p;
 
 	if (!a || b <= a)
 		return false;
-	for (a = ALIGN(a, 8); a + 8 <= b; a += 8)
-		if (*(const unsigned long *)a == target)
-			return true;
+	for (; a < b; a = end) {
+		end = nm_bl_run(&a, b);
+		for (p = ALIGN(a, 8); p + 8 <= end; p += 8)
+			if (*(const unsigned long *)p == target)
+				return true;
+	}
 	return false;
 }
 
@@ -226,7 +276,7 @@ static u32 nm_bl_branch(unsigned long pc, u32 old, unsigned long to)
 static int nm_bl_scan(struct nm_rd *rd, unsigned long thunk, struct nm_bl_rec *rec,
 		      const char **why)
 {
-	unsigned long pc, target = rd->orig;
+	unsigned long a, end, pc, target = rd->orig;
 	char ksym[KSYM_NAME_LEN + 10];
 	void **addr;
 	u32 *orig;
@@ -252,33 +302,36 @@ static int nm_bl_scan(struct nm_rd *rd, unsigned long thunk, struct nm_bl_rec *r
 	if (!addr)
 		return -ENOMEM;
 	orig = (u32 *)(addr + NM_BL_MAXSITES);
-	for (pc = nm_bl_stext; pc + 4 <= nm_bl_etext; pc += 4) {
-		u32 insn = le32_to_cpu(*(const __le32 *)pc);
-		int r;
+	for (a = nm_bl_stext; a < nm_bl_etext; a = end) {
+		end = nm_bl_run(&a, nm_bl_etext);
+		for (pc = a; pc + 4 <= end; pc += 4) {
+			u32 insn = le32_to_cpu(*(const __le32 *)pc);
+			int r;
 
-		if (!(pc & 0x3fffff))
-			cond_resched();
-		if (!(pc & 7) && pc + 8 <= nm_bl_etext && *(const unsigned long *)pc == target) {
-			*why = "its address is a literal in kernel text";
-			goto refuse;
+			if (!(pc & 0x3fffff))
+				cond_resched();
+			if (!(pc & 7) && pc + 8 <= end && *(const unsigned long *)pc == target) {
+				*why = "its address is a literal in kernel text";
+				goto refuse;
+			}
+			r = nm_bl_ref(pc, insn, target, end);
+			if (!r)
+				continue;
+			if (r < 0) {
+				*why = "a conditional branch or address computation reaches it";
+				goto refuse;
+			}
+			if (n == NM_BL_MAXSITES) {
+				*why = "more call sites than the prototype patches";
+				goto refuse;
+			}
+			if (abs((long)(thunk - pc)) >= NM_BL_RANGE) {
+				*why = "the module is out of branch range of a call site";
+				goto refuse;
+			}
+			addr[n] = (void *)pc;
+			orig[n++] = insn;
 		}
-		r = nm_bl_ref(pc, insn, target);
-		if (!r)
-			continue;
-		if (r < 0) {
-			*why = "a conditional branch or address computation reaches it";
-			goto refuse;
-		}
-		if (n == NM_BL_MAXSITES) {
-			*why = "more call sites than the prototype patches";
-			goto refuse;
-		}
-		if (abs((long)(thunk - pc)) >= NM_BL_RANGE) {
-			*why = "the module is out of branch range of a call site";
-			goto refuse;
-		}
-		addr[n] = (void *)pc;
-		orig[n++] = insn;
 	}
 	if (!n) {
 		*why = "no direct call site in kernel text";
