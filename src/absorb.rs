@@ -15,6 +15,7 @@ pub const SKIP_FILE: &str = "/data/adb/nomount/absorb-skip.txt";
 const SKIP_FILE_LEGACY: &str = "/data/adb/nomount/absorb-skip";
 pub const ABSORBED_LIST: &str = "/data/adb/nomount/absorbed.list";
 pub const ABSORBED_TMPFS_LIST: &str = "/data/adb/nomount/absorbed-tmpfs.list";
+const ABSORBED_SEEN_LIST: &str = "/data/adb/nomount/absorbed-seen.list";
 const TREE_SCAN_DEPTH: u32 = 16;
 
 const BUILTIN_SKIPS: &[&str] = &[
@@ -517,6 +518,15 @@ impl Redundancy {
     }
 }
 
+/// serve_mode refuses all of /data, but an installed APK is the one /data target absorb serves.
+fn reserve_mode(target: &Path) -> crate::mount::Serve {
+    if is_app_apk(target) {
+        crate::mount::Serve::Inject
+    } else {
+        crate::mount::serve_mode(target)
+    }
+}
+
 pub(crate) fn classify(
     src: &Path,
     target: &Path,
@@ -525,11 +535,7 @@ pub(crate) fn classify(
     hookers: &HashSet<String>,
     red: &Redundancy,
 ) -> Option<Disposition> {
-    let mode = if is_app_apk(target) {
-        crate::mount::Serve::Inject
-    } else {
-        crate::mount::serve_mode(target)
-    };
+    let mode = reserve_mode(target);
     if !is_absorbable(src, target) {
         if !src.starts_with(MODULE_ROOT) {
             return matches!(mode, crate::mount::Serve::Inject | crate::mount::Serve::Bind)
@@ -808,22 +814,43 @@ fn ownership_of_with(rows: &[MountRow], target: &Path, rom_tmpfs: bool) -> Optio
     Some((ours, here.len()))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TmpfsClear {
+    Cleared,
+    /// The module's tmpfs has files in it now: absorb judges it, as it would a new one.
+    Kept,
+    Failed,
+}
+
 /// The boot half of the ROM-tmpfs takeover: a module re-made its tmpfs before this pass, so
-/// clear it the way absorb would rather than refusing it as somebody else's mount.
-fn clear_rom_tmpfs(mounted: &HashSet<PathBuf>, t: &Path) -> bool {
+/// clear it the way absorb would rather than refusing it as somebody else's mount. Only an
+/// empty one, as absorb_rom_tmpfs requires: popping one with files detached what the module
+/// serves there and whiteouted the directory over it.
+fn clear_rom_tmpfs(mounted: &HashSet<PathBuf>, t: &Path) -> TmpfsClear {
     if still_mounted(t) {
         if let Some((true, n)) = read_mountinfo(MOUNTINFO)
             .ok()
             .and_then(|rows| ownership_of_with(&rows, t, true))
         {
+            if dir_is_empty(t) == Some(false) {
+                println!(
+                    "nomount: leaving the tmpfs over {} for absorb: it has files in it now",
+                    t.display()
+                );
+                return TmpfsClear::Kept;
+            }
             pop_owned_with(t, n, true);
             if still_mounted(t) {
                 eprintln!("nomount: {} kept its tmpfs after the unmount", t.display());
-                return false;
+                return TmpfsClear::Failed;
             }
         }
     }
-    crate::mount::unmount_before_serving(mounted, t)
+    if crate::mount::unmount_before_serving(mounted, t) {
+        TmpfsClear::Cleared
+    } else {
+        TmpfsClear::Failed
+    }
 }
 
 pub fn absorbed_pairs() -> Vec<(PathBuf, PathBuf)> {
@@ -899,9 +926,9 @@ fn prune_absorbed_record(early: bool) {
             if !is_skipped(src, t, &skips) {
                 return true;
             }
-            // del_any: an absorbed APK rule is scoped whenever apkscope is set, and a plain
-            // del cannot match it. Keep the row unless the rule is really gone.
-            if Nm::new().del_any(t).is_err() {
+            // Keep the row unless the rule is really gone. The boot pass does not re-serve an
+            // opted-out row, so finding nothing live here is the usual case.
+            if !release_rule(&Nm::new(), t) {
                 eprintln!(
                     "nomount: could not release {} - it stays live and recorded",
                     t.display()
@@ -930,6 +957,158 @@ fn prune_absorbed_record(early: bool) {
     if !released.is_empty() || !gone.is_empty() {
         set_absorbed_pairs(&kept);
     }
+}
+
+/// Deleted, or nothing was live there to delete. del_any, because an absorbed APK rule is
+/// scoped whenever apkscope is set and a plain del cannot match it.
+fn release_rule(nm: &Nm, t: &Path) -> bool {
+    if nm.del_any(t).is_ok() {
+        return true;
+    }
+    nm.list().is_ok_and(|l| !crate::nm::parse_list(&l).iter().any(|r| r.target == t))
+}
+
+/// When each recorded bind was last seen, kept apart from absorbed.list so an older Suite
+/// still reads that file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seen {
+    /// Boot id the module's bind was last seen in.
+    boot: String,
+    /// Late passes since then that did not see it.
+    misses: u32,
+    /// Boot id of the last late pass that counted a miss, so a boot counts once.
+    counted: String,
+}
+
+/// Late passes a recorded bind may go unseen before its rule and row are dropped.
+const SEEN_MISSES_MAX: u32 = 2;
+
+fn parse_seen(body: &str) -> HashMap<PathBuf, Seen> {
+    body.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let t = f.next()?;
+            let boot = f.next().unwrap_or_default().to_string();
+            let misses = f.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+            let counted = f.next().unwrap_or_default().to_string();
+            Some((PathBuf::from(t), Seen { boot, misses, counted }))
+        })
+        .collect()
+}
+
+fn seen_body(seen: &HashMap<PathBuf, Seen>) -> String {
+    let mut rows: Vec<_> = seen.iter().collect();
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let mut body = String::from(
+        "# <target>\\t<boot id its bind was last seen>\\t<late passes since>\\t<last boot counted>\n",
+    );
+    for (t, s) in rows {
+        body.push_str(&format!("{}\t{}\t{}\t{}\n", t.display(), s.boot, s.misses, s.counted));
+    }
+    body
+}
+
+fn read_seen() -> std::io::Result<HashMap<PathBuf, Seen>> {
+    match fs::read_to_string(ABSORBED_SEEN_LIST) {
+        Ok(s) => Ok(parse_seen(&s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn write_seen(seen: &HashMap<PathBuf, Seen>) {
+    if let Err(e) = crate::statefile::write_atomic(ABSORBED_SEEN_LIST, seen_body(seen)) {
+        eprintln!("nomount: could not record which absorbed binds were seen: {e:#}");
+    }
+}
+
+/// The module still makes these binds: stamp them with this boot.
+fn note_seen(targets: &[PathBuf]) {
+    if targets.is_empty() {
+        return;
+    }
+    let (Some(boot), Ok(mut seen)) = (boot_id(), read_seen()) else { return };
+    for t in targets {
+        seen.insert(t.clone(), Seen { boot: boot.clone(), ..Seen::default() });
+    }
+    write_seen(&seen);
+}
+
+/// Count this boot against every recorded bind it did not see, and return the targets
+/// that have gone unseen for SEEN_MISSES_MAX late passes. A row with no stamp yet starts
+/// its count now rather than expiring on its first judgement.
+fn judge_seen(
+    record: &[(PathBuf, PathBuf)],
+    seen: &mut HashMap<PathBuf, Seen>,
+    boot: &str,
+) -> Vec<PathBuf> {
+    seen.retain(|t, _| record.iter().any(|(r, _)| r == t));
+    let mut expired = Vec::new();
+    for (t, _) in record {
+        let s = seen.entry(t.clone()).or_default();
+        if s.boot.is_empty() {
+            *s = Seen { boot: boot.to_string(), ..Seen::default() };
+        }
+        if s.boot == boot {
+            s.misses = 0;
+            continue;
+        }
+        if s.counted != boot {
+            s.misses += 1;
+            s.counted = boot.to_string();
+        }
+        if s.misses >= SEEN_MISSES_MAX {
+            expired.push(t.clone());
+        }
+    }
+    expired
+}
+
+/// The last absorb pass of a boot: a recorded bind its module no longer makes stops being
+/// served. Without this a row lived as long as its source file did, so a module that
+/// stopped binding (a toggle turned off, a version check that now fails) or one outside
+/// /data/adb/modules that was disabled kept being served on every boot.
+fn expire_unseen(nm: &Nm) {
+    let Some(boot) = boot_id() else { return };
+    let (Ok(mut record), Ok(mut seen)) = (read_absorbed_pairs(), read_seen()) else { return };
+    let expired = judge_seen(&record, &mut seen, &boot);
+    let mut released: Vec<String> = Vec::new();
+    for t in &expired {
+        if !release_rule(nm, t) {
+            eprintln!("nomount: could not release {} - it stays live and recorded", t.display());
+            continue;
+        }
+        record.retain(|(r, _)| r != t);
+        seen.remove(t);
+        released.push(t.display().to_string());
+    }
+    if !released.is_empty() {
+        println!(
+            "released {} absorbed rule(s) whose module has not bound them for {SEEN_MISSES_MAX} \
+             boots: {}",
+            released.len(),
+            released.join(", ")
+        );
+        set_absorbed_pairs(&record);
+    }
+    write_seen(&seen);
+}
+
+/// Recorded rows whose bind is mounted right now, as recorded: a file bind, or a leaf of a
+/// directory bind absorb split into per-file rules.
+fn sighted(record: &[(PathBuf, PathBuf)], surveyed: &[Surveyed]) -> Vec<PathBuf> {
+    record
+        .iter()
+        .filter(|(t, s)| {
+            surveyed.iter().any(|b| {
+                t.strip_prefix(&b.target).is_ok_and(|rel| {
+                    if rel.as_os_str().is_empty() { b.source == *s } else { b.source.join(rel) == *s }
+                })
+            })
+        })
+        .map(|(t, _)| t.clone())
+        .collect()
 }
 
 fn module_on_disk(id: &str) -> bool {
@@ -1039,7 +1218,12 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
             .filter(|r| r.kind == crate::nm::LiveKind::Inject)
             .map(|r| (r.target, (r.source, r.deny)))
             .collect();
+    let (skips, _, skips_unreadable) = skip_list();
+    if skips_unreadable {
+        return (0, pairs.len() as u32);
+    }
     let (mut n, mut failed) = (0u32, 0u32);
+    let mut seen: Vec<PathBuf> = Vec::new();
     for (target, source) in pairs {
         if !source.exists() || !target.exists() {
             continue;
@@ -1059,8 +1243,12 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                 continue;
             }
         }
+        // Opted out since it was recorded: left to the module, and absorb drops the row.
+        if is_skipped(source, target, &skips) {
+            continue;
+        }
         // Recorded during a my_hookless trial that is now off: the module's own bind serves it.
-        if crate::mount::serve_mode(target) != crate::mount::Serve::Inject {
+        if reserve_mode(target) != crate::mount::Serve::Inject {
             continue;
         }
         let live = live_scoped.get(target);
@@ -1133,6 +1321,7 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                 failed += 1;
                 continue;
             }
+            seen.push(target.clone());
         }
         if let Some((_, live_deny)) = live {
             // Live, but with the wrong audience, and every skip check above has passed:
@@ -1176,6 +1365,7 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
             }
         }
     }
+    note_seen(&seen);
     (n, failed)
 }
 
@@ -1533,12 +1723,17 @@ fn current_apk_of(pkg: &str) -> Result<Option<PathBuf>> {
         .map(|p| PathBuf::from(p.trim())))
 }
 
+/// (updated, uninstalled): absorbed APK rules dropped because their app moved.
+///
+/// An updated app is dropped, not re-pointed. The patched APK was built for the version the
+/// module bound it over, and serving it at the new path put an old base next to the new
+/// version's splits, native libraries and dex, which the module's own version check refuses
+/// to do. The module binds again once that check passes, and absorb takes it over.
 pub fn refresh_app_apks(nm: &Nm) -> (u32, u32) {
-    let (mut repointed, mut stale) = (0u32, 0u32);
+    let (mut updated, mut stale) = (0u32, 0u32);
     let Ok(list) = nm.list() else { return (0, 0) };
     // Only the rules absorb recorded. Another writer's rule on an APK (Morphe's scoped
-    // one, a `vfs add --uid-excluded`) is that writer's to re-point, and re-adding it here
-    // under apkscope would drop its exclusion.
+    // one, a `vfs add --uid-excluded`) is that writer's to handle.
     let recorded: std::collections::HashMap<PathBuf, PathBuf> = match read_absorbed_pairs() {
         Ok(v) => v.into_iter().collect(),
         Err(e) => {
@@ -1550,20 +1745,8 @@ pub fn refresh_app_apks(nm: &Nm) -> (u32, u32) {
         }
     };
     let mut pm_failed = false;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut dropped: Vec<PathBuf> = Vec::new();
-    let rules = crate::nm::parse_list(&list);
-    let live: LiveMap = rules
-        .iter()
-        .filter(|r| r.uid == 0)
-        .filter_map(|r| r.source.clone().map(|s| (r.target.clone(), s)))
-        .collect();
-    let scopes: ScopeMap = rules
-        .iter()
-        .filter(|r| r.uid == 0)
-        .map(|r| (r.target.clone(), r.deny.clone()))
-        .collect();
-    for r in rules {
+    for r in crate::nm::parse_list(&list) {
         let Some(source) = r.source else { continue };
         let target = r.target.as_path();
         if !is_app_apk(target) || target.exists() {
@@ -1598,32 +1781,23 @@ pub fn refresh_app_apks(nm: &Nm) -> (u32, u32) {
                     now.display()
                 );
             }
-            Ok(Some(now))
-                if now != *target
-                    && now.file_name() != target.file_name() =>
-            {
-                eprintln!(
-                    "nomount: {pkg} moved to {}, but the recorded rule targets {} - `pm path` \
-                     only reports the base APK, so this split cannot be re-pointed \
-                     automatically; leaving the rule and its record alone",
-                    now.display(),
-                    target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                );
-            }
             Ok(Some(now)) if now != *target => {
-                if add_repointing(nm, &now, &source, &live, &scopes) {
-                    rewrite_absorbed_after_refresh(&[(target.to_path_buf(), now.clone())], &[]);
-                    let _ = nm.del_any(target);
-                    moved.push((target.to_path_buf(), now));
-                    repointed += 1;
-                } else {
+                if !release_rule(nm, target) {
                     eprintln!(
-                        "nomount: could not re-point {pkg} at {} -- leaving the old rule and its \
-                         record alone; {} is served the stock APK until this succeeds",
-                        now.display(),
-                        pkg
+                        "nomount: {pkg} was updated, but its absorbed rule on {} could not be \
+                         dropped - it keeps serving the old patched APK",
+                        target.display()
                     );
+                    continue;
                 }
+                println!(
+                    "nomount: {pkg} was updated (now {}): dropped its absorbed rule rather than \
+                     serve an APK patched for the old version; the module serves it again once \
+                     its own version check passes",
+                    now.display()
+                );
+                dropped.push(target.to_path_buf());
+                updated += 1;
             }
             Ok(_) => {
                 let _ = nm.del_any(target);
@@ -1632,10 +1806,10 @@ pub fn refresh_app_apks(nm: &Nm) -> (u32, u32) {
             }
         }
     }
-    if !moved.is_empty() || !dropped.is_empty() {
-        rewrite_absorbed_after_refresh(&moved, &dropped);
+    if !dropped.is_empty() {
+        rewrite_absorbed_after_refresh(&[], &dropped);
     }
-    (repointed, stale)
+    (updated, stale)
 }
 
 fn rewrite_absorbed_after_refresh(moved: &[(PathBuf, PathBuf)], dropped: &[PathBuf]) {
@@ -2114,6 +2288,10 @@ pub fn reapply_tmpfs_whiteouts(
             return (0, 1);
         }
     };
+    let (skips, _, skips_unreadable) = skip_list();
+    if skips_unreadable {
+        return (0, record.len() as u32);
+    }
     let mut failed = 0u32;
     let boot = boot_id();
     let mut restamped = false;
@@ -2123,10 +2301,19 @@ pub fn reapply_tmpfs_whiteouts(
             eprintln!("nomount: skipping invalid ROM-tmpfs entry {}", t.display());
             continue;
         }
-        let remade = still_mounted(&t);
-        if !clear_rom_tmpfs(mounted, &t) {
-            failed += 1;
+        // Opted out since it was recorded. Left mounted and unstamped, so absorb releases
+        // the row, or expires it once the module stops mounting there.
+        if is_skipped(Path::new("/"), &t, &skips) {
             continue;
+        }
+        let remade = still_mounted(&t);
+        match clear_rom_tmpfs(mounted, &t) {
+            TmpfsClear::Cleared => {}
+            TmpfsClear::Kept => continue,
+            TmpfsClear::Failed => {
+                failed += 1;
+                continue;
+            }
         }
         if let (true, Some(b)) = (remade, boot.as_deref()) {
             restamped |= restamp_tmpfs_hide(e, b);
@@ -2346,7 +2533,7 @@ fn merge_absorbed(all: &mut Vec<(PathBuf, PathBuf)>, fresh: Vec<(PathBuf, PathBu
     }
 }
 
-pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> {
+pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) -> Result<()> {
     let _pass = if dry_run { None } else { crate::mount::pass_lock() };
     let nm = Nm::new();
     let engine_v = nm
@@ -2376,13 +2563,20 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> 
         if reserved > 0 {
             println!("re-served {reserved} recorded APK rule(s)");
         }
-        let (repointed, stale) = refresh_app_apks(&nm);
-        if repointed > 0 || stale > 0 {
-            println!("refreshed {repointed} app APK rule(s), dropped {stale} for an uninstalled app");
+        let (updated, stale) = refresh_app_apks(&nm);
+        if updated > 0 || stale > 0 {
+            println!(
+                "dropped {updated} APK rule(s) for an updated app, {stale} for an uninstalled app"
+            );
         }
     }
     let tmpfs = absorb_rom_tmpfs(dry_run, early);
     let surveyed = survey()?;
+    if !dry_run {
+        if let Ok(record) = read_absorbed_pairs() {
+            note_seen(&sighted(&record, &surveyed));
+        }
+    }
     let rows = read_mountinfo(MOUNTINFO).unwrap_or_default();
     let aliases = mount_aliases(&rows);
     // tmpfs.failed is already reported in the summary's failed total, and it does NOT mean the
@@ -2821,6 +3015,9 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool) -> Result<()> 
              empty read here would delete every recorded rule. {rules} rule(s) from this pass \
              are unrecorded until the next successful absorb"
         ),
+    }
+    if late && !dry_run {
+        expire_unseen(&nm);
     }
 
     let leaks = if leaking > 0 {
@@ -4211,5 +4408,76 @@ mod tests {
         assert!(!body.contains(victim));
         let back = parse_tmpfs_record(&body);
         assert_eq!(back, vec![row(ok)]);
+    }
+
+    #[test]
+    fn an_absorbed_apk_is_served_although_data_is_not_a_partition() {
+        let apk = Path::new("/data/app/~~x==/com.google.android.youtube-y==/base.apk");
+        assert_ne!(crate::mount::serve_mode(apk), crate::mount::Serve::Inject);
+        assert_eq!(reserve_mode(apk), crate::mount::Serve::Inject);
+        assert_eq!(
+            reserve_mode(Path::new("/data/local/tmp/x")),
+            crate::mount::serve_mode(Path::new("/data/local/tmp/x"))
+        );
+        assert_eq!(reserve_mode(Path::new("/system/etc/hosts")), crate::mount::Serve::Inject);
+    }
+
+    #[test]
+    fn a_bind_unseen_for_two_late_passes_expires_and_a_boot_counts_once() {
+        let t = PathBuf::from("/system/etc/foo");
+        let record = vec![(t.clone(), PathBuf::from("/data/adb/modules/X/system/etc/foo"))];
+        let mut seen: HashMap<PathBuf, Seen> = HashMap::new();
+        assert!(judge_seen(&record, &mut seen, "b1").is_empty(), "first judgement only stamps");
+        assert_eq!(seen[&t].boot, "b1");
+        assert!(judge_seen(&record, &mut seen, "b2").is_empty());
+        assert!(judge_seen(&record, &mut seen, "b2").is_empty(), "a boot counts once");
+        assert_eq!(seen[&t].misses, 1);
+        assert_eq!(judge_seen(&record, &mut seen, "b3"), vec![t.clone()]);
+    }
+
+    #[test]
+    fn a_sighting_resets_the_count_and_rows_off_the_record_are_forgotten() {
+        let t = PathBuf::from("/system/etc/foo");
+        let record = vec![(t.clone(), PathBuf::from("/data/adb/x/foo"))];
+        let mut seen: HashMap<PathBuf, Seen> = HashMap::from([
+            (t.clone(), Seen { boot: "b3".into(), misses: 1, counted: "b2".into() }),
+            (PathBuf::from("/system/gone"), Seen::default()),
+        ]);
+        assert!(judge_seen(&record, &mut seen, "b3").is_empty());
+        assert_eq!(seen[&t].misses, 0);
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn the_seen_record_round_trips() {
+        let seen: HashMap<PathBuf, Seen> = HashMap::from([(
+            PathBuf::from("/data/app/~~a==/p-b==/base.apk"),
+            Seen { boot: "1f-2e".into(), misses: 1, counted: "3d".into() },
+        )]);
+        assert_eq!(parse_seen(&seen_body(&seen)), seen);
+        assert_eq!(parse_seen("/system/x\n")[Path::new("/system/x")], Seen::default());
+    }
+
+    #[test]
+    fn a_recorded_row_is_sighted_by_its_file_bind_or_its_directory_bind() {
+        let surveyed = |t: &str, s: &str| Surveyed {
+            target: t.into(),
+            source: s.into(),
+            disposition: Disposition::Absorb,
+        };
+        let record = vec![
+            (PathBuf::from("/system/etc/a"), PathBuf::from("/data/adb/modules/X/system/etc/a")),
+            (PathBuf::from("/system/fonts/b.ttf"), PathBuf::from("/data/adb/modules/Y/fonts/b.ttf")),
+            (PathBuf::from("/system/etc/c"), PathBuf::from("/data/adb/modules/X/system/etc/c")),
+        ];
+        let binds = [
+            surveyed("/system/etc/a", "/data/adb/modules/X/system/etc/a"),
+            surveyed("/system/fonts", "/data/adb/modules/Y/fonts"),
+            surveyed("/system/etc/c", "/data/adb/modules/Z/c"),
+        ];
+        assert_eq!(
+            sighted(&record, &binds),
+            vec![PathBuf::from("/system/etc/a"), PathBuf::from("/system/fonts/b.ttf")]
+        );
     }
 }

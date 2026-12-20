@@ -333,7 +333,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         else
             nmlog "late reload pass: $(_rl_summary "$_rl2_all")"
         fi
-        _ab2_all=$(nmto 90 "$BIN" absorb 2>&1)
+        _ab2_all=$(nmto 90 "$BIN" absorb --late 2>&1)
         _ab2_rc=$?
         nmlog_absorb_notes "$_ab2_all"
         _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)
