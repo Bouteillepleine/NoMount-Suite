@@ -82,7 +82,7 @@ nm_lkm_build_of() {
 # in as SHN_ABS. simplify_symbols() only version-checks SHN_UNDEF symbols, so a
 # pre-resolved one skips check_version() entirely. ksud insmod does the same two
 # things. What is left is the module's own module_layout CRC (the only row the
-# 6.12 and 6.18 modules carry) and, on 6.6+, the size of struct module.
+# 6.12 module carries, absent from the 6.18 one) and, on 6.6+, the size of struct module.
 #
 # On a stock GKI kernel that is the ONLY way in: 7 to 51 of each module's imports
 # are outside the KMI symbol list (lkm/kmi-imports/), so plain insmod stops at
