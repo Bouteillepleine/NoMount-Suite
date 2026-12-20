@@ -5,6 +5,7 @@
 : "${NM_LKM_BL_SWITCH:=/data/adb/nomount/lkm-bl}"
 : "${NM_LKM_KALLSYMS:=/proc/kallsyms}"
 : "${NM_LKM_KPTR:=/proc/sys/kernel/kptr_restrict}"
+: "${NM_LKM_SYSMOD:=/sys/module/nomount}"
 NM_LKM_SOURCE=
 NM_LKM_NOMATCH=
 
@@ -44,7 +45,7 @@ nm_lkm_echo() {
 nm_lkm_kernel_reason() {
 	command -v dmesg >/dev/null 2>&1 || return 0
 	dmesg 2>/dev/null |
-		grep -E 'nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected)|module nomount: ' |
+		grep -E 'nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|module is already loaded)|module nomount: ' |
 		tail -n 3 | sed 's/^\(\[[^]]*\] *\)*//'
 }
 
@@ -206,6 +207,13 @@ nm_lkm_retire_kept() {
 
 nm_lkm_load_best() {
 	_dir="$1"
+	# A built-in nomount holds /sys/module/nomount (no initstate, unlike a loaded one), and the
+	# kernel refuses any module of that name with EINVAL.
+	if [ -d "$NM_LKM_SYSMOD" ] && [ ! -e "$NM_LKM_SYSMOD/initstate" ]; then
+		# shellcheck disable=SC2034  # read by lib.sh and customize.sh
+		NM_LKM_NOMATCH=builtin
+		return 1
+	fi
 	_kver=$(nm_lkm_kver)
 	_akver=$(nm_lkm_akver)
 	_exact="$_dir/nomount-${_akver}-${_kver}.ko"

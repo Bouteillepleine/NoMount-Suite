@@ -254,6 +254,10 @@ if [ -x "$_nm" ]; then
             ui_print "! Flash 01_NoMount-Module-LKM from the same release - it"
             ui_print "! carries a module per KMI - or drop a matching one at"
             ui_print "! /data/adb/nomount/nomount.ko."
+        elif [ "${NM_LKM_NOMATCH:-}" = builtin ]; then
+            ui_print "! Another NoMount engine is built into this kernel, the"
+            ui_print "! Suite's engine can't load beside it. Use a kernel"
+            ui_print "! built without it."
         elif [ "${NM_LKM_NOMATCH:-}" = 1 ]; then
             ui_print "! This zip carries no engine module for this kernel's"
             ui_print "! KMI. Use a kernel with NoMount built in and the 00_"

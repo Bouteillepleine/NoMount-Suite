@@ -422,6 +422,8 @@ nm_lkm_boot_load() {
     elif [ "$_lrc" = 2 ]; then
         nmlog "⚠ engine module loaded from ${NM_LKM_SOURCE:-?} but $NM_BIN did not answer - the ENGINE IS UP; the probe binary is missing, built for another ABI, or not executable. Do not reflash the kernel."
         nm_lkm_prune "$MODDIR/lkm"
+    elif [ "${NM_LKM_NOMATCH:-}" = builtin ]; then
+        nmlog "⛔ another NoMount engine is built into this kernel, the Suite's engine can't load beside it - nothing will be injected this boot. Use a kernel built without it."
     elif [ "${NM_LKM_NOMATCH:-}" = pruned ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
         nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the 01_ zip."
     elif [ "${NM_LKM_NOMATCH:-}" = 1 ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
