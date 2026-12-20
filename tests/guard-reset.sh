@@ -174,7 +174,9 @@ nm_watch_state_reset
 check "watcher locks from this kernel boot are kept" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "kept"
 echo "boot-next-$$" > "$NM_BOOT_ID"; nm_watch_state_reset
 check "  and an earlier boot's are cleared" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "gone"
-cp "$(command -v sleep)" "$WORK/inotifyd"
+# A real binary: under busybox `command -v sleep` names the applet, not a file.
+for _sl in /bin/sleep /usr/bin/sleep; do [ -x "$_sl" ] && break; done
+cp "$_sl" "$WORK/inotifyd"
 "$WORK/inotifyd" 30 & w1=$!
 sleep 30 & w2=$!
 fresh; boot foreground; echo "$(cat "$NM_BOOT_ID") $w1 $w2" > "$NMDIR/.watchers"
@@ -186,7 +188,7 @@ check "  and nothing that is not inotifyd" "$(kill -0 "$w2" 2>/dev/null && echo 
 echo "boot-old-$$ $w1" > "$NMDIR/.watchers"; nm_watchers_stop
 check "  and no pid recorded in an earlier kernel boot" "$(kill -0 "$w1" 2>/dev/null && echo alive || echo stopped)" "alive"
 kill "$w1" "$w2" 2>/dev/null
-unset w1 w2
+unset w1 w2 _sl
 
 echo
 echo "absorb on a boot whose mount pass never ran"
