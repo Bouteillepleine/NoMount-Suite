@@ -407,6 +407,10 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     let installed = if early { None } else { blocklist::installed_packages() };
     let installed_known = installed.is_some();
     let installed = installed.unwrap_or_default();
+    // The early pass may read packages.list for globs, to hide and never to un-hide. Leaning
+    // on the mirror alone missed what it lacks: an exact entry unblocked while a glob still
+    // covers it (both share the package's key), or a glob that came in by `config import`.
+    let early_pool = if early { blocklist::installed_packages() } else { None };
     let mut can_retire =
         may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known;
     if !early && !installed_known {
@@ -465,10 +469,12 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
 
     for e in &entries {
         if blocklist::is_pattern(e) {
-            if early {
-                continue;
-            }
-            match blocklist::expand(e, &installed) {
+            let pool = match (early, &early_pool) {
+                (false, _) => installed.as_slice(),
+                (true, Some(p)) => p.as_slice(),
+                (true, None) => continue,
+            };
+            match blocklist::expand(e, pool) {
                 Ok(hits) => {
                     if hits.is_empty() {
                         rep.skipped += 1;
@@ -1369,6 +1375,8 @@ mod tests {
             "if follows_denylist(follow_ksu, early) {",
             "if mirror_feeds_desired(early, list_known) {",
             "if !list_known && cache_known {",
+            "let early_pool = if early { blocklist::installed_packages() } else { None };",
+            "(true, Some(p)) => p.as_slice(),",
         ] {
             assert!(body.contains(needle), "reapply_blocklist lost: {needle}");
         }

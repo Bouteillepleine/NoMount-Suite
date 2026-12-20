@@ -163,9 +163,19 @@ pub fn resolve_appid_list_in(spec: &str, installed: &[(String, u32)]) -> Result<
     Ok(out)
 }
 
+/// An SDK-sandbox uid (appid 20000-29999) counts as its app, as nm_appid_of maps it: stored
+/// as typed, `uid block 20397` hid app 10397 while every later comparison missed it.
 pub fn appid(uid: u32) -> u32 {
-    uid % PER_USER_RANGE
+    let a = uid % PER_USER_RANGE;
+    if (SDK_SANDBOX_START..=SDK_SANDBOX_END).contains(&a) {
+        a - (SDK_SANDBOX_START - FIRST_APP_APPID)
+    } else {
+        a
+    }
 }
+
+const SDK_SANDBOX_START: u32 = 20_000;
+const SDK_SANDBOX_END: u32 = 29_999;
 
 pub fn redact_hide_list() -> bool {
     std::env::var_os("NM_REDACT_HIDE_LIST").is_some()
@@ -942,6 +952,10 @@ me.garfieldhan.holmes 10471 0 /data/user/0/me.garfieldhan.holmes default 3003 0 
         assert_eq!(appid(1_010_471), 10471);
         assert_eq!(appid(99_020), 99_020);
         assert_eq!(appid(2000), 2000);
+        assert_eq!(appid(20397), 10397, "an SDK-sandbox uid is its app");
+        assert_eq!(appid(1_020_397), 10397);
+        assert_eq!(appid(19_999), 19_999);
+        assert_eq!(appid(30_000), 30_000);
     }
 
     #[test]
