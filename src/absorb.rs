@@ -1072,6 +1072,9 @@ fn judge_seen(
 fn expire_unseen(nm: &Nm) {
     let Some(boot) = boot_id() else { return };
     let (Ok(mut record), Ok(mut seen)) = (read_absorbed_pairs(), read_seen()) else { return };
+    if record.is_empty() && seen.is_empty() {
+        return;
+    }
     let expired = judge_seen(&record, &mut seen, &boot);
     let mut released: Vec<String> = Vec::new();
     for t in &expired {
@@ -2775,6 +2778,10 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
                 "nomount absorb: nothing to absorb, but {n} foreign mount(s) remain, \
                  plus {d} more left by design - the posture is not clean"
             ),
+        }
+        // Here too: a module that stopped binding is exactly what leaves nothing to absorb.
+        if late && !dry_run {
+            expire_unseen(&nm);
         }
         return Ok(());
     }
