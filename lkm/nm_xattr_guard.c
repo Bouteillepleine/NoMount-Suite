@@ -22,6 +22,7 @@
 #include "nm_hide.h"
 #include "nm_xattr_guard.h"
 #include "nm_engine.h"
+#include "nm_ghost_probes.h"
 
 struct nm_xg_ctx {
 	bool hidden;
@@ -69,6 +70,29 @@ static struct kretprobe nm_xg_krp = {
 
 static bool nm_xg_armed;
 
+/* Before 5.12 vfs_getxattr() is a one-line wrapper that clang folds into getxattr(), which
+ * then calls __vfs_getxattr() itself: the exported copy is still there to probe, and no
+ * syscall goes through it. Unknown when kallsyms has none of the callers. */
+static bool nm_xg_reached(void)
+{
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
+	static const char * const hosts[] = { "getxattr", "path_getxattr", "__arm64_sys_fgetxattr" };
+	static const char * const callee[] = { "vfs_getxattr" };
+	unsigned long at;
+	bool seen = false;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(hosts); i++) {
+		if (nm_gp_reaches(hosts[i], callee, 1, &at) & 1)
+			return true;
+		seen |= at != 0;
+	}
+	return !seen;
+#else
+	return true;
+#endif
+}
+
 int nm_xattr_guard_init(void)
 {
 	int rc = register_kretprobe(&nm_xg_krp);
@@ -80,7 +104,11 @@ int nm_xattr_guard_init(void)
 		return rc;
 	}
 	nm_xg_armed = true;
-	nm_say("nomount: xattr guard active\n");
+	if (!nm_xg_reached())
+		pr_warn("nomount: xattr guard: vfs_getxattr is inlined into the getxattr syscalls on "
+			"this kernel: fgetxattr on an fd to a hidden file still answers security.*.\n");
+	else
+		nm_say("nomount: xattr guard active\n");
 	return 0;
 }
 

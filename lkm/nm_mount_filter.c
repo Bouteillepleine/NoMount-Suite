@@ -316,7 +316,8 @@ static bool nm_mf_layout_ok(void)
 /* Where the statmount arms act, read from the code. Each host kallsyms has is a range
  * for the statfs arm; in a listmount host, the reachability calls after its one
  * security_sb_statfs() call are the loop's. Returns which loop arms have a site. */
-static unsigned int nm_mf_find_sites(bool *all_sites)
+static unsigned int nm_mf_find_sites(bool *all_sites, int *statfs_hosts, int *statmount_read,
+				     int *statmount_statfs)
 {
 	static const char * const hosts[] = {
 		"__arm64_sys_listmount", "__do_sys_listmount", "do_listmount",
@@ -327,6 +328,7 @@ static unsigned int nm_mf_find_sites(bool *all_sites)
 	size_t h, k;
 
 	*all_sites = false;
+	*statfs_hosts = *statmount_read = *statmount_statfs = 0;
 	for (h = 0; h < ARRAY_SIZE(hosts) && nm_mf_nhost < NM_MF_HOSTS; h++) {
 		unsigned long at, size, statfs[2], site[NM_MF_SITES];
 		int nf, ns, i;
@@ -335,9 +337,13 @@ static unsigned int nm_mf_find_sites(bool *all_sites)
 			continue;
 		nm_mf_host[nm_mf_nhost][0] = at;
 		nm_mf_host[nm_mf_nhost++][1] = size;
-		if (h >= 3)
-			continue;
 		nf = nm_gp_sites(hosts[h], "security_sb_statfs", statfs, ARRAY_SIZE(statfs));
+		*statfs_hosts += nf != 0;
+		if (h >= 3) {
+			*statmount_read += 1;
+			*statmount_statfs += nf != 0;
+			continue;
+		}
 		for (k = 0; k < ARRAY_SIZE(reach); k++) {
 			ns = nm_gp_sites(hosts[h], reach[k], site, ARRAY_SIZE(site));
 			for (i = 0; i < ns; i++) {
@@ -364,9 +370,14 @@ int nm_mount_filter_init(void)
 	/* A LINUX_VERSION_CODE test would miss a backport into an older GKI. */
 	if (nm_oot_lookup_opt("__arm64_sys_statmount")) {
 		bool all_sites;
-		unsigned int loop = nm_mf_find_sites(&all_sites);
+		int statfs_hosts, sm_read, sm_statfs;
+		unsigned int loop = nm_mf_find_sites(&all_sites, &statfs_hosts, &sm_read, &sm_statfs);
 
-		want[NM_MF_STATFS] = nm_mf_nhost > 0;
+		/* The probe acts on calls from these hosts only, so it needs one that makes them. */
+		want[NM_MF_STATFS] = statfs_hosts > 0;
+		if (sm_read && !sm_statfs)
+			pr_warn("nomount: mount filter: security_sb_statfs is inlined into statmount(2) "
+				"on this kernel: %s.\n", nm_mf_surface[NM_MF_STATFS]);
 		if (loop && !nm_mf_layout_ok()) {
 			pr_warn("nomount: mount filter: struct mount is not laid out as expected, "
 				"listmount(2) loop staying visible.\n");

@@ -85,10 +85,13 @@ int nm_rd_arm(struct nm_rd *rd)
 	rd->orig = rd->at ? rd->at : nm_oot_lookup_opt(rd->sym);
 	if (!rd->orig)
 		return -ENOENT;
-	if (!nm_bl_arm(rd)) {
+	rc = nm_bl_arm(rd);
+	if (rc >= 0) {
 		rd->bl = true;
 		rd->armed = true;
-		return 0;
+		/* > 0: some call sites stay on bl after a failed patch; a kprobe covers the rest. */
+		if (!rc)
+			return 0;
 	}
 	memset(&rd->kp, 0, sizeof(rd->kp));
 	if (rd->at)
@@ -103,6 +106,7 @@ int nm_rd_arm(struct nm_rd *rd)
 		unregister_kprobe(&rd->kp);
 		return -EFAULT;
 	}
+	rd->kp_on = true;
 	rd->armed = true;
 	return 0;
 }
@@ -112,10 +116,12 @@ void nm_rd_disarm(struct nm_rd *rd)
 	if (!rd->armed)
 		return;
 	rd->armed = false;
+	if (rd->kp_on) {
+		rd->kp_on = false;
+		unregister_kprobe(&rd->kp);
+	}
 	if (rd->bl) {
 		rd->bl = false;
 		nm_bl_disarm(rd);
-		return;
 	}
-	unregister_kprobe(&rd->kp);
 }
