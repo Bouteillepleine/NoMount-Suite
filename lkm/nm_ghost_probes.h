@@ -16,6 +16,11 @@ unsigned long nm_gp_calls(const char *host, const char * const *names, size_t n,
 unsigned long nm_gp_reaches(const char *host, const char * const *names, size_t n,
 			    unsigned long *start);
 
+/* host's address and size, as nm_gp_calls() reads it; init only. */
+int nm_gp_range(const char *host, unsigned long *start, unsigned long *size);
+/* The addresses of host's bl instructions to callee, in order: how many, or -E2BIG past max. */
+int nm_gp_sites(const char *host, const char *callee, unsigned long *sites, int max);
+
 /* ghost.c's path buffer: allocated before any guard arms, freed after they are gone. */
 int ghost_pathbuf_init(void);
 void ghost_pathbuf_exit(void);

@@ -1029,6 +1029,130 @@ static void mountinfo_check(void)
 	    !plain && n == FLOOD_THREADS && tries && !leaks ? "ok" : "bad", plain, n, leaks, tries);
 }
 
+/* statmount(2) and listmount(2), 6.8+, read the mount tree without the three procfs
+ * handlers, so they must agree with mountinfo on their own: the /tmp/bm binds are absent
+ * from listmount, and every id in the namespace's range that this uid was not given
+ * answers statmount and listmount ENOENT, as an unused id does, never EPERM. Root's
+ * view is taken before the uid change. Raw syscalls with the uapi structs copied. */
+#define SM_NR_STATMOUNT 457
+#define SM_NR_LISTMOUNT 458
+#define SM_LSMT_ROOT (~0ULL)
+#define SM_MNT_POINT 0x10
+#define SM_IDS 1024
+
+struct sm_req {
+	unsigned int size, spare;
+	unsigned long long mnt_id, param;
+};
+
+struct sm_buf {
+	unsigned int size, opts;
+	unsigned long long mask;
+	unsigned int dev_major, dev_minor;
+	unsigned long long magic;
+	unsigned int sb_flags, fs_type;
+	unsigned long long mnt_id, parent_id;
+	unsigned int id_old, parent_id_old;
+	unsigned long long attr, propagation, peer_group, master, propagate_from;
+	unsigned int mnt_root, mnt_point;
+	unsigned long long ns_id, spare2[49];
+	char str[512];
+};
+
+static unsigned long long sm_root_ids[SM_IDS], sm_bind_ids[MI_BINDS];
+static long sm_nroot = -1, sm_root_errno, sm_nbind;
+
+static long sm_list(unsigned long long parent, unsigned long long *ids, size_t nr)
+{
+	struct sm_req r = { .size = 24, .mnt_id = parent };
+
+	return syscall(SM_NR_LISTMOUNT, &r, ids, nr, 0);
+}
+
+static long sm_stat(unsigned long long id, struct sm_buf *b)
+{
+	struct sm_req r = { .size = 24, .mnt_id = id, .param = SM_MNT_POINT };
+
+	return syscall(SM_NR_STATMOUNT, &r, b, sizeof(*b), 0);
+}
+
+static void statmount_root_scan(void)
+{
+	static struct sm_buf b;
+	long i;
+
+	sm_nroot = sm_list(SM_LSMT_ROOT, sm_root_ids, SM_IDS);
+	if (sm_nroot < 0) {
+		sm_root_errno = errno;
+		return;
+	}
+	for (i = 0; i < sm_nroot && sm_nbind < MI_BINDS; i++)
+		if (sm_stat(sm_root_ids[i], &b) >= 0 && b.mnt_point &&
+		    !strncmp(b.str + b.mnt_point, "/tmp/bm/", 8))
+			sm_bind_ids[sm_nbind++] = sm_root_ids[i];
+}
+
+static int sm_has(const unsigned long long *ids, long n, unsigned long long id)
+{
+	long i;
+
+	for (i = 0; i < n; i++)
+		if (ids[i] == id)
+			return 1;
+	return 0;
+}
+
+static void statmount_check(void)
+{
+	static unsigned long long ids[SM_IDS], one[1];
+	static struct sm_buf b;
+	unsigned long long lo = ~0ULL, hi = 0, id;
+	long n, i, binds = 0, swept = 0, bad = 0, ctl_stat, ctl_list, mi = 0;
+	int first_errno = 0;
+	char line[512];
+	FILE *f;
+
+	if (sm_nroot < 0) {
+		say("%s statmount_hidden listmount as root: %s", sm_root_errno == ENOSYS ? "ok" : "bad",
+		    sm_root_errno == ENOSYS ? "ENOSYS, this kernel has no listmount" : strerror(sm_root_errno));
+		return;
+	}
+	n = sm_list(SM_LSMT_ROOT, ids, SM_IDS);
+	if (n < 0) {
+		say("bad statmount_hidden listmount: %s", strerror(errno));
+		return;
+	}
+	for (i = 0; i < n; i++)
+		binds += sm_has(sm_bind_ids, sm_nbind, ids[i]);
+	for (i = 0; i < sm_nroot; i++) {
+		lo = sm_root_ids[i] < lo ? sm_root_ids[i] : lo;
+		hi = sm_root_ids[i] > hi ? sm_root_ids[i] : hi;
+	}
+	for (id = lo; id <= hi && hi - lo < 100000; id++) {
+		if (sm_has(ids, n, id))
+			continue;
+		swept++;
+		if (sm_stat(id, &b) >= 0 || errno != ENOENT ||
+		    sm_list(id, one, 1) >= 0 || errno != ENOENT) {
+			if (!bad++)
+				first_errno = errno;
+		}
+	}
+	/* The root mount: still there to this uid, so nothing visible is over-hidden. */
+	ctl_stat = n ? sm_stat(ids[0], &b) : -1;
+	ctl_list = n ? sm_list(ids[0], one, 1) : -1;
+	f = fopen("/proc/self/mountinfo", "re");
+	while (f && fgets(line, sizeof(line), f))
+		mi += strchr(line, '\n') != NULL;
+	if (f)
+		fclose(f);
+	say("%s statmount_hidden root %ld mounts with %ld binds, this uid %ld with %ld binds, mountinfo %ld lines; "
+	    "%ld ids not given, %ld not ENOENT (first errno %d); visible mount statmount %ld listmount %ld",
+	    sm_nbind && !binds && n <= sm_nroot - sm_nbind && n == mi && swept >= sm_nbind && !bad &&
+	    ctl_stat >= 0 && ctl_list >= 0 ? "ok" : "bad",
+	    sm_nroot, sm_nbind, n, binds, mi, swept, bad, first_errno, ctl_stat, ctl_list);
+}
+
 static int map_link(void *at, char *out, size_t outsz)
 {
 	char p[96];
@@ -1197,6 +1321,7 @@ static void hidden_ghost_checks(void)
 	ghost_rows_check();
 	flood_check();
 	mountinfo_check();
+	statmount_check();
 }
 
 /* What a uid on the hide list sees, from a child that has dropped to it. */
@@ -1444,6 +1569,8 @@ static void hidden_checks(int builtin)
 
 		close(p[0]);
 		dup2(p[1], 1);
+		if (!builtin)
+			statmount_root_scan();
 		if (setresgid(HIDDEN_UID, HIDDEN_UID, HIDDEN_UID) || setresuid(HIDDEN_UID, HIDDEN_UID, HIDDEN_UID)) {
 			say("NMSMOKE FAIL hidden_setuid: %s", strerror(errno));
 			_exit(1);
@@ -1598,6 +1725,7 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "ghost_rows_hidden",
 					builtin ? NULL : "flood_hidden",
 					builtin ? NULL : "mountinfo_hidden",
+					builtin ? NULL : "statmount_hidden",
 					builtin ? NULL : "prio_conceal_hidden",
 					builtin ? NULL : "abstract_sock_hidden" };
 		unsigned int i;

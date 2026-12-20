@@ -1081,6 +1081,39 @@ unsigned long nm_gp_reaches(const char *host, const char * const *names, size_t 
 	return nm_gp_scan(host, names, n, start, true);
 }
 
+int nm_gp_range(const char *host, unsigned long *start, unsigned long *size)
+{
+	unsigned long at = nm_gp_sym_addr(host), off;
+
+	if (!at || !nm_gp_sym_is(at, host, &off, size) || off > at || *size > SZ_64K)
+		return -ENOENT;
+	*start = at - off;
+	return 0;
+}
+
+int nm_gp_sites(const char *host, const char *callee, unsigned long *sites, int max)
+{
+	unsigned long at, size, pc, off, sz;
+	int n = 0;
+
+	if (nm_gp_range(host, &at, &size))
+		return 0;
+	for (pc = at; pc + 4 <= at + size; pc += 4) {
+		u32 insn = le32_to_cpu(*(const __le32 *)pc);
+		unsigned long to;
+
+		if ((insn & 0xfc000000) != 0x94000000)
+			continue;
+		to = pc + (long)sign_extend32((insn & 0x03ffffff) << 2, 27);
+		if (!nm_gp_sym_is(to, callee, &off, &sz) || off)
+			continue;
+		if (n == max)
+			return -E2BIG;
+		sites[n++] = pc;
+	}
+	return n;
+}
+
 /* Does any of hosts[] call or tail-call callee's out-of-line copy? */
 static bool nm_gp_reached(const char * const *hosts, size_t n, const char *callee)
 {

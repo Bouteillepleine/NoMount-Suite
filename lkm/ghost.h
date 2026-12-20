@@ -6,6 +6,7 @@
 
 struct path;
 struct vfsmount;
+struct dentry;
 
 bool ghost_hidden_path(const struct path *path);
 /* ghost_name_ignorable() has no caller in EITHER tree any more. nm_gp_open_entry()
@@ -20,6 +21,7 @@ bool ghost_hidden_name(const char *name);
 bool ghost_hidden_parent(const char *name);
 bool ghost_hidden_prefix(const char *name, size_t len);
 bool ghost_hidden_mount(struct vfsmount *mnt);
+bool ghost_hidden_root(struct dentry *root);
 
 bool ghost_abstract_hidden(const char *name, int len);
 bool ghost_uid_concealed(u32 uid);

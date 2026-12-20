@@ -41,54 +41,22 @@
 #include <linux/cred.h>
 #include <linux/string.h>
 #include <linux/err.h>
+#include <linux/fs_struct.h>
+#include <linux/path.h>
+#include <linux/sched.h>
+#include <linux/uaccess.h>
 
 #include "nm_hide.h"
 #include "nm_mount_filter.h"
 #include "nm_oot.h"
 #include "nm_redirect.h"
 #include "nm_engine.h"
+#include "nm_ghost_probes.h"
 #include "ghost.h"
-
-/* nm_uid_blocked() -- the engine's own "do we hide from this caller" predicate, the
- * same one the in-tree _ghost guard consults. It lives in nomount.c, which is part of
- * this module, so this is a direct call and not a weak companion hook. Declared in
- * nm_engine.h with the other two engine symbols, and pinned there; it used to be
- * hand-declared here, which no build could have caught going wrong. */
-
-/* Long enough for a module bind root with room to spare. A path that does not
- * fit fails open -- the line stays visible, which is the pre-filter status quo
- * and never worse than it. */
-#define NM_MF_PATH_MAX 256
-
-/* A bind out of the userdata f2fs renders as /adb/modules/... because that
- * filesystem's root is presented at /data; /data/adb/modules/ covers layouts that
- * render it in full. Whether matching those two spellings can over-hide depends on
- * what the dentry is: see nm_mf_reach_pre(), now the only caller.
- *
- * Deliberately NOT shared with the mountinfo handlers any more -- they go through
- * ghost_hidden_mount(), which consults the live rule table as well. This one stays
- * local because is_path_reachable() hands it a dentry, not a vfsmount, and because
- * over-hiding there has a different cost: a reachability answer is not a line in a
- * file, it is a decision the VFS acts on. Only the two spellings, on purpose. */
-static bool nm_mf_dentry_module_rooted(struct dentry *dentry)
-{
-	char buf[NM_MF_PATH_MAX];
-	char *p;
-
-	if (!dentry)
-		return false;
-
-	p = dentry_path_raw(dentry, buf, sizeof(buf));
-	if (IS_ERR(p))
-		return false;
-
-	return !strncmp(p, "/adb/modules/", 13) ||
-	       !strncmp(p, "/data/adb/modules/", 18);
-}
 
 /* ghost_hidden_mount(), not a second copy of the matcher here.
  *
- * There used to be an nm_mf_module_rooted() wrapping the helper above, testing the two
+ * There used to be an nm_mf_module_rooted() wrapping a local helper, testing the two
  * hardcoded spellings and nothing else. ghost_hidden_mount() already has that predicate
  * AND consults the live ghost rule table, which is the documented mechanism for adding a
  * further bind root at runtime without a kernel change -- so a root an operator put in
@@ -108,8 +76,8 @@ static bool nm_mf_dentry_module_rooted(struct dentry *dentry)
  * get_cpu_ptr() disables preemption where it is already disabled, dentry_path_raw()
  * takes a seqlock, and the table read is under rcu_read_lock(). No sleeping lock.
  *
- * NOTE on what is verifiable from this repository: ghost_hidden_mount() has no other
- * caller here -- hookless/patches/nomount_kernel_integration.patch does not reference it
+ * NOTE on what is verifiable from this repository: ghost_hidden_mount() has no caller
+ * outside this file -- hookless/patches/nomount_kernel_integration.patch does not reference it
  * and does not patch show_mountinfo. The in-tree guard lives in the kernel-side _ghost
  * patch set, which is not in this tree, so whether IT calls this predicate cannot be
  * checked from here. Either way this handler should.
@@ -124,57 +92,167 @@ static int nm_mf_show_pre(struct kprobe *p, struct pt_regs *regs)
 
 /* statmount(2) and listmount(2), 6.8 and newer, do not go anywhere near the three
  * handlers above: they walk the namespace's mount rbtree and format in kernel code.
- * Measured on CPH2747 6.12.69 as a hide-listed uid: mountinfo showed no module bind
- * and statmount handed over root=/adb/modules/zygisk_lsposed/bin/dex2oat64 with its
- * mountpoint and fs type. That is worse than an uncovered surface -- the two views
- * disagree for one caller, which says both that a module is there and that something
- * is hiding it. tests/statmount-check.sh is the measurement, and the acceptance test.
+ * tests/statmount-check.sh on the device and statmount_hidden in the qemu smoke are
+ * the acceptance tests.
  *
- * is_path_reachable() is the one point both syscalls share. do_statmount() calls it as
- * is_path_reachable(m, m->mnt.mnt_root, &root) and returns -EPERM to a caller without
- * CAP_SYS_ADMIN when it is false; do_listmount()'s enumeration loop calls it per mount
- * and `continue`s on false. Forcing false therefore removes the mount from listmount
- * entirely. It is also a non-static global declared in fs/pnode.h and
- * called from fs/pnode.c, so an out-of-line copy exists to probe, and x1 is already
- * the mount's own root dentry -- struct kstatmount is private to fs/namespace.c and
- * struct mount to fs/mount.h, and this needs the layout of neither.
+ * This used to be one probe on is_path_reachable(), and it never fired. LTO inlines
+ * that function into both syscalls: on CPH2747's stock 6.12.69 and on the GKI 6.12.74
+ * the smoke boots, the only bl to the out-of-line copy is from get_dominating_id() in
+ * fs/pnode.c. The probe armed on a copy neither syscall calls, so a hide-listed uid
+ * got the module bind from listmount and its root from statmount while its mountinfo
+ * hid it: two views that disagree.
  *
- * ⚠ RESIDUAL, and this comment used to deny it. It said that because the mount is
- * gone from listmount, "statmount is never asked about an id that was never offered and
- * no new contradiction appears." That assumes the caller only asks about ids it was
- * offered. It does not have to: listmount's ids are allocated sequentially, so an app
- * can sweep every id between the min and max it received and ask statmount about the
- * ones it did not get. An id that never existed answers -ENOENT. The module bind's id
- * RESOLVES -- it genuinely is in this namespace, which is the whole reason this arm
- * exists -- and then hits the reachability test we force false, so do_statmount()
- * answers -EPERM to a caller without CAP_SYS_ADMIN. The record is therefore turned into
- * a DISTINGUISHABLE HOLE rather than an absence, and on a stock device with root=/ a
- * hide-listed app has no legitimately unreachable mount, so one -EPERM is anomalous by
- * itself. Narrower than the record it removes, and not closed.
+ * What the inlined code still calls out of line, on both kernels:
  *
- * Owed: a kretprobe on __arm64_sys_statmount rewriting -EPERM to -ENOENT when this
- * handler forced false for the current task (a per-task flag set in
- * nm_mf_reach_pre), behind the same nm_mf_statmount_present() gate; plus
- * tests/statmount-probe.c sweeping the ids listmount did NOT return and requiring
- * ENOENT for all of them. Not written yet: it needs the 6.8+ device the sweep runs on,
- * and a guess at the errno here would be a second claim nobody measured.
+ *  - security_sb_statfs(mnt_root), once per call, right after the reachability test.
+ *    statmount() asks it about the mount it was given, listmount() about the parent
+ *    it lists under. A hidden root answers -ENOENT, which is what an id that never
+ *    existed answers from lookup_mnt_in_ns(). So an app sweeping the ids listmount did
+ *    not return finds nothing to tell the hidden one from an unused one. Forcing the
+ *    reachability test false gave -EPERM instead, a hole as telling as the record.
  *
- * This one CAN over-hide, unlike the root matches above, and the case is narrow: a
- * hide-listed uid calling openat2() with RESOLVE_BENEATH or RESOLVE_IN_ROOT on a path
- * inside the module tree reaches the same function through path_is_under() from
- * complete_walk(), and gets -EXDEV. pivot_root() and the propagation callers are
- * CAP_SYS_ADMIN, which a hide-listed app uid does not have.
+ *  - is_subdir(), the tail of the inlined is_path_reachable(r, r->mnt.mnt_root, &orig)
+ *    in listmount's loop. Its arguments are the walk's result, a mountpoint dentry
+ *    shared by every mount in that subtree, not r. r is live in a callee-saved
+ *    register, since the loop reads r->mnt_id_unique and rb_next(&r->mnt_node) after
+ *    the call: x28 on both kernels. Rather than trust one register, x19-x28 are each
+ *    tried as a struct mount, accepted only if its vfsmount is consistent
+ *    (mnt_root->d_sb == mnt_sb) and its parent walk passes through x0, the dentry this
+ *    call is testing. Returning false makes listmount `continue`, so the id is gone.
  *
- * If LTO inlines the two fs/namespace.c call sites while keeping the out-of-line copy
- * for fs/pnode.c, this arms and never fires. Nothing detects that from here, which is
- * why the probe script exists: run it as a hide-listed uid and require "verdict: clean".
- */
-/* bool, so w0; writing x0 clears it. "Not reachable from your root" is the kernel's own
- * verb for this, the same way SEQ_SKIP is for a seq_file row. */
+ *    The other is_subdir() call in listmount is the parent check, before
+ *    security_sb_statfs(). Forcing it false would answer -EPERM to a hidden parent id
+ *    where the statfs arm answers -ENOENT, so only call sites after the statfs one
+ *    act. Init reads that order from the code; where it cannot, every site acts and
+ *    that -EPERM stays, with a warning.
+ *
+ *  - Where is_path_reachable() is still out of line and listmount calls it, the same
+ *    rule applies at its loop site, with r in x0.
+ *
+ * Every arm acts only when its return address is inside listmount or statmount, so
+ * the many other callers of is_subdir() and security_sb_statfs() pay a trap and two
+ * compares. The decision is ghost_hidden_mount() or ghost_hidden_root(), the
+ * predicate the mountinfo handlers use, so the views agree by construction.
+ *
+ * Unlike the rest of this file, the loop arm needs one private layout: the head of
+ * struct mount in fs/mount.h. Those four members have been first, in this order,
+ * since 3.3, and both disassemblies read them at +0x10, +0x18 and +0x20. Init checks
+ * them against the caller's root mount before arming. */
+struct nm_mf_mount {
+	struct hlist_node mnt_hash;
+	struct nm_mf_mount *mnt_parent;
+	struct dentry *mnt_mountpoint;
+	struct vfsmount mnt;
+};
+
+#define NM_MF_HOSTS 6
+#define NM_MF_SITES 8
+
+static unsigned long nm_mf_host[NM_MF_HOSTS][2];
+static int nm_mf_nhost;
+static unsigned long nm_mf_loop[NM_MF_SITES];
+static int nm_mf_nloop;
+
+static bool nm_mf_in_host(unsigned long ra)
+{
+	int i;
+
+	for (i = 0; i < nm_mf_nhost; i++)
+		if (ra - nm_mf_host[i][0] < nm_mf_host[i][1])
+			return true;
+	return false;
+}
+
+static bool nm_mf_in_loop(unsigned long ra)
+{
+	int i;
+
+	for (i = 0; i < nm_mf_nloop; i++)
+		if (ra == nm_mf_loop[i])
+			return true;
+	return false;
+}
+
+static int nm_mf_statfs_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	if (!nm_mf_in_host(regs->regs[30]) ||
+	    !ghost_hidden_root((struct dentry *)regs->regs[0]))
+		return 0;
+	nm_kp_return(regs, (unsigned long)-ENOENT);
+	return 1;
+}
+
+/* Is v a struct mount with a consistent vfsmount? Its superblock comes back. */
+static bool nm_mf_mount_ok(unsigned long v, struct super_block **sbp)
+{
+#ifdef get_kernel_nofault
+	struct nm_mf_mount *m = (struct nm_mf_mount *)v;
+	struct super_block *sb, *dsb;
+	struct dentry *root;
+
+	if ((long)v >= 0 || (v & 7) ||
+	    get_kernel_nofault(root, &m->mnt.mnt_root) ||
+	    get_kernel_nofault(sb, &m->mnt.mnt_sb) || (long)root >= 0 || !sb ||
+	    get_kernel_nofault(dsb, &root->d_sb) || dsb != sb)
+		return false;
+	if (sbp)
+		*sbp = sb;
+	return true;
+#else
+	return false;
+#endif
+}
+
+/* Is v the struct mount whose reachability walk reached d? The walk is
+ * is_path_reachable()'s: the mount's root, then each mountpoint on the way up. */
+static bool nm_mf_mount_at(unsigned long v, struct dentry *d)
+{
+#ifdef get_kernel_nofault
+	struct nm_mf_mount *m = (struct nm_mf_mount *)v, *up;
+	struct dentry *dent;
+	int i;
+
+	if (!nm_mf_mount_ok(v, NULL) || get_kernel_nofault(dent, &m->mnt.mnt_root))
+		return false;
+	for (i = 0; i < 64; i++) {
+		if (dent == d)
+			return true;
+		if (get_kernel_nofault(up, &m->mnt_parent) || up == m || (long)up >= 0 ||
+		    get_kernel_nofault(dent, &m->mnt_mountpoint))
+			return false;
+		m = up;
+	}
+#endif
+	return false;
+}
+
+static int nm_mf_subdir_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	struct dentry *d = (struct dentry *)regs->regs[0];
+	int r;
+
+	if (!nm_mf_in_loop(regs->regs[30]))
+		return 0;
+	for (r = 19; r <= 28; r++) {
+		unsigned long v = regs->regs[r];
+
+		if (nm_mf_mount_at(v, d) &&
+		    ghost_hidden_mount(&((struct nm_mf_mount *)v)->mnt)) {
+			nm_kp_return(regs, 0);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* bool, so w0; writing x0 clears it. */
 static int nm_mf_reach_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	if (!nm_uid_blocked(__kuid_val(current_uid())) ||
-	    !nm_mf_dentry_module_rooted((struct dentry *)regs->regs[1]))
+	unsigned long v = regs->regs[0];
+
+	if (!nm_mf_in_loop(regs->regs[30]) ||
+	    !nm_mf_mount_at(v, (struct dentry *)regs->regs[1]) ||
+	    !ghost_hidden_mount(&((struct nm_mf_mount *)v)->mnt))
 		return 0;
 	nm_kp_return(regs, 0);
 	return 1;
@@ -184,48 +262,135 @@ static int nm_mf_reach_pre(struct kprobe *p, struct pt_regs *regs)
  * root field and so the one an oracle actually reads; mounts and mountstats are
  * covered so the three cannot be played against each other. */
 static struct kprobe nm_mf_kp[] = {
-	{ .symbol_name = "show_mountinfo",    .pre_handler = nm_mf_show_pre },
-	{ .symbol_name = "show_vfsmnt",       .pre_handler = nm_mf_show_pre },
-	{ .symbol_name = "show_vfsstat",      .pre_handler = nm_mf_show_pre },
-	{ .symbol_name = "is_path_reachable", .pre_handler = nm_mf_reach_pre },
+	{ .symbol_name = "show_mountinfo",     .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "show_vfsmnt",        .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "show_vfsstat",       .pre_handler = nm_mf_show_pre },
+	{ .symbol_name = "security_sb_statfs", .pre_handler = nm_mf_statfs_pre },
+	{ .symbol_name = "is_subdir",          .pre_handler = nm_mf_subdir_pre },
+	{ .symbol_name = "is_path_reachable",  .pre_handler = nm_mf_reach_pre },
 };
 
-/* The statmount arm is the only one with a runtime gate. Arming it on a kernel
- * that has no such syscall buys nothing and still carries the openat2 case above,
- * and a LINUX_VERSION_CODE test would miss a backport into an older GKI. */
-#define NM_MF_REACH 3
-
-static bool nm_mf_statmount_present(void)
-{
-	return nm_oot_lookup_opt("__arm64_sys_statmount") != 0;
-}
+#define NM_MF_STATFS 3
+#define NM_MF_SUBDIR 4
+#define NM_MF_REACH  5
 
 static const char * const nm_mf_surface[] = {
 	"/proc/<pid>/mountinfo keeps naming the module that owns a bind",
 	"/proc/<pid>/mounts keeps listing a module-rooted bind",
 	"/proc/<pid>/mountstats keeps listing a module-rooted bind",
-	"statmount(2)/listmount(2) keep handing over a module-rooted bind",
+	"statmount(2) keeps handing over a module-rooted bind",
+	"listmount(2) keeps listing a module-rooted bind",
+	"listmount(2) keeps listing a module-rooted bind",
 };
 
 static bool nm_mf_armed[ARRAY_SIZE(nm_mf_kp)];
 
+/* The head of struct mount, checked on the caller's root mount: its vfsmount is
+ * consistent, and its parent is either itself, with its mountpoint its own root (a
+ * namespace root), or another consistent mount whose superblock holds the mountpoint. */
+static bool nm_mf_layout_ok(void)
+{
+	bool ok = false;
+#ifdef get_kernel_nofault
+	struct nm_mf_mount *m, *up;
+	struct super_block *sb, *dsb;
+	struct dentry *mp;
+	struct path root;
+
+	get_fs_root(current->fs, &root);
+	m = container_of(root.mnt, struct nm_mf_mount, mnt);
+	if (nm_mf_mount_ok((unsigned long)m, NULL) &&
+	    !get_kernel_nofault(up, &m->mnt_parent) &&
+	    !get_kernel_nofault(mp, &m->mnt_mountpoint) && (long)mp < 0) {
+		if (up == m)
+			ok = mp == root.mnt->mnt_root;
+		else
+			ok = nm_mf_mount_ok((unsigned long)up, &sb) &&
+			     !get_kernel_nofault(dsb, &mp->d_sb) && dsb == sb;
+	}
+	path_put(&root);
+#endif
+	return ok;
+}
+
+/* Where the statmount arms act, read from the code. Each host kallsyms has is a range
+ * for the statfs arm; in a listmount host, the reachability calls after its one
+ * security_sb_statfs() call are the loop's. Returns which loop arms have a site. */
+static unsigned int nm_mf_find_sites(bool *all_sites)
+{
+	static const char * const hosts[] = {
+		"__arm64_sys_listmount", "__do_sys_listmount", "do_listmount",
+		"__arm64_sys_statmount", "__do_sys_statmount", "do_statmount",
+	};
+	static const char * const reach[] = { "is_subdir", "is_path_reachable" };
+	unsigned int found = 0;
+	size_t h, k;
+
+	*all_sites = false;
+	for (h = 0; h < ARRAY_SIZE(hosts) && nm_mf_nhost < NM_MF_HOSTS; h++) {
+		unsigned long at, size, statfs[2], site[NM_MF_SITES];
+		int nf, ns, i;
+
+		if (nm_gp_range(hosts[h], &at, &size))
+			continue;
+		nm_mf_host[nm_mf_nhost][0] = at;
+		nm_mf_host[nm_mf_nhost++][1] = size;
+		if (h >= 3)
+			continue;
+		nf = nm_gp_sites(hosts[h], "security_sb_statfs", statfs, ARRAY_SIZE(statfs));
+		for (k = 0; k < ARRAY_SIZE(reach); k++) {
+			ns = nm_gp_sites(hosts[h], reach[k], site, ARRAY_SIZE(site));
+			for (i = 0; i < ns; i++) {
+				if (nf == 1 && site[i] < statfs[0])
+					continue;
+				if (nf != 1)
+					*all_sites = true;
+				if (nm_mf_nloop == NM_MF_SITES)
+					break;
+				nm_mf_loop[nm_mf_nloop++] = site[i] + 4;
+				found |= 1U << k;
+			}
+		}
+	}
+	return found;
+}
+
 int nm_mount_filter_init(void)
 {
+	bool want[ARRAY_SIZE(nm_mf_kp)] = { true, true, true };
 	size_t i;
-	int armed = 0, want = 0;
+	int armed = 0, nwant = 0;
+
+	/* A LINUX_VERSION_CODE test would miss a backport into an older GKI. */
+	if (nm_oot_lookup_opt("__arm64_sys_statmount")) {
+		bool all_sites;
+		unsigned int loop = nm_mf_find_sites(&all_sites);
+
+		want[NM_MF_STATFS] = nm_mf_nhost > 0;
+		if (loop && !nm_mf_layout_ok()) {
+			pr_warn("nomount: mount filter: struct mount is not laid out as expected, "
+				"listmount(2) loop staying visible.\n");
+			loop = 0;
+		}
+		want[NM_MF_SUBDIR] = loop & 1;
+		want[NM_MF_REACH] = loop & 2;
+		if (!loop)
+			pr_warn("nomount: mount filter: no reachability call found in listmount(2), "
+				"module-rooted binds staying visible to it.\n");
+		else if (all_sites)
+			pr_warn("nomount: mount filter: listmount(2) call order unread, a hidden "
+				"parent id answers EPERM, not ENOENT.\n");
+	}
 
 	for (i = 0; i < ARRAY_SIZE(nm_mf_kp); i++) {
 		int rc;
 
-		if (i == NM_MF_REACH && !nm_mf_statmount_present()) {
-			nm_mf_armed[i] = false;
+		nm_mf_armed[i] = false;
+		if (!want[i])
 			continue;
-		}
-		want++;
+		nwant++;
 		rc = register_kprobe(&nm_mf_kp[i]);
-
 		if (rc) {
-			nm_mf_armed[i] = false;
 			pr_warn("nomount: mount filter: cannot probe %s (%d). %s.\n",
 				nm_mf_kp[i].symbol_name, rc, nm_mf_surface[i]);
 			continue;
@@ -240,7 +405,7 @@ int nm_mount_filter_init(void)
 		return -ENOENT;
 	}
 
-	nm_say("nomount: mount filter active (%d/%d surfaces)\n", armed, want);
+	nm_say("nomount: mount filter active (%d/%d surfaces)\n", armed, nwant);
 	return 0;
 }
 

@@ -172,22 +172,61 @@ int main(void)
 		}
 	}
 
+	/* The ids listmount did NOT return. Every one between the lowest and highest it did
+	 * must answer statmount and listmount(parent=id) ENOENT, as an unused id does: a
+	 * hidden mount that answers anything else (EPERM before the fix) is a hole an app
+	 * can find by sweeping. */
+	{
+		uint64_t lo = UINT64_MAX, hi = 0, id, one;
+		long swept = 0, holes = 0;
+
+		for (i = 0; i < n; i++) {
+			lo = ids[i] < lo ? ids[i] : lo;
+			hi = ids[i] > hi ? ids[i] : hi;
+		}
+		if (n && hi - lo > 4000000) {
+			printf("sweep: id range %llu too wide, not swept\n", (unsigned long long)(hi - lo));
+			holes = -1;
+		}
+		for (id = lo; n && holes >= 0 && id <= hi; id++) {
+			struct mnt_id_req s = { .size = MNT_ID_REQ_SIZE_VER0, .mnt_id = id,
+						.param = SM_MNT_ROOT };
+			int e1 = 0, e2 = 0;
+			long j;
+
+			for (j = 0; j < n && ids[j] != id; j++)
+				;
+			if (j < n)
+				continue;
+			swept++;
+			errno = 0;
+			if (sys_statmount(&s, sm, bufsz, 0) >= 0 || errno != ENOENT)
+				e1 = errno ? errno : -1;
+			errno = 0;
+			s.param = 0;	/* listmount reads it as the last id seen */
+			if (sys_listmount(&s, &one, 1, 0) >= 0 || errno != ENOENT)
+				e2 = errno ? errno : -1;
+			errno = 0;
+			if ((e1 || e2) && holes++ < 8)
+				printf("  HOLE id %llu: statmount %s, listmount %s (unused ids: ENOENT)\n",
+				       (unsigned long long)id, e1 ? strerror(e1 > 0 ? e1 : 0) : "ENOENT",
+				       e2 ? strerror(e2 > 0 ? e2 : 0) : "ENOENT");
+		}
+		if (holes >= 0)
+			printf("sweep: %ld id(s) not returned, %ld not ENOENT\n", swept, holes);
+		contradictions += holes > 0 ? holes : 0;
+		if (holes < 0)
+			contradictions++;
+	}
+
 	free(sm);
 	printf("statmount/listmount: %d module-rooted mount(s), %d contradiction(s)\n",
 	       leaked, contradictions);
-	/* "clean" is scoped on purpose, and the scope is the whole point: this loop only
-	 * ever asks about ids listmount RETURNED. The filter's residual is in the ids it
-	 * did not -- an unused id answers ENOENT while the hidden mount's id answers
-	 * EPERM, so sweeping min..max separates them. Nothing here does that sweep, so a
-	 * clean verdict must not be read as "statmount is closed". The prefix stays
-	 * exactly "verdict: clean" because statmount-check.sh globs for it.
-	 */
+	/* The prefix stays exactly "verdict: clean" because statmount-check.sh globs for it. */
 	if (leaked == 0 && contradictions == 0)
-		printf("verdict: clean (offered ids only -- the EPERM-vs-ENOENT sweep of "
-		       "unreturned ids is NOT covered; see lkm/nm_mount_filter.c)\n");
+		printf("verdict: clean\n");
 	else if (leaked == 0)
-		printf("verdict: %d contradiction(s): listmount offered ids statmount refused\n",
-		       contradictions);
+		printf("verdict: %d contradiction(s): refused or unswept ids\n", contradictions);
 	else
 		printf("verdict: %d leak(s)%s\n", leaked,
 		       contradictions ? " and a disagreement with mountinfo" : "");
