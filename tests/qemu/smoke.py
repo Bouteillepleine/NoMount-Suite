@@ -232,6 +232,13 @@ def boot(args, rd, log):
     return lines, timed_out, time.monotonic() - t0
 
 
+def expected(args):
+    want = EXPECTED[args.mode]
+    if args.bl:
+        want = ["module_listed"] + [n for n in want if n not in ("uevent_quiet", "module_hidden")]
+    return want
+
+
 def verdict(args, lines, timed_out):
     problems = []
     begin = next((i for i, l in enumerate(lines) if "NMSMOKE BEGIN" in l), None)
@@ -249,9 +256,7 @@ def verdict(args, lines, timed_out):
         m = RESULT.search(l)
         if m:
             seen.setdefault(m.group(2), []).append(m.group(1))
-    want = EXPECTED[args.mode]
-    if args.bl:
-        want = ["module_listed"] + [n for n in want if n not in ("uevent_quiet", "module_hidden")]
+    want = expected(args)
     xfail = set(filter(None, args.xfail.split(","))) if args.xfail else set()
     for name in sorted(xfail - set(want)):
         problems.append("--xfail names %s, which this mode does not run" % name)
@@ -373,7 +378,7 @@ def main():
     problems, passed, xfailed = verdict(args, lines, timed_out)
     print()
     print("smoke %s: %d of %d checks passed in %.0f s%s" % (
-        args.mode, passed, len(EXPECTED[args.mode]), secs,
+        args.mode, passed, len(expected(args)), secs,
         (", known issues still failing: " + ", ".join(xfailed)) if xfailed else ""))
     if problems:
         for p in problems:
