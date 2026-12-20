@@ -203,6 +203,7 @@ int main(void)
 			if (sys_statmount(&s, sm, bufsz, 0) >= 0 || errno != ENOENT)
 				e1 = errno ? errno : -1;
 			errno = 0;
+			s.param = 0;	/* listmount reads it as the last id seen */
 			if (sys_listmount(&s, &one, 1, 0) >= 0 || errno != ENOENT)
 				e2 = errno ? errno : -1;
 			errno = 0;
