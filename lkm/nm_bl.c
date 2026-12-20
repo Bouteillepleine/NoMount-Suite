@@ -304,7 +304,7 @@ int nm_bl_arm(struct nm_rd *rd)
 		goto out;
 	}
 	rd->bl_slot = slot;
-	nm_say("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
+	pr_info("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
 out:
 	mutex_unlock(&nm_bl_lock);
 	return rc;

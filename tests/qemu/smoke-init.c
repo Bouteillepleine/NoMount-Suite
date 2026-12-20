@@ -46,6 +46,7 @@
 static char mode[32] = "builtin";
 static char xfails[256];
 static char maps_rw[32];
+static char bl_mode[8];
 static int n_pass, n_fail, n_xfail, n_xpass;
 
 static void say(const char *fmt, ...)
@@ -348,6 +349,9 @@ static void cmdline(void)
 		else if (!strncmp(t, "nmsmoke.maps_rw=", 16))
 			snprintf(maps_rw, sizeof(maps_rw), "%s", !strcmp(t + 16, "1") ? "maps_rw_vma=1" :
 				 !strcmp(t + 16, "2") ? "maps_rw_map=1" : "");
+		else if (!strncmp(t, "nmsmoke.bl=", 11))
+			snprintf(bl_mode, sizeof(bl_mode), "%s", !strcmp(t + 11, "1") ? "bl=1" :
+				 !strcmp(t + 11, "2") ? "bl=2" : "");
 	}
 }
 
@@ -1655,10 +1659,17 @@ static void module_hidden_check(int loaded)
 
 static int load_module(void)
 {
-	char *argv[] = { "/bin/loader", "/nomount.ko", maps_rw[0] ? maps_rw : NULL, NULL };
+	char *argv[5] = { "/bin/loader", "/nomount.ko" };
+	int n = 2;
 	char out[4096], *l, *save = NULL;
-	int rc = run(argv, out, sizeof(out));
+	int rc;
 
+	if (maps_rw[0])
+		argv[n++] = maps_rw;
+	if (bl_mode[0])
+		argv[n++] = bl_mode;
+	argv[n] = NULL;
+	rc = run(argv, out, sizeof(out));
 	for (l = strtok_r(out, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
 		say("NMSMOKE INFO loader: %s", l);
 	return rc;
