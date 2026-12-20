@@ -36,6 +36,8 @@
     else toast("Could not restart: " + (((r.stderr || "").trim().split("\n")[0]) || "am failed"), "bad");
   }
   async function uidOp(op, btn) {
+    // op reaches the command line unquoted, so only the two literal ops pass.
+    if (op !== "block" && op !== "unblock") return;
     const v = $("uid").value.trim();
     if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
     if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a glob", "bad"); return; }

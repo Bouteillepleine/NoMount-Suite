@@ -48,5 +48,20 @@ fresh; run declined
 check "its own refusal file is not a request" "$(consumed)" "left"
 
 echo
+echo "a request while a check runs"
+# A slow check that logs each start. The second request lands while the first run is busy.
+printf '#!/bin/sh\necho start >> "%s/runs"\nsleep 2\necho verdict=clean > "%s/health.txt"\n' "$NM" "$NM" \
+	> "$MOD/bin/arm64-v8a/nomount"
+fresh; run & a=$!
+sleep 1; : > "$NM/request/check"; t0=$(date +%s); run; t1=$(date +%s)
+check "the second request returns at once" "$([ $((t1 - t0)) -le 1 ] && echo yes || echo no)" "yes"
+wait "$a"
+check "  and the running handler checks once more for it" "$(grep -c start "$NM/runs")" "2"
+check "  leaving no marker behind" "$([ -e "$NM/.checkwatch.rerun" ] && echo left || echo none)" "none"
+check "  nor its lock" "$([ -e "$NM/.checkwatch.lock" ] && echo left || echo none)" "none"
+fresh; run
+check "a request with nothing running checks once" "$(grep -c start "$NM/runs")" "1"
+
+echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

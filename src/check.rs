@@ -416,6 +416,9 @@ fn now_secs() -> i64 {
 }
 
 pub fn build(plan: bool, device: bool) -> Result<Report> {
+    // The report says what held when it started: a change made while it ran may be missing
+    // from it, so callers asking "made after my request?" compare against this.
+    let started = now_secs();
     let (plan, device) = if !plan && !device { (true, true) } else { (plan, device) };
     let mut checks: Vec<Check> = Vec::new();
     let mut facts: Vec<(String, String)> = Vec::new();
@@ -474,7 +477,7 @@ pub fn build(plan: bool, device: bool) -> Result<Report> {
         sections.push(Section::Device);
     }
     let mut r =
-        Report { ts: now_secs(), sections, engine, rules, directories, facts, checks, cache_kept: None };
+        Report { ts: started, sections, engine, rules, directories, facts, checks, cache_kept: None };
     r.sort();
     Ok(r)
 }

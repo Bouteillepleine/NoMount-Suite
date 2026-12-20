@@ -450,14 +450,19 @@
       box.innerHTML = '<div class="empty">No answer from absorb.</div>';
     } else {
       if (r.errno === 0) {
-        ABSORB_SCAN_N = lines.filter(function (l) { return /^would (absorb|empty) /.test(l); }).length;
+        // Everything a real absorb would change. The "redundant" survey line names a mount
+        // that its own "would drop redundant mount" line counts.
+        ABSORB_SCAN_N = lines.filter(function (l) {
+          return /^would (absorb|empty|drop redundant mount|release the hide on) /.test(l);
+        }).length;
         paintAbsorbChip();
       }
       const KINDS = [
         [/^skipping the tmpfs over /, "off",  "left alone"],
         [/^skipping /,                "off",  "left alone"],
         [/^would skip directory bind /, "off", "needs --include-dirs"],
-        [/^would drop redundant mount /, "vfs", "already served"],
+        [/^would drop redundant mount /, "info", "would unmount"],
+        [/^would release the hide on /, "info", "would unhide"],
         [/^redundant /,               "vfs",  "already served"],
         [/^would absorb /,            "info", "would absorb"],
         [/^would empty /,             "info", "would empty"],
@@ -528,6 +533,7 @@
                 : "Absorbed, with my_* mounts deferred")
             : "Absorb complete",
           r.errno === 0 ? "ok" : "bad");
+    ABSORB_SCAN_N = null;
     forgetStealthProbe();
     await runCheck(null);
     RULES = null;

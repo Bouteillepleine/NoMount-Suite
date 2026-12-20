@@ -107,8 +107,9 @@ COMMANDS = {
     ),
     "whiteoutlist": "NM_BIN=%s/nm %s/nomount whiteout list" % (BIN, BIN),
     "uidksu": "NM_BIN=%s/nm %s/nomount uid ksu" % (BIN, BIN),
-    "variant": "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop "
-               "&& echo lkm || echo lite",
+    "variant": "export PATH=/system/bin:/system/xbin:/vendor/bin; "
+               "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop; "
+               "case $? in 0) echo lkm ;; 1) echo lite ;; esac",
     "watchpid": "p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); "
                 'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1',
     "isolated": "NM_BIN=%s/nm %s/nomount uid isolated" % (BIN, BIN),
@@ -120,7 +121,7 @@ COMMANDS = {
                   "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); "
                   'echo "$([ -e $N/probation ] && echo 1 || echo 0)'
                   '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"'),
-    "modprop": "sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
+    "modprop": "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
                "2>/dev/null",
     # Hiding -> Scan for candidates. Only a tap runs it, so a shot shows it only when a
     # driver taps Scan (shoot --scan).

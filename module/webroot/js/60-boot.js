@@ -52,6 +52,7 @@
     RULES = null;
     PLAN_BY_MODULE = null;
     STEALTH_PROBE = null;
+    ABSORB_SCAN_N = null;
     await loadCheckCache();
     const ev = await engineVersion();
     // A pending update lives in modules_update and swaps in on the next reboot; its presence IS
@@ -59,7 +60,7 @@
     // LIVE module.prop, whose version package.sh stamps from the same value as SUITE_VERSION,
     // so the two could never differ and the indicator was permanently off.
     const pv = (await exec(
-      "sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null"
+      "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null"
     )).stdout.trim();
     const staged = !!pv;
     $("ver").textContent = SUITE_VERSION;

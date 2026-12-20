@@ -16,8 +16,12 @@
       const lines = r.errno === 0
         ? r.stdout.split("\n").map(x => x.trim())
             .filter(x => x && x.startsWith("/")) : [];
+      // The bridge's own failure (exec timed out, or returned no result) says nothing about
+      // the engine, and is not kept: the next refresh asks again.
+      if (r.errno === -1) RULES = null;
       const d = {
         ok: r.errno === 0,
+        noAnswer: r.errno === -1,
         raw: (r.stdout || "").trim(),
         err: (r.stderr || "").trim(),
         lines: lines,
@@ -41,9 +45,14 @@
     d.className = v[0];
     d.setAttribute("aria-label", v[1]);
   }
+  // Green also needs a settled report and a hide list that was read: no report, an
+  // unmeasured one, or an unread hide list is not clean. Without a settled report while a
+  // check is being made, the dot says so rather than asking for a look.
   function paintHeroDot() {
     if (HERO_CLEAN === null) return;
-    heroDot(HERO_CLEAN && HIDDEN_APPS !== 0 ? "ok" : "info");
+    const settled = reportSettled(CHECK);
+    if (HERO_CLEAN && settled && HIDDEN_APPS > 0) heroDot("ok");
+    else heroDot(HERO_CLEAN && !settled && CHECK_RUNNING ? "off" : "info");
   }
   function paintHideLine() {
     paintKsuGap();
@@ -93,7 +102,13 @@
       const refusedErrno = e.match(/refused this dump \(errno (\d+)\)/);
       // Down is measured broken; the rest leave the engine's state unknown.
       let down = true;
-      if (/socket was denied/.test(e)) {
+      if (d.noAnswer) {
+        down = false;
+        $("state").textContent = "No answer";
+        $("substate").textContent =
+          "the root manager did not return this page's command, so the engine's state is " +
+          "unknown. Press refresh to ask again.";
+      } else if (/socket was denied/.test(e)) {
         down = false;
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
@@ -109,6 +124,13 @@
           "the NoMount module did not load on this kernel, so nothing is being injected. " +
           "Get the LKM release that matches this kernel, or put a nomount.ko built for it " +
           "at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.";
+        addAction($("substate"), "showBootLog", "Boot log");
+      } else if (/no NoMount engine/.test(e) && ZIP_VARIANT === null) {
+        if (gen !== STATUS_GEN) return 0;
+        $("state").textContent = "No engine";
+        $("substate").textContent =
+          "neither the kernel nor a loaded module provides the NoMount engine, so nothing is " +
+          "being injected. boot.log says what this boot tried.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e)) {
         $("state").textContent = "No kernel driver";

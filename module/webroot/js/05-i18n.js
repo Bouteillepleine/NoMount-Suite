@@ -154,6 +154,12 @@
     "the NoMount module did not load on this kernel, so nothing is being injected. Get the LKM release that matches this kernel, or put a nomount.ko built for it at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
       "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请获取与此内核匹配的 LKM 版本，或把为它构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
     "No kernel driver": "没有内核驱动",
+    "No engine": "没有引擎",
+    "neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
+      "内核和已加载的模块都没有提供 NoMount 引擎，所以没有注入任何内容。boot.log 会写明本次开机尝试了什么。",
+    "No answer": "没有应答",
+    "the root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
+      "root 管理器没有返回此页面命令的结果，所以引擎状态未知。请按刷新重新获取。",
     "this kernel was not built with NoMount. Flash one that was, or the 01_NoMount-Module-LKM zip, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
       "这个内核构建时没有包含 NoMount。请刷入包含它的内核，或刷入 01_NoMount-Module-LKM zip，然后重启。当前没有注入任何内容。预编译的 OnePlus 内核：github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · 源码：github.com/Bouteillepleine/NoMount-Suite",
     "Rule list incomplete": "规则列表不完整",
@@ -383,6 +389,8 @@
     "already served": "已在提供",
     "would absorb": "将被吸收",
     "would empty": "将被清空",
+    "would unmount": "将被卸载",
+    "would unhide": "将取消隐藏",
     "absorb cannot fix": "absorb 无法修复",
     "deferred to next boot": "推迟到下次开机",
     "Nothing to absorb (per the last Scan)": "没有可吸收的内容（根据上次扫描）",

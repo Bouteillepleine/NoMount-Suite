@@ -841,7 +841,7 @@ nm_watch_state_reset() {
     [ -f "$NMDIR/.watchers" ] && read -r _wb _wrest < "$NMDIR/.watchers"
     if [ -z "$_wb" ] || [ "$_wb" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
         rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
-            "$NMDIR/.checkwatch.pid" "$NMDIR/.watchers" 2>/dev/null
+            "$NMDIR/.checkwatch.pid" "$NMDIR/.checkwatch.rerun" "$NMDIR/.watchers" 2>/dev/null
     fi
     unset _wb _wrest
 }

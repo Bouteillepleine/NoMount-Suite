@@ -70,6 +70,12 @@
   function measuredReport(r) {
     return !!(r && Array.isArray(r.checks) && r.checks.length && r.summary);
   }
+  // A report the hero may call clean: measured, complete, with the device checks run and
+  // none of them left unmeasured.
+  function reportSettled(r) {
+    if (!measuredReport(r) || !ranSection(r, "device")) return false;
+    return r.summary.complete !== false && !((r.summary.unmeasured || 0) > 0);
+  }
 
   function findCheck(r, id) {
     const cs = (r && r.checks) || [];
@@ -195,7 +201,8 @@
     // The check in flight answers this tap too, unless something changed after it started.
     if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
     else CHECK_RUNNING = checkLoop(checkPass);
-    try { await CHECK_RUNNING; } finally { done(); }
+    paintHeroDot();
+    try { await CHECK_RUNNING; } finally { done(); paintHeroDot(); }
   }
   async function checkLoop(pass) {
     try {
@@ -328,7 +335,8 @@
   async function checkPass() {
     $("findlist").innerHTML = '<div class="empty">Checking...</div>';
     const rep = await fetchAndStamp();
-    if (rep && !rep.error) CHECK = rep;
+    // A new report outdates the last Absorb Scan as well.
+    if (rep && !rep.error) { CHECK = rep; ABSORB_SCAN_N = null; }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
     refreshStealth(); refreshStatus(); paintModuleMetric();
@@ -358,14 +366,16 @@
     if (CHECK_RUNNING) return;
     CHECK_RUNNING = checkLoop(autoPass);
     paintHealthLine(CHECK);
+    paintHeroDot();
     await CHECK_RUNNING;
     paintHealthLine(CHECK);
+    paintHeroDot();
   }
   async function autoPass() {
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
+        CHECK = r; ABSORB_SCAN_N = null; renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
       }
     } catch (e) {
     }
@@ -536,17 +546,25 @@
     return b.join("");
   }
 
+  // Device facts for a copied report. PATH is set because a manager may exec with none, and
+  // an lsmod that printed nothing is "?", not "no kernelsu.ko".
+  function envFacts() {
+    return exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
+      'echo "$(getprop ro.product.marketname)|$(getprop ro.build.version.release)|' +
+      '$(getprop ro.build.id)|$(uname -r)|$(uname -v)|$(getprop ro.product.model)|' +
+      '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)"');
+  }
+  function rootLine(v) {
+    return "root: " + (!v || v === "?" ? "unknown (lsmod gave nothing)"
+      : v !== "0" ? "kernelsu.ko loaded (KernelSU in LKM mode)" : "no kernelsu.ko in lsmod");
+  }
   async function copyReport(btn) {
     if (!CHECK && !engineDown(CHECK)) { toast("Run the check first."); return; }
     if (!CHECK) {
       // No engine means no report will ever exist, so hand over what can be gathered without
       // one rather than refusing - this is the install that most needs to be reportable.
       const d = busy(btn, "Copying...");
-      const e = await exec(
-        'echo "$(getprop ro.product.marketname)|$(getprop ro.build.version.release)|' +
-        '$(getprop ro.build.id)|$(uname -r)|$(uname -v)|$(getprop ro.product.model)|' +
-        '$(lsmod 2>/dev/null | grep -c -i kernelsu)"'
-      );
+      const e = await envFacts();
       const q = (e.stdout || "").trim().split("|");
       // The engine module loader logs every KMI it tried under post-fs-data.
       const bl = await exec("/system/bin/grep -F '[post-fs-data]' /data/adb/nomount/boot.log " +
@@ -557,7 +575,7 @@
           (SUITE_COMMIT && SUITE_COMMIT !== "dev" ? " (" + SUITE_COMMIT + ")" : "") + " · check",
         "device: " + (q[0] || q[5] || "?") + " · Android " + (q[1] || "?") + " · " + (q[2] || "?"),
         "kernel: " + (q[3] || "?") + (q[4] ? " · " + q[4] : ""),
-        "root: " + (q[6] && q[6] !== "0" ? "kernelsu.ko loaded (KernelSU in LKM mode)" : "no kernelsu.ko in lsmod"),
+        rootLine(q[6]),
         "engine: not responding (" + (ENGINE_STATE || "unknown") + ", " +
           (ZIP_VARIANT || "zip unknown") + "), so no check could run",
       ].concat((bl.stdout || "").trim()
@@ -579,11 +597,7 @@
       return;
     }
     const done = busy(btn, "Copying...");
-    const env = await exec(
-      'echo "$(getprop ro.product.marketname)|$(getprop ro.build.version.release)|' +
-      '$(getprop ro.build.id)|$(uname -r)|$(uname -v)|$(getprop ro.product.model)|' +
-      '$(lsmod 2>/dev/null | grep -c -i kernelsu)"'
-    );
+    const env = await envFacts();
     const p = (env.stdout || "").trim().split("|");
     const s = CHECK.summary || {};
     const lines = [
@@ -591,7 +605,7 @@
         (SUITE_COMMIT && SUITE_COMMIT !== "dev" ? " (" + SUITE_COMMIT + ")" : "") + " · check",
       "device: " + (p[0] || p[5] || "?") + " · Android " + (p[1] || "?") + " · " + (p[2] || "?"),
       "kernel: " + (p[3] || "?") + (p[4] ? " · " + p[4] : ""),
-      "root: " + (p[6] && p[6] !== "0" ? "kernelsu.ko loaded (KernelSU in LKM mode)" : "no kernelsu.ko in lsmod"),
+      rootLine(p[6]),
       "engine: " + (CHECK.engine === null || CHECK.engine === undefined ? "not responding" : "v" + CHECK.engine),
       "sections: " + ((CHECK.sections || []).join(", ") || "?"),
       "rules: " + (CHECK.rules === null || CHECK.rules === undefined
