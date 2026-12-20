@@ -107,8 +107,9 @@ COMMANDS = {
     ),
     "whiteoutlist": "NM_BIN=%s/nm %s/nomount whiteout list" % (BIN, BIN),
     "uidksu": "NM_BIN=%s/nm %s/nomount uid ksu" % (BIN, BIN),
-    "variant": "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop "
-               "&& echo lkm || echo lite",
+    "variant": "export PATH=/system/bin:/system/xbin:/vendor/bin; "
+               "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop; "
+               "case $? in 0) echo lkm ;; 1) echo lite ;; esac",
     "watchpid": "p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); "
                 'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1',
     "isolated": "NM_BIN=%s/nm %s/nomount uid isolated" % (BIN, BIN),
@@ -120,7 +121,7 @@ COMMANDS = {
                   "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); "
                   'echo "$([ -e $N/probation ] && echo 1 || echo 0)'
                   '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"'),
-    "modprop": "sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
+    "modprop": "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop "
                "2>/dev/null",
     # Hiding -> Scan for candidates. Only a tap runs it, so a shot shows it only when a
     # driver taps Scan (shoot --scan).
@@ -138,7 +139,7 @@ window.ksu = {
     // succeeds, the request is gone when polled, and the next audit read is newer.
     if (has('request/check')) {
       var q = has('touch ') ? { out: '', rc: 0 } : { out: '', rc: 1 };
-      if (q.rc === 0) window.__CHECKREQ = Math.floor(Date.now() / 1000);
+      if (q.rc === 0) window.__CHECKREQ = Date.now();
       setTimeout(function () {
         try { window[cbName](q.rc, q.out, ''); } catch (e) { console.error('cb', e); }
       }, 0);
@@ -179,8 +180,9 @@ window.ksu = {
     if (key === 'audit' && window.__CHECKREQ && r.rc === 0) {
       try {
         var a = JSON.parse(r.out);
-        if (typeof a.ts === 'number' && a.ts < window.__CHECKREQ) {
-          a.ts = window.__CHECKREQ;
+        if (typeof a.ts === 'number' && a.ts * 1000 < window.__CHECKREQ) {
+          a.ts = Math.ceil(window.__CHECKREQ / 1000);
+          a.started_ms = window.__CHECKREQ;
           r = { out: JSON.stringify(a), rc: 0, err: r.err || '' };
         }
       } catch (e) {}

@@ -206,6 +206,8 @@ fn num_or_null(n: Option<usize>) -> J {
 
 pub struct Report {
     pub ts: i64,
+    /// When the check started, in ms: tells a request and a check start in one second apart.
+    pub started_ms: i64,
     pub sections: Vec<Section>,
     pub engine: Option<u32>,
     pub rules: Option<usize>,
@@ -290,6 +292,7 @@ impl Report {
         J::Obj(vec![
             ("kind", J::s("check")),
             ("ts", J::Num(self.ts)),
+            ("started_ms", J::Num(self.started_ms)),
             ("suite", J::s(env!("CARGO_PKG_VERSION"))),
             (
                 "engine",
@@ -409,13 +412,20 @@ impl Report {
 }
 
 fn now_secs() -> i64 {
+    now_ms() / 1000
+}
+
+fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
 pub fn build(plan: bool, device: bool) -> Result<Report> {
+    // The report says what held when it started: a change made while it ran may be missing
+    // from it, so callers asking "made after my request?" compare against this.
+    let started_ms = now_ms();
     let (plan, device) = if !plan && !device { (true, true) } else { (plan, device) };
     let mut checks: Vec<Check> = Vec::new();
     let mut facts: Vec<(String, String)> = Vec::new();
@@ -474,7 +484,7 @@ pub fn build(plan: bool, device: bool) -> Result<Report> {
         sections.push(Section::Device);
     }
     let mut r =
-        Report { ts: now_secs(), sections, engine, rules, directories, facts, checks, cache_kept: None };
+        Report { ts: started_ms / 1000, started_ms, sections, engine, rules, directories, facts, checks, cache_kept: None };
     r.sort();
     Ok(r)
 }
@@ -801,6 +811,7 @@ mod tests {
         let r = |v: Vec<Check>| Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: None,
             rules: None,
@@ -850,6 +861,7 @@ mod tests {
         let mut r = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: None,
             rules: None,
@@ -875,6 +887,7 @@ mod tests {
         let r = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: Some(18),
             rules: Some(3),
@@ -893,6 +906,7 @@ mod tests {
         let r = |v: Vec<Check>| Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: None,
             rules: None,
@@ -911,6 +925,7 @@ mod tests {
         let r = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: Some(30),
             rules: None,
@@ -927,6 +942,7 @@ mod tests {
         let ok = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: Some(30),
             rules: Some(3),
@@ -951,6 +967,7 @@ mod tests {
         let clean_plan = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Plan, Section::Device],
             engine: Some(32),
             rules: Some(3),
@@ -965,6 +982,7 @@ mod tests {
         let device_only = Report {
             cache_kept: None,
             ts: 0,
+            started_ms: 0,
             sections: vec![Section::Device],
             engine: Some(32),
             rules: Some(3),
@@ -977,10 +995,20 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_stamped_when_its_check_starts() {
+        let before = now_ms();
+        let r = build(true, false).unwrap();
+        assert!(r.started_ms >= before && r.started_ms <= now_ms(), "{}", r.started_ms);
+        assert_eq!(r.ts, r.started_ms / 1000);
+        assert!(r.json().contains(&format!("\"started_ms\":{}", r.started_ms)), "{}", r.json());
+    }
+
+    #[test]
     fn the_fingerprint_renders_as_key_equals_value() {
         let r = Report {
             cache_kept: None,
             ts: 7,
+            started_ms: 7000,
             sections: vec![Section::Device],
             engine: Some(18),
             rules: None,
