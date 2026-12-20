@@ -10,7 +10,8 @@ a name in tests/qemu/xfail); a missing check, a FAIL, an XPASS, no END line, a q
 not power off, a kernel splat after BEGIN, or an LKM line saying a guard or one of its probes is
 off all fail the run (a probe line may be excused per KMI in tests/qemu/xfail). --maps-rw 1|2 loads
 the module with maps_rw_vma=1|maps_rw_map=1 and also needs the line saying it took; --bl 1|2
-loads it with bl=1|2 and needs a branch-link line saying it patched (1) or would patch (2).
+loads it with bl=1|2 and hide=0 (its lines are quiet on a hidden load), so module_listed stands in
+for uevent_quiet and module_hidden, and needs a line saying it patched (1) or would patch (2).
 """
 import argparse
 import gzip
@@ -249,6 +250,8 @@ def verdict(args, lines, timed_out):
         if m:
             seen.setdefault(m.group(2), []).append(m.group(1))
     want = EXPECTED[args.mode]
+    if args.bl:
+        want = ["module_listed"] + [n for n in want if n not in ("uevent_quiet", "module_hidden")]
     xfail = set(filter(None, args.xfail.split(","))) if args.xfail else set()
     for name in sorted(xfail - set(want)):
         problems.append("--xfail names %s, which this mode does not run" % name)

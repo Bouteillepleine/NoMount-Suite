@@ -281,14 +281,14 @@ int nm_bl_arm(struct nm_rd *rd)
 	thunk = (unsigned long)nm_bl_thunks + 8 * slot;
 	n = nm_bl_scan(rd, thunk, &rec, &why);
 	if (n < 0) {
-		pr_info("nomount: bl: %s stays a kprobe: %s\n", rd->sym, why ? why : "no memory");
+		nm_say("nomount: bl: %s stays a kprobe: %s\n", rd->sym, why ? why : "no memory");
 		rc = n;
 		goto out;
 	}
 	if (nm_bl_mode == 2) {
 		for (i = 0; i < n; i++)
-			pr_info("nomount: bl: %s site %pS\n", rd->sym, rec.addr[i]);
-		pr_info("nomount: bl: %s would patch %d sites (dry run, kprobe kept)\n", rd->sym, n);
+			nm_say("nomount: bl: %s site %pS\n", rd->sym, rec.addr[i]);
+		nm_say("nomount: bl: %s would patch %d sites (dry run, kprobe kept)\n", rd->sym, n);
 		kfree(rec.addr);
 		rc = -EAGAIN;
 		goto out;
@@ -304,7 +304,7 @@ int nm_bl_arm(struct nm_rd *rd)
 		goto out;
 	}
 	rd->bl_slot = slot;
-	pr_info("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
+	nm_say("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
 out:
 	mutex_unlock(&nm_bl_lock);
 	return rc;

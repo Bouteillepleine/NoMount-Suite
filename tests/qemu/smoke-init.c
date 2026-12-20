@@ -1657,17 +1657,29 @@ static void module_hidden_check(int loaded)
 	      "/proc/kallsyms %ld lines, %ld [nomount]", loaded, ml, mh, sn, sh, se, kl, kh);
 }
 
+/* hide=0 for a bl boot: its lines go through nm_say, which a hidden load keeps quiet. */
+static void module_listed_check(int loaded)
+{
+	long ml, mh;
+
+	ml = count_lines("/proc/modules", "nomount ", 1, &mh);
+	check("module_listed", loaded && ml >= 0 && mh == 1, "loaded %d; /proc/modules %ld lines, %ld nomount",
+	      loaded, ml, mh);
+}
+
 static int load_module(void)
 {
-	char *argv[5] = { "/bin/loader", "/nomount.ko" };
+	char *argv[6] = { "/bin/loader", "/nomount.ko" };
 	int n = 2;
 	char out[4096], *l, *save = NULL;
 	int rc;
 
 	if (maps_rw[0])
 		argv[n++] = maps_rw;
-	if (bl_mode[0])
+	if (bl_mode[0]) {
 		argv[n++] = bl_mode;
+		argv[n++] = "hide=0";
+	}
 	argv[n] = NULL;
 	rc = run(argv, out, sizeof(out));
 	for (l = strtok_r(out, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
@@ -1706,8 +1718,14 @@ int main(void)
 
 		rc = load_module();
 		check("module_loaded", rc == 0, "ko-loader exited %d", rc);
-		uevent_check(ue);
-		module_hidden_check(rc == 0);
+		if (bl_mode[0]) {
+			if (ue >= 0)
+				close(ue);
+			module_listed_check(rc == 0);
+		} else {
+			uevent_check(ue);
+			module_hidden_check(rc == 0);
+		}
 	}
 	rc = run(vargv, ver, sizeof(ver));
 	check("engine_answers", rc == 0 && atoi(ver) >= 36, "nm v rc %d: %s", rc, ver);
