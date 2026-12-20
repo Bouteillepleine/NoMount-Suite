@@ -172,7 +172,7 @@ echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 ```
 
 If the incident says the kernel went down loading the `01_` zip's engine module,
-`touch /data/adb/nomount/lkm-bl` before re-arming. The module then loads with kprobes
+run `echo 0 > /data/adb/nomount/lkm-bl` before re-arming. The module then loads with kprobes
 only, without patching call sites. Delete the file to go back.
 
 ## Limits

@@ -169,26 +169,36 @@ probation; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_lat
 check "a soft-reboot session keeps the install probation" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "on"
 boot clean
 check "  and the cold boot after it ends it" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "off"
+probation; boot foreground; nm_ssc_base_record 2; c=$(cat "$NMDIR/bootcount")
+nm_guard_fg_done; nm_guard_late_hold "$c"; nm_guard_late_release
+check "  keeping its counter at 1" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
+boot foreground; boot foreground
+check "  so one failed cold boot after it still parks" "$(tripped)" "tripped"
+fresh; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_late_release
+check "a soft session with no probation leaves no count" "$([ -e "$NMDIR/bootcount" ] && echo held || echo none)" "none"
 fresh; boot foreground; : > "$NMDIR/.uidwatch.lock"; echo "$(cat "$NM_BOOT_ID") 1" > "$NMDIR/.watchers"
 nm_watch_state_reset
 check "watcher locks from this kernel boot are kept" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "kept"
 echo "boot-next-$$" > "$NM_BOOT_ID"; nm_watch_state_reset
 check "  and an earlier boot's are cleared" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "gone"
-# A real binary: under busybox `command -v sleep` names the applet, not a file.
-for _sl in /bin/sleep /usr/bin/sleep; do [ -x "$_sl" ] && break; done
-cp "$_sl" "$WORK/inotifyd"
-"$WORK/inotifyd" 30 & w1=$!
+# A fake inotifyd whose command line names its handler, as the real one's does.
+printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$WORK/inotifyd"; chmod 0755 "$WORK/inotifyd"
+"$WORK/inotifyd" "$MODDIR/uidwatch.sh" /data/system:w & w1=$!
+"$WORK/inotifyd" "$WORK/other/uidwatch.sh" /data/system:w & w3=$!
 sleep 30 & w2=$!
-fresh; boot foreground; echo "$(cat "$NM_BOOT_ID") $w1 $w2" > "$NMDIR/.watchers"
+sleep 0.3
+fresh; boot foreground; echo "$(cat "$NM_BOOT_ID") $w1 $w2 $w3" > "$NMDIR/.watchers"
 nm_watchers_stop; sleep 1
 check "a soft reboot stops this boot's watchers before starting new ones" \
 	"$(kill -0 "$w1" 2>/dev/null && echo alive || echo stopped)" "stopped"
 check "  and nothing that is not inotifyd" "$(kill -0 "$w2" 2>/dev/null && echo alive || echo stopped)" "alive"
-"$WORK/inotifyd" 30 & w1=$!
+check "  nor another module's inotifyd on a reused pid" "$(kill -0 "$w3" 2>/dev/null && echo alive || echo stopped)" "alive"
+"$WORK/inotifyd" "$MODDIR/checkwatch.sh" /x:c & w1=$!
+sleep 0.3
 echo "boot-old-$$ $w1" > "$NMDIR/.watchers"; nm_watchers_stop
 check "  and no pid recorded in an earlier kernel boot" "$(kill -0 "$w1" 2>/dev/null && echo alive || echo stopped)" "alive"
-kill "$w1" "$w2" 2>/dev/null
-unset w1 w2 _sl
+kill "$w1" "$w2" "$w3" 2>/dev/null
+unset w1 w2 w3
 
 echo
 echo "absorb on a boot whose mount pass never ran"

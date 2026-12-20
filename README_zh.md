@@ -132,7 +132,7 @@ nomount guard rearm
 echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 ```
 
-如果事故记录显示内核在加载 `01_` 包的引擎模块时崩溃，请在重新启用前执行 `touch /data/adb/nomount/lkm-bl`。模块随后只用 kprobe 加载，不修补调用点。删除该文件即可恢复。
+如果事故记录显示内核在加载 `01_` 包的引擎模块时崩溃，请在重新启用前执行 `echo 0 > /data/adb/nomount/lkm-bl`。模块随后只用 kprobe 加载，不修补调用点。删除该文件即可恢复。
 
 ## 限制
 

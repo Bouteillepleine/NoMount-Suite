@@ -371,7 +371,7 @@ nm_lkm_boot_load() {
             {
                 echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
                 echo "reason=the installer's live load of the engine module never finished ($_ii) - the kernel most likely crashed loading it"
-                echo "hint=Re-arm to try it once more at boot (touch /data/adb/nomount/lkm-bl first to load it with kprobes only, no patched call sites), or use a kernel with NoMount built in and the 00_ zip"
+                echo "hint=Re-arm to try it once more at boot (echo 0 > /data/adb/nomount/lkm-bl first to load it with kprobes only, no patched call sites), or use a kernel with NoMount built in and the 00_ zip"
                 echo "kernel=$(uname -r)"
                 echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
                 nm_incident_pstore
@@ -751,7 +751,7 @@ nm_guard_fg_done() {
     nm_stage foreground-done
     _gfp=""
     [ -e "$NMDIR/probation" ] && _gfp=probation
-    rm -f "$NMDIR/bootcount"
+    nm_guard_count_clear
     echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg" &&
         nm_probation_end
     unset _gfp
@@ -783,7 +783,8 @@ nm_guard_late_hold() {
 }
 
 nm_guard_late_release() {
-    rm -f "$NMDIR/bootcount" "$NMDIR/.guard_fg"
+    nm_guard_count_clear
+    rm -f "$NMDIR/.guard_fg"
     nm_probation_end
     nm_stage finished
     nm_lastgood_write
@@ -823,6 +824,16 @@ nm_probation_end() {
     rm -f "$NMDIR/probation"
 }
 
+# Probation parks on one failed boot because its counter starts at 1, so a soft session that
+# keeps the probation keeps that 1 too.
+nm_guard_count_clear() {
+    if [ -e "$NMDIR/probation" ] && [ "$(nm_ssc_base)" -gt 0 ]; then
+        echo 1 > "$NMDIR/bootcount"
+    else
+        rm -f "$NMDIR/bootcount"
+    fi
+}
+
 # Watcher state from this kernel boot may belong to watchers still running, since a soft
 # reboot re-runs the boot scripts without a new kernel boot. Only an earlier boot's is stale.
 nm_watch_state_reset() {
@@ -836,21 +847,24 @@ nm_watch_state_reset() {
 }
 
 # Stop the watchers an earlier session of this kernel boot started, so a soft reboot replaces
-# them rather than adding a second set. Only pids recorded this boot that are still inotifyd.
+# them rather than adding a second set. Only pids recorded this boot that are still inotifyd
+# running this module's own handlers.
 nm_watchers_stop() {
     _wb=""; _wp=""
     [ -f "$NMDIR/.watchers" ] && read -r _wb _wp < "$NMDIR/.watchers"
     if [ -n "$_wb" ] && [ "$_wb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
         for _w in $_wp; do
             case "$_w" in ''|*[!0-9]*) continue ;; esac
-            case "$(tr '\0' ' ' 2>/dev/null < "/proc/$_w/cmdline")" in
-                inotifyd\ *|*/inotifyd\ *)
+            _wc=$(tr '\0' ' ' 2>/dev/null < "/proc/$_w/cmdline")
+            case "$_wc" in inotifyd\ *|*/inotifyd\ *) ;; *) continue ;; esac
+            case "${_wc#*inotifyd }" in
+                "$MODDIR/uidwatch.sh "*|"$MODDIR/checkwatch.sh "*)
                     kill "$_w" 2>/dev/null && nmlog "stopped watcher pid $_w, started earlier in this boot" ;;
             esac
         done
     fi
     rm -f "$NMDIR/.watchers" 2>/dev/null
-    unset _wb _wp _w
+    unset _wb _wp _w _wc
 }
 
 nm_guard_armed() {

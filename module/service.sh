@@ -432,7 +432,7 @@ fi
 # again only while its own passes run (nm_guard_late_hold), then clears it. Holding the
 # count from boot to the end of the late pass parked a healthy Suite after two reboots.
 if [ "$booted" = "1" ] && [ "${_late_owns_reset:-0}" != 1 ]; then
-    rm -f "$NMDIR/bootcount"
+    nm_guard_count_clear
     nm_probation_end
     nm_stage finished
     nm_lastgood_write
