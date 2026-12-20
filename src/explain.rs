@@ -15,7 +15,11 @@ struct Facts {
     losers: Vec<String>,
     // None: the engine could not be read.
     live: Option<Vec<String>>,
-    under_whiteout: Option<PathBuf>,
+    // Live whiteouts on an ancestor, each with its own scope.
+    under_whiteout: Vec<crate::nm::LiveRule>,
+    // A recorded my_* bind on the path or a parent, as the source it serves here.
+    // Err: binds.list could not be read.
+    bound_from: Result<Option<PathBuf>, String>,
     durable_whiteout: bool,
     absorbed_from: Option<PathBuf>,
     boot_only: bool,
@@ -82,12 +86,19 @@ fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
             })
             .collect()
     });
-    let under_whiteout = rules.as_ref().and_then(|rs| {
-        rs.iter()
-            .filter(|r| r.kind == crate::nm::LiveKind::Whiteout && r.target != path)
-            .find(|r| path.starts_with(&r.target))
-            .map(|r| r.target.clone())
-    });
+    let under_whiteout: Vec<crate::nm::LiveRule> = rules
+        .as_ref()
+        .map(|rs| {
+            rs.iter()
+                .filter(|r| r.kind == crate::nm::LiveKind::Whiteout && r.target != path)
+                .filter(|r| path.starts_with(&r.target))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let bound_from = crate::bind::tracked_result()
+        .map(|b| bound_source(&b, path))
+        .map_err(|e| e.to_string());
     let durable_whiteout = crate::whiteout::read()
         .unwrap_or_default()
         .iter()
@@ -122,6 +133,7 @@ fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
         losers,
         live,
         under_whiteout,
+        bound_from,
         durable_whiteout,
         absorbed_from,
         boot_only: crate::mount::deferred_to_boot(path),
@@ -150,12 +162,22 @@ fn lines(f: &Facts) -> Vec<(&'static str, String)> {
         "live",
         match &f.live {
             None => "unknown - the engine could not be read".to_string(),
-            Some(v) if v.is_empty() => "not in the engine's rule table: apps see stock".to_string(),
+            Some(v) if v.is_empty() && matches!(f.bound_from, Ok(None)) => {
+                "not in the engine's rule table: apps see stock".to_string()
+            }
+            Some(v) if v.is_empty() => "not in the engine's rule table".to_string(),
             Some(v) => v.join("; "),
         },
     ));
-    if let Some(w) = &f.under_whiteout {
-        out.push(("inside", format!("{} is hidden, so this is too", w.display())));
+    let plain = f.under_whiteout.iter().find(|w| w.uid == 0 && !w.scoped);
+    if let Some(w) = plain.or(f.under_whiteout.first()) {
+        let some = if plain.is_none() { " from the apps its rule covers" } else { "" };
+        out.push(("inside", format!("{} is hidden{some}, so this is too", w.target.display())));
+    }
+    match &f.bound_from {
+        Ok(Some(s)) => out.push(("bound", format!("a my_* bind serves {} here", s.display()))),
+        Err(e) => out.push(("bound", format!("unknown - binds.list could not be read: {e}"))),
+        Ok(None) => {}
     }
     if f.durable_whiteout {
         out.push(("hidden path", "on your Hidden paths list (whiteouts.txt)".to_string()));
@@ -167,7 +189,7 @@ fn lines(f: &Facts) -> Vec<(&'static str, String)> {
         out.push(("boot only", "a my_* path: rules here change only at boot".to_string()));
     }
     if let Some(a) = &f.app {
-        out.push(("app", app_line(a, f.under_whiteout.as_deref())));
+        out.push(("app", app_line(a, &f.under_whiteout, &f.bound_from)));
     }
     out
 }
@@ -175,7 +197,11 @@ fn lines(f: &Facts) -> Vec<(&'static str, String)> {
 /// What this app is served at the path, from the rule that applies to it: its scope and
 /// exclusions, whether it is public, and whether the app is on the hide list. Hide-list
 /// membership alone said "stock" for a public rule and "what is live" for an excluded app.
-fn app_line(a: &AppView, under: Option<&Path>) -> String {
+fn app_line(
+    a: &AppView,
+    under: &[crate::nm::LiveRule],
+    bound: &Result<Option<PathBuf>, String>,
+) -> String {
     use crate::nm::LiveKind;
     let n = &a.name;
     let u = match &a.uid {
@@ -190,14 +216,26 @@ fn app_line(a: &AppView, under: Option<&Path>) -> String {
     let rules: Vec<&crate::nm::LiveRule> =
         rules.iter().filter(|r| r.kind != LiveKind::VirtualDir).collect();
     let Some(r) = rules.iter().find(|r| r.serves(u)) else {
-        return match under {
-            _ if !rules.is_empty() => {
-                format!("{n} (uid {u}) is outside the rule's scope: it sees the stock file")
+        if !rules.is_empty() {
+            return format!("{n} (uid {u}) is outside the rule's scope: it sees the stock file");
+        }
+        // An ancestor whiteout hides this too, but only from the apps its own rule covers.
+        if let Some(w) = under.iter().find(|w| w.serves(u) && (!hidden || w.public)) {
+            return format!("{n} (uid {u}) {who}: {} is hidden, so this is too", w.target.display());
+        }
+        return match bound {
+            Ok(Some(s)) => format!(
+                "{n} (uid {u}) {who}: a my_* bind serves {} here, unless KernelSU unmounts \
+                 modules for this app",
+                s.display()
+            ),
+            Err(_) => format!(
+                "{n} (uid {u}) {who}: no engine rule here, and whether a my_* bind serves it \
+                 is unknown"
+            ),
+            Ok(None) => {
+                format!("{n} (uid {u}) {who}: nothing is served here, it sees the stock file")
             }
-            Some(w) if !hidden => {
-                format!("{n} (uid {u}) {who}: {} is hidden, so this is too", w.display())
-            }
-            _ => format!("{n} (uid {u}) {who}: nothing is served here, it sees the stock file"),
         };
     };
     match r.kind {
@@ -217,6 +255,18 @@ fn app_line(a: &AppView, under: Option<&Path>) -> String {
             )
         }
     }
+}
+
+/// The source a recorded bind serves at `path`: the deepest bind on it or on a parent.
+fn bound_source(binds: &[(PathBuf, PathBuf)], path: &Path) -> Option<PathBuf> {
+    binds
+        .iter()
+        .filter(|(t, _)| path.starts_with(t))
+        .max_by_key(|(t, _)| t.as_os_str().len())
+        .map(|(t, s)| match path.strip_prefix(t) {
+            Ok(rel) if !rel.as_os_str().is_empty() => s.join(rel),
+            _ => s.clone(),
+        })
 }
 
 pub fn run(path: &str, as_pkg: Option<&str>, json: bool) -> Result<()> {
@@ -253,7 +303,8 @@ mod tests {
             refused: Vec::new(),
             losers: Vec::new(),
             live: Some(Vec::new()),
-            under_whiteout: None,
+            under_whiteout: Vec::new(),
+            bound_from: Ok(None),
             durable_whiteout: false,
             absorbed_from: None,
             boot_only: false,
@@ -289,7 +340,7 @@ mod tests {
             hidden: Some(hidden),
             rules: Some(crate::nm::parse_list(rule)),
         };
-        let line = |rule: &str, hidden: bool| app_line(&view(rule, hidden), None);
+        let line = |rule: &str, hidden: bool| app_line(&view(rule, hidden), &[], &Ok(None));
         let inject = "/system/etc/x -> /data/adb/modules/M/system/etc/x\n";
         assert!(line(inject, false).ends_with("it sees /data/adb/modules/M/system/etc/x"));
         assert!(line(inject, true).contains("sees the stock file"));
@@ -302,8 +353,45 @@ mod tests {
         assert!(line("", false).contains("nothing is served here"));
         let mut a = view("", false);
         a.uid = Err("packages.list: permission denied".into());
-        assert!(app_line(&a, None).contains("could not be looked up"));
+        assert!(app_line(&a, &[], &Ok(None)).contains("could not be looked up"));
         a.uid = Ok(None);
-        assert!(app_line(&a, None).ends_with("is not installed"));
+        assert!(app_line(&a, &[], &Ok(None)).ends_with("is not installed"));
+        let single = "/system/etc/x -> /data/adb/modules/M/system/etc/x [UID: 10456]\n";
+        assert!(line(single, false).contains("outside the rule's scope"), "another app's rule");
+    }
+
+    #[test]
+    fn the_app_line_checks_an_ancestor_whiteout_s_scope_and_a_bind() {
+        let view = |hidden| AppView {
+            name: "com.b".into(),
+            uid: Ok(Some(10123)),
+            hidden: Some(hidden),
+            rules: Some(Vec::new()),
+        };
+        let all = crate::nm::parse_list("/system/etc (whiteout)\n");
+        assert!(app_line(&view(false), &all, &Ok(None)).contains("/system/etc is hidden"));
+        assert!(app_line(&view(true), &all, &Ok(None)).contains("sees the stock file"));
+        let not_b = crate::nm::parse_list(
+            "/system/etc (whiteout) [SCOPE: 0-4294967295] [DENY: 10123]\n",
+        );
+        assert!(app_line(&view(false), &not_b, &Ok(None)).contains("sees the stock file"));
+        let bound = Ok(Some(PathBuf::from("/data/adb/modules/M/my_product/etc/x")));
+        assert!(app_line(&view(false), &[], &bound)
+            .contains("a my_* bind serves /data/adb/modules/M/my_product/etc/x"));
+        assert!(app_line(&view(false), &[], &Err("denied".into())).contains("is unknown"));
+    }
+
+    #[test]
+    fn a_bind_on_the_path_or_a_parent_names_what_it_serves_there() {
+        let b = vec![(
+            PathBuf::from("/my_product/etc"),
+            PathBuf::from("/data/adb/modules/M/my_product/etc"),
+        )];
+        assert_eq!(
+            bound_source(&b, Path::new("/my_product/etc/x.xml")),
+            Some(PathBuf::from("/data/adb/modules/M/my_product/etc/x.xml"))
+        );
+        assert_eq!(bound_source(&b, Path::new("/my_product/etc")), Some(b[0].1.clone()));
+        assert_eq!(bound_source(&b, Path::new("/my_product/etcx")), None);
     }
 }

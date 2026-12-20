@@ -578,6 +578,11 @@ impl LiveRule {
         if self.uid_end != 0 && !(self.uid..=self.uid_end).contains(&uid) {
             return false;
         }
+        // No range: a nonzero uid is an appid, matched under every user, as the engine does.
+        let per_user = crate::blocklist::PER_USER_RANGE;
+        if self.uid_end == 0 && self.uid != 0 && self.uid % per_user != uid % per_user {
+            return false;
+        }
         !self.deny.contains(&crate::blocklist::appid(uid))
     }
 }
@@ -766,6 +771,9 @@ mod tests {
         let plain = parse_line("/a -> /b").expect("parsed");
         assert_eq!(plain.uid_end, 0);
         assert!(plain.serves(10150));
+        let single = parse_line("/a -> /b [UID: 10456]").expect("parsed");
+        assert!(single.serves(10456) && single.serves(1010456), "one appid, every user");
+        assert!(!single.serves(10123));
     }
 
     #[test]

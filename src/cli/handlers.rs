@@ -306,6 +306,13 @@ fn follows_denylist(follow_ksu: bool, early: bool) -> bool {
     follow_ksu && !early
 }
 
+/// Whether this pass adds its new keys to the mirror, removing none: an unreadable hide
+/// list's DenyList apps, and the early pass's glob hits. Without the second, a glob taken off
+/// before a late pass recorded its hits left those apps hidden with nothing naming them.
+fn extends_mirror(early: bool, list_known: bool, cache_known: bool) -> bool {
+    cache_known && (early || !list_known)
+}
+
 /// The mirror plus this pass's new keys, none removed; None when nothing is new.
 fn mirror_merged(
     cache: &BTreeMap<String, u32>,
@@ -575,13 +582,15 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         }
     }
 
-    if !list_known && cache_known {
+    if extends_mirror(early, list_known, cache_known) {
         if let Some(merged) = mirror_merged(&cache, &desired) {
-            eprintln!(
-                "nomount: the hide list is unreadable - {} new DenyList app(s) hidden and added \
-                 to the resolved-appid mirror, so a later pass can still un-hide them",
-                merged.len() - cache.len()
-            );
+            if !list_known {
+                eprintln!(
+                    "nomount: the hide list is unreadable - {} new DenyList app(s) hidden and \
+                     added to the resolved-appid mirror, so a later pass can still un-hide them",
+                    merged.len() - cache.len()
+                );
+            }
             blocklist::cache_replace(&merged);
         }
     }
@@ -1374,7 +1383,7 @@ mod tests {
             "may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known",
             "if follows_denylist(follow_ksu, early) {",
             "if mirror_feeds_desired(early, list_known) {",
-            "if !list_known && cache_known {",
+            "if extends_mirror(early, list_known, cache_known) {",
             "let early_pool = if early { blocklist::installed_packages() } else { None };",
             "(true, Some(p)) => p.as_slice(),",
         ] {
@@ -1389,6 +1398,9 @@ mod tests {
         assert!(mirror_feeds_desired(false, false), "an unreadable hide list keeps the mirror");
         assert!(mirror_feeds_desired(true, true) && !mirror_feeds_desired(false, true));
         assert!(follows_denylist(true, false), "an unread hide list still follows the DenyList");
+        assert!(extends_mirror(true, true, true), "the early pass records its glob hits");
+        assert!(extends_mirror(false, false, true) && !extends_mirror(false, true, true));
+        assert!(!extends_mirror(true, true, false), "an unread mirror is never rewritten");
         assert!(!follows_denylist(true, true) && !follows_denylist(false, false));
         let cache: BTreeMap<String, u32> = [("a".to_string(), 10100)].into();
         let mut desired = cache.clone();

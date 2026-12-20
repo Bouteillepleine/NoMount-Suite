@@ -1076,15 +1076,46 @@ fn expire_unseen(nm: &Nm) {
         return;
     }
     let expired = judge_seen(&record, &mut seen, &boot);
-    let mut released: Vec<String> = Vec::new();
+    let live = match expired.is_empty() {
+        true => Vec::new(),
+        false => match nm.list() {
+            Ok(l) => crate::nm::parse_list(&l),
+            Err(_) => {
+                eprintln!(
+                    "nomount: cannot list live rules - {} expired absorbed row(s) wait for the \
+                     next pass",
+                    expired.len()
+                );
+                write_seen(&seen);
+                return;
+            }
+        },
+    };
+    let (mut released, mut foreign, mut held) = (Vec::new(), Vec::new(), Vec::new());
     for t in &expired {
-        if !release_rule(nm, t) {
-            eprintln!("nomount: could not release {} - it stays live and recorded", t.display());
+        if !runtime_droppable(t, &[]) {
+            held.push(t.display().to_string());
             continue;
+        }
+        let Some(src) = record.iter().find(|(r, _)| r == t).map(|(_, s)| s.clone()) else {
+            continue;
+        };
+        match release_plan(&live, t, &src) {
+            Release::Foreign => foreign.push(t.display().to_string()),
+            Release::Nothing => released.push(t.display().to_string()),
+            Release::Ours(rules) => {
+                if rules.iter().any(|r| nm.del_rule(r).is_err()) {
+                    eprintln!(
+                        "nomount: could not release {} - it stays live and recorded",
+                        t.display()
+                    );
+                    continue;
+                }
+                released.push(t.display().to_string());
+            }
         }
         record.retain(|(r, _)| r != t);
         seen.remove(t);
-        released.push(t.display().to_string());
     }
     if !released.is_empty() {
         println!(
@@ -1093,9 +1124,78 @@ fn expire_unseen(nm: &Nm) {
             released.len(),
             released.join(", ")
         );
+    }
+    if !foreign.is_empty() {
+        println!(
+            "dropped {} absorbed row(s) whose module has not bound them for {SEEN_MISSES_MAX} \
+             boots; another writer serves the path now and its rule is left alone: {}",
+            foreign.len(),
+            foreign.join(", ")
+        );
+    }
+    if !held.is_empty() {
+        println!(
+            "held {} absorbed rule(s) on a my_* partition that have not been bound for \
+             {SEEN_MISSES_MAX} boots: the next boot drops them before zygote starts, because \
+             changing one on a live system has rebooted a device: {}",
+            held.len(),
+            held.join(", ")
+        );
+    }
+    if !released.is_empty() || !foreign.is_empty() {
         set_absorbed_pairs(&record);
     }
     write_seen(&seen);
+}
+
+/// What releasing an expired row may delete: only the rule absorb put there, matched by its
+/// recorded source, never another writer's rule on the same path.
+enum Release<'a> {
+    Nothing,
+    Ours(Vec<&'a crate::nm::LiveRule>),
+    Foreign,
+}
+
+fn release_plan<'a>(live: &'a [crate::nm::LiveRule], t: &Path, src: &Path) -> Release<'a> {
+    let here: Vec<&crate::nm::LiveRule> = live.iter().filter(|r| r.target == t).collect();
+    let ours: Vec<&crate::nm::LiveRule> = here
+        .iter()
+        .copied()
+        .filter(|r| r.kind == crate::nm::LiveKind::Inject && r.source.as_deref() == Some(src))
+        .collect();
+    match (ours.is_empty(), here.is_empty()) {
+        (false, _) => Release::Ours(ours),
+        (true, true) => Release::Nothing,
+        (true, false) => Release::Foreign,
+    }
+}
+
+/// The boot pass, after `nm.clear`: a my_* row the late pass held is dropped by not
+/// re-serving it, unless its module bound it again this boot.
+pub(crate) fn drop_held_expired(pairs: Vec<(PathBuf, PathBuf)>) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(mut seen) = read_seen() else { return pairs };
+    let (gone, kept): (Vec<_>, Vec<_>) = pairs
+        .into_iter()
+        .partition(|(t, _)| held_expired(t, &seen) && !still_mounted(t));
+    if gone.is_empty() {
+        return kept;
+    }
+    for (t, _) in &gone {
+        seen.remove(t);
+    }
+    set_absorbed_pairs(&kept);
+    write_seen(&seen);
+    println!(
+        "released {} absorbed rule(s) on a my_* partition whose module has not bound them \
+         for {SEEN_MISSES_MAX} boots: {}",
+        gone.len(),
+        gone.iter().map(|(t, _)| t.display().to_string()).collect::<Vec<_>>().join(", ")
+    );
+    kept
+}
+
+fn held_expired(t: &Path, seen: &HashMap<PathBuf, Seen>) -> bool {
+    !runtime_droppable(t, &[]) && seen.get(t).is_some_and(|s| s.misses >= SEEN_MISSES_MAX)
 }
 
 /// Why absorbing this bind would serve nothing, asked before it is unmounted: `inject` runs
@@ -3074,6 +3174,10 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
         }
     }
     let rules = fresh.len() as u32;
+    // Seen now: a new source at an old target must not inherit that target's misses.
+    if !dry_run {
+        note_seen(&fresh.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
+    }
     let fresh_pairs: Vec<(PathBuf, PathBuf)> = fresh;
     match record {
         Ok(mut all) => {
@@ -4517,6 +4621,40 @@ mod tests {
         assert!(judge_seen(&record, &mut seen, "b3").is_empty());
         assert_eq!(seen[&t].misses, 0);
         assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn an_expired_row_releases_only_the_rule_absorb_put_there() {
+        let live = crate::nm::parse_list(
+            "/system/etc/a -> /data/adb/modules/X/a\n\
+             /system/etc/b -> /data/adb/modules/Y/b\n\
+             /system/etc/c (whiteout) [UID: 10123]\n",
+        );
+        let plan = |t: &str, s: &str| release_plan(&live, Path::new(t), Path::new(s));
+        assert!(matches!(plan("/system/etc/a", "/data/adb/modules/X/a"), Release::Ours(r) if r.len() == 1));
+        assert!(
+            matches!(plan("/system/etc/b", "/data/adb/modules/X/b"), Release::Foreign),
+            "another module serves it now"
+        );
+        assert!(
+            matches!(plan("/system/etc/c", "/data/adb/modules/X/c"), Release::Foreign),
+            "a whiteout is never the rule absorb put there"
+        );
+        assert!(matches!(plan("/system/etc/d", "/data/adb/modules/X/d"), Release::Nothing));
+    }
+
+    #[test]
+    fn an_expired_my_partition_row_is_held_for_the_boot_pass() {
+        let row = |misses| Seen { boot: "b1".into(), misses, counted: "b3".into() };
+        let seen = HashMap::from([
+            (PathBuf::from("/my_product/etc/f"), row(2)),
+            (PathBuf::from("/my_product/etc/g"), row(1)),
+            (PathBuf::from("/system/etc/f"), row(2)),
+        ]);
+        assert!(held_expired(Path::new("/my_product/etc/f"), &seen));
+        assert!(!held_expired(Path::new("/my_product/etc/g"), &seen), "one miss short");
+        assert!(!held_expired(Path::new("/system/etc/f"), &seen), "the late pass releases it");
+        assert!(!held_expired(Path::new("/my_product/etc/new"), &seen));
     }
 
     #[test]

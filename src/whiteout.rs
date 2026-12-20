@@ -411,7 +411,12 @@ pub fn list() -> Result<()> {
             .map(|r| r.target.to_string_lossy().into_owned())
             .collect()
     };
-    let (live, served) = (of_kind(crate::nm::LiveKind::Whiteout), of_kind(crate::nm::LiveKind::Inject));
+    let live = of_kind(crate::nm::LiveKind::Whiteout);
+    let served: std::collections::HashSet<String> = rules
+        .iter()
+        .filter(|r| yields_to(r))
+        .map(|r| r.target.to_string_lossy().into_owned())
+        .collect();
     for e in &entries {
         let applied = live.contains(e);
         let present = Path::new(e).exists();
@@ -439,10 +444,16 @@ pub fn list() -> Result<()> {
     Ok(())
 }
 
+/// A live rule a hide yields to: a uid-0 injection. One scoped to a single app does not
+/// collide with a uid-0 hide. `list` asks the same, so it reports only the yields apply makes.
+fn yields_to(r: &crate::nm::LiveRule) -> bool {
+    r.kind == crate::nm::LiveKind::Inject && r.uid == 0
+}
+
 fn served_targets(list: &str, binds: &[(PathBuf, PathBuf)]) -> std::collections::HashSet<PathBuf> {
     crate::nm::parse_list(list)
         .into_iter()
-        .filter(|r| r.kind == crate::nm::LiveKind::Inject && r.uid == 0)
+        .filter(yields_to)
         .map(|r| r.target)
         .chain(binds.iter().map(|(t, _)| t.clone()))
         .collect()
