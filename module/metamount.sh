@@ -21,11 +21,11 @@ nm_state_dir_repair
 
 nm_boot_log_rotate
 
-rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
-    "$NMDIR/.checkwatch.pid" 2>/dev/null
+nm_watch_state_reset
 
 cat /proc/sys/kernel/random/boot_id > "$NMDIR/mountpass.ts" 2>/dev/null \
     || nmlog "⚠ could not stamp mountpass.ts - service.sh will report that no boot entry point ran"
+nm_ssc_base_record "$(getprop sys.system_server.start_count 2>/dev/null)"
 
 LOCK="$NMDIR/.mount.lock"
 if ! ( : >> "$LOCK" ) 2>/dev/null; then

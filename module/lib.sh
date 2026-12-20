@@ -371,7 +371,7 @@ nm_lkm_boot_load() {
             {
                 echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
                 echo "reason=the installer's live load of the engine module never finished ($_ii) - the kernel most likely crashed loading it"
-                echo "hint=Re-arm to try it once more at boot, or use a kernel with NoMount built in and the 00_ zip"
+                echo "hint=Re-arm to try it once more at boot (echo 0 > /data/adb/nomount/lkm-bl first to load it with kprobes only, no patched call sites), or use a kernel with NoMount built in and the 00_ zip"
                 echo "kernel=$(uname -r)"
                 echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
                 nm_incident_pstore
@@ -557,9 +557,24 @@ nm_rule_counts() {
     return 0
 }
 
+# This boot's mount pass ran: metamount.sh, or post-fs-data.sh on Magisk, stamped
+# mountpass.ts. Absorb serves and unmounts too, and on a boot whose pass never ran (another
+# metamodule holds the slot) that is serving after zygote with nothing else served. An
+# unreadable boot id counts as ran, as service.sh reads it.
+nm_pass_ran() {
+    _pr=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    if [ -n "$_pr" ] && [ "$(cat "$NMDIR/mountpass.ts" 2>/dev/null)" != "$_pr" ]; then
+        unset _pr
+        return 1
+    fi
+    unset _pr
+    return 0
+}
+
 nm_early_absorb() {
     [ -e "$NMDIR/disabled" ] && return 0
     nm_guard_armed || return 0
+    nm_pass_ran || return 0
     [ -x "$BIN" ] || return 0
     [ -f "$NMDIR/my_hookless" ] || return 0
     _ea=$(nmto 60 "$BIN" absorb --early 2>&1)
@@ -574,10 +589,30 @@ nm_early_absorb() {
     fi
 }
 
+# post-fs-data.sh and metamount.sh can arm at the same moment once ksud's post-fs-data
+# deadline has passed, and two read-modify-writes of bootcount counted one boot twice. The
+# lock makes the guard.ts test below see the other caller's stamp. Held past ~10 s, it is
+# ignored rather than waited on: metamount.sh runs with no timeout of its own.
+nm_guard_arm() {
+    if command -v flock >/dev/null 2>&1 && ( : >> "$NMDIR/.arm.lock" ) 2>/dev/null; then
+        (
+            _gw=0
+            while ! flock -n 7 2>/dev/null; do
+                [ "$_gw" -ge 50 ] && break
+                sleep 0.2
+                _gw=$((_gw + 1))
+            done
+            nm_guard_arm_now
+        ) 7>>"$NMDIR/.arm.lock"
+        return $?
+    fi
+    nm_guard_arm_now
+}
+
 # The counter half of the guard. Idempotent for the boot: guard.ts holds this boot's
 # boot_id once armed, so a second nm_guard_bump in the same boot does not count twice.
 # If boot_id cannot be read every call counts, so one boot reaches GUARD_MAX and trips it.
-nm_guard_arm() {
+nm_guard_arm_now() {
     for _f in bootcount disabled; do
         if [ -e "$NMDIR/$_f" ] && [ ! -f "$NMDIR/$_f" ]; then
             rm -rf "${NMDIR:?}/$_f" 2>/dev/null
@@ -716,9 +751,9 @@ nm_guard_fg_done() {
     nm_stage foreground-done
     _gfp=""
     [ -e "$NMDIR/probation" ] && _gfp=probation
-    rm -f "$NMDIR/bootcount"
+    nm_guard_count_clear
     echo "$_gfp" > "$NMDIR/.guard_fg.nm$$" && mv -f "$NMDIR/.guard_fg.nm$$" "$NMDIR/.guard_fg" &&
-        rm -f "$NMDIR/probation"
+        nm_probation_end
     unset _gfp
 }
 
@@ -748,9 +783,88 @@ nm_guard_late_hold() {
 }
 
 nm_guard_late_release() {
-    rm -f "$NMDIR/bootcount" "$NMDIR/.guard_fg" "$NMDIR/probation"
+    nm_guard_count_clear
+    rm -f "$NMDIR/.guard_fg"
+    nm_probation_end
     nm_stage finished
     nm_lastgood_write
+}
+
+# sys.system_server.start_count counts every start since the KERNEL booted, and a manager
+# "soft reboot" (ksud soft-reboot: stop, the boot scripts, start) keeps it, so three of them
+# read as a crash loop. Recorded before zygote; $1 = the start count read then.
+nm_ssc_base_record() {
+    _sb=$1
+    case "$_sb" in ''|*[!0-9]*) _sb=0 ;; esac
+    echo "$(cat "$NM_BOOT_ID" 2>/dev/null) $_sb" > "$NMDIR/.ssc_base.nm$$" 2>/dev/null &&
+        mv -f "$NMDIR/.ssc_base.nm$$" "$NMDIR/.ssc_base" 2>/dev/null
+    unset _sb
+}
+
+# Starts before this session, as recorded in this kernel boot; 0 on a cold boot.
+nm_ssc_base() {
+    _sbb=""; _sbn=0
+    [ -f "$NMDIR/.ssc_base" ] && read -r _sbb _sbn < "$NMDIR/.ssc_base"
+    case "$_sbn" in ''|*[!0-9]*) _sbn=0 ;; esac
+    { [ -n "$_sbb" ] && [ "$_sbb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; } || _sbn=0
+    echo "$_sbn"
+    unset _sbb _sbn
+}
+
+# A start count as this session's starts; anything unreadable passes through unchanged.
+nm_ssc_since() {
+    case "$1" in ''|*[!0-9]*) echo "$1"; return 0 ;; esac
+    echo $(($1 - ${2:-0}))
+}
+
+# A soft-reboot session runs the new scripts over the LKM the cold boot loaded, so it proves
+# nothing about new engine code: the install or re-arm probation waits for a cold boot.
+nm_probation_end() {
+    [ "$(nm_ssc_base)" -gt 0 ] && return 0
+    rm -f "$NMDIR/probation"
+}
+
+# Probation parks on one failed boot because its counter starts at 1, so a soft session that
+# keeps the probation keeps that 1 too.
+nm_guard_count_clear() {
+    if [ -e "$NMDIR/probation" ] && [ "$(nm_ssc_base)" -gt 0 ]; then
+        echo 1 > "$NMDIR/bootcount"
+    else
+        rm -f "$NMDIR/bootcount"
+    fi
+}
+
+# Watcher state from this kernel boot may belong to watchers still running, since a soft
+# reboot re-runs the boot scripts without a new kernel boot. Only an earlier boot's is stale.
+nm_watch_state_reset() {
+    _wb=""
+    [ -f "$NMDIR/.watchers" ] && read -r _wb _wrest < "$NMDIR/.watchers"
+    if [ -z "$_wb" ] || [ "$_wb" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
+        rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
+            "$NMDIR/.checkwatch.pid" "$NMDIR/.watchers" 2>/dev/null
+    fi
+    unset _wb _wrest
+}
+
+# Stop the watchers an earlier session of this kernel boot started, so a soft reboot replaces
+# them rather than adding a second set. Only pids recorded this boot that are still inotifyd
+# running this module's own handlers.
+nm_watchers_stop() {
+    _wb=""; _wp=""
+    [ -f "$NMDIR/.watchers" ] && read -r _wb _wp < "$NMDIR/.watchers"
+    if [ -n "$_wb" ] && [ "$_wb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
+        for _w in $_wp; do
+            case "$_w" in ''|*[!0-9]*) continue ;; esac
+            _wc=$(tr '\0' ' ' 2>/dev/null < "/proc/$_w/cmdline")
+            case "$_wc" in inotifyd\ *|*/inotifyd\ *) ;; *) continue ;; esac
+            case "${_wc#*inotifyd }" in
+                "$MODDIR/uidwatch.sh "*|"$MODDIR/checkwatch.sh "*)
+                    kill "$_w" 2>/dev/null && nmlog "stopped watcher pid $_w, started earlier in this boot" ;;
+            esac
+        done
+    fi
+    rm -f "$NMDIR/.watchers" 2>/dev/null
+    unset _wb _wp _w _wc
 }
 
 nm_guard_armed() {

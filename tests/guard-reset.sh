@@ -156,6 +156,74 @@ check "  and says so when one stays" "$(grep -c 'could not umount every recorded
 unset STUB_RC BIN
 
 echo
+echo "manager soft reboots inside one kernel boot"
+since() { nm_ssc_since "$1" "$(nm_ssc_base)"; }
+fresh; boot foreground; nm_ssc_base_record ""
+check "a cold boot counts from zero" "$(soft "$(since 4)")" "parked"
+fresh; boot foreground; nm_ssc_base_record 3
+check "a third soft reboot's first start parks nothing" "$(soft "$(since 4)")" "running"
+check "  but three restarts after it still do" "$(soft "$(since 7)")" "parked"
+fresh; boot foreground; nm_ssc_base_record 3; echo "boot-other-$$" > "$NM_BOOT_ID"
+check "a count recorded in an earlier kernel boot is ignored" "$(nm_ssc_base)" "0"
+probation; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_late_release
+check "a soft-reboot session keeps the install probation" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "on"
+boot clean
+check "  and the cold boot after it ends it" "$([ -e "$NMDIR/probation" ] && echo on || echo off)" "off"
+probation; boot foreground; nm_ssc_base_record 2; c=$(cat "$NMDIR/bootcount")
+nm_guard_fg_done; nm_guard_late_hold "$c"; nm_guard_late_release
+check "  keeping its counter at 1" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
+boot foreground; boot foreground
+check "  so one failed cold boot after it still parks" "$(tripped)" "tripped"
+fresh; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_late_release
+check "a soft session with no probation leaves no count" "$([ -e "$NMDIR/bootcount" ] && echo held || echo none)" "none"
+fresh; boot foreground; : > "$NMDIR/.uidwatch.lock"; echo "$(cat "$NM_BOOT_ID") 1" > "$NMDIR/.watchers"
+nm_watch_state_reset
+check "watcher locks from this kernel boot are kept" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "kept"
+echo "boot-next-$$" > "$NM_BOOT_ID"; nm_watch_state_reset
+check "  and an earlier boot's are cleared" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "gone"
+# A fake inotifyd whose command line names its handler, as the real one's does.
+printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$WORK/inotifyd"; chmod 0755 "$WORK/inotifyd"
+"$WORK/inotifyd" "$MODDIR/uidwatch.sh" /data/system:w & w1=$!
+"$WORK/inotifyd" "$WORK/other/uidwatch.sh" /data/system:w & w3=$!
+sleep 30 & w2=$!
+sleep 0.3
+fresh; boot foreground; echo "$(cat "$NM_BOOT_ID") $w1 $w2 $w3" > "$NMDIR/.watchers"
+nm_watchers_stop; sleep 1
+check "a soft reboot stops this boot's watchers before starting new ones" \
+	"$(kill -0 "$w1" 2>/dev/null && echo alive || echo stopped)" "stopped"
+check "  and nothing that is not inotifyd" "$(kill -0 "$w2" 2>/dev/null && echo alive || echo stopped)" "alive"
+check "  nor another module's inotifyd on a reused pid" "$(kill -0 "$w3" 2>/dev/null && echo alive || echo stopped)" "alive"
+"$WORK/inotifyd" "$MODDIR/checkwatch.sh" /x:c & w1=$!
+sleep 0.3
+echo "boot-old-$$ $w1" > "$NMDIR/.watchers"; nm_watchers_stop
+check "  and no pid recorded in an earlier kernel boot" "$(kill -0 "$w1" 2>/dev/null && echo alive || echo stopped)" "alive"
+kill "$w1" "$w2" "$w3" 2>/dev/null
+unset w1 w2 w3
+
+echo
+echo "absorb on a boot whose mount pass never ran"
+fresh; boot foreground; rm -f "$WORK/bin.calls"; BIN="$WORK/stub"; : > "$NMDIR/my_hookless"
+nm_early_absorb
+check "another metamodule's boot runs no early absorb" "$(cat "$WORK/bin.calls" 2>/dev/null)" ""
+cat "$NM_BOOT_ID" > "$NMDIR/mountpass.ts"; nm_early_absorb
+check "  while this boot's own pass does" "$(cat "$WORK/bin.calls" 2>/dev/null)" "absorb --early"
+unset BIN
+
+echo
+echo "two boot scripts arming at once"
+double=0; t=0
+while [ "$t" -lt 20 ]; do
+	fresh; echo "race-$t-$$" > "$NM_BOOT_ID"; echo 1 > "$NMDIR/bootcount"; : > "$NMDIR/probation"
+	nm_guard_bump a >/dev/null 2>&1 &
+	nm_guard_bump b >/dev/null 2>&1 &
+	wait
+	[ "$(cat "$NMDIR/bootcount")" = 2 ] || double=$((double + 1))
+	t=$((t + 1))
+done
+check "a probation boot armed twice at once is counted once" "$double" "0"
+unset double t
+
+echo
 echo "what the incident says about the cause"
 NM_MODULES="$WORK/modules"; NM_TOMBSTONES="$WORK/tomb"
 mkdir -p "$NM_MODULES/hma/zygisk" "$NM_MODULES/pif/zygisk" "$NM_MODULES/off/zygisk" "$NM_MODULES/plain" "$NM_TOMBSTONES" "$WORK/bin"

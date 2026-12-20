@@ -55,7 +55,7 @@ nm_lkm_guard_lines() {
 	command -v dmesg >/dev/null 2>&1 || return 0
 	dmesg -r 2>/dev/null | grep -E '^<[0-4]>' | sed 's/^<[0-9]*>\(\[[^]]*\] *\)*//' |
 		grep '^nomount: ' |
-		grep -vE '^nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|no symbol version)'
+		grep -vE '^nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|no symbol version|unknown parameter)'
 }
 
 # The engine build a module file carries (NM_MODULE_VERSION is its one bare x.y.z string).
@@ -100,12 +100,15 @@ nm_lkm_build_of() {
 # where insmod checks each symbol's CRC. On a stock GKI a strict attempt fails.
 # The branch-link backend patches each hooked call site into a direct branch, so a
 # caller the guards do not block reaches the kernel with no exception. It is on unless
-# the switch file reads 0, which puts every hook back on a kprobe (the pre-bl path).
+# the switch file exists without a 1 or 2 in it (touched, or 0), which puts every hook back
+# on a kprobe (the pre-bl path). $1 = the module: one built before bl does not get it, or
+# the kernel logs "unknown parameter 'bl' ignored" on every boot.
 nm_lkm_params() {
+	tr '\0' '\n' < "$1" 2>/dev/null | grep -q '^parm=bl:' || return 0
 	_bl=1
-	if [ -r "$NM_LKM_BL_SWITCH" ]; then
+	if [ -e "$NM_LKM_BL_SWITCH" ]; then
 		_v=$(tr -dc 012 < "$NM_LKM_BL_SWITCH" 2>/dev/null | cut -c1)
-		[ -n "$_v" ] && _bl=$_v
+		_bl=${_v:-0}
 	fi
 	echo "bl=$_bl"
 }
@@ -115,11 +118,11 @@ nm_lkm_insert() {
 	_strict="${2:-}"
 	[ -f "$_ko" ] || return 1
 	_out=""
-	_params=$(nm_lkm_params)
+	_params=$(nm_lkm_params "$_ko")
 
 	if [ "$_strict" != strict ] && command -v ksud >/dev/null 2>&1 &&
 	   ksud -h 2>&1 | grep -qE '(^|[[:space:]])insmod([[:space:]]|$)'; then
-		if _out=$(ksud insmod "$_ko" "$_params" 2>&1); then
+		if _out=$(ksud insmod "$_ko" ${_params:+"$_params"} 2>&1); then
 			nm_lkm_probe && return 0
 			return 2
 		fi
@@ -139,7 +142,7 @@ nm_lkm_insert() {
 		# ko-loader is the only step that can rewrite vermagic, so its output is
 		# the one line that explains why a module did or did not go in. Throwing
 		# it away left an install log with two "trying" lines and no reason.
-		if _out=$("$NM_LKM_LOADER" "$_ko" "$_params" 2>&1); then
+		if _out=$("$NM_LKM_LOADER" "$_ko" ${_params:+"$_params"} 2>&1); then
 			nm_lkm_echo "$_out"
 			nm_lkm_probe && return 0
 			return 2
@@ -150,7 +153,7 @@ nm_lkm_insert() {
 	fi
 
 	if command -v insmod >/dev/null 2>&1; then
-		if _out=$(insmod "$_ko" "$_params" 2>&1); then
+		if _out=$(insmod "$_ko" ${_params:+"$_params"} 2>&1); then
 			nm_lkm_probe && return 0
 			return 2
 		else
