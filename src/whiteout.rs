@@ -310,30 +310,86 @@ pub(crate) fn remove_locked(target: &str) -> Result<()> {
         println!("ok: {t} removed - my_* paths change only at boot, so it stays hidden until the next boot");
         return Ok(());
     }
-    match Nm::new().del(Path::new(t)) {
-        Ok(()) => {
-            println!("ok: {t} no longer hidden");
-            Ok(())
-        }
-        Err(e) => Err(e.context(format!(
+    let failed = |e: anyhow::Error| {
+        e.context(format!(
             "removed {t} from the durable list, but un-hiding it now FAILED - it stays \
              hidden until the next reboot"
-        ))),
+        ))
+    };
+    let rules = live_rules().map_err(failed)?;
+    let here: Vec<&crate::nm::LiveRule> =
+        rules.iter().filter(|r| r.target == Path::new(t)).collect();
+    match unhide(&here, || whiteout_claim(t)) {
+        Unhide::Nothing => println!("ok: {t} removed (the engine was not hiding it)"),
+        Unhide::Yield => println!(
+            "ok: {t} removed - a module serves that path, and its rule there is left alone"
+        ),
+        Unhide::Claimed(by) => println!("ok: {t} removed - it stays hidden by {by}"),
+        Unhide::Unknown => println!(
+            "ok: {t} removed - whether a module hides it too could not be read, so it stays \
+             hidden until `nomount reload`"
+        ),
+        Unhide::Del => {
+            Nm::new().del(Path::new(t)).map_err(failed)?;
+            println!("ok: {t} no longer hidden");
+        }
     }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Unhide {
+    Nothing,
+    /// The live rule is an injection that won over this entry.
+    Yield,
+    Claimed(String),
+    Unknown,
+    Del,
+}
+
+/// What `whiteout remove` may do to the engine at its path. `nm del` takes whatever
+/// unscoped rule is there, so deleting blind took a module's injection that had won over
+/// the entry, or a module's own whiteout of the same path.
+fn unhide(
+    here: &[&crate::nm::LiveRule],
+    claim: impl FnOnce() -> Result<Option<String>>,
+) -> Unhide {
+    use crate::nm::LiveKind;
+    if here.iter().any(|r| r.kind == LiveKind::Inject) {
+        return Unhide::Yield;
+    }
+    let whiteouts: Vec<&&crate::nm::LiveRule> =
+        here.iter().filter(|r| r.kind == LiveKind::Whiteout).collect();
+    if whiteouts.is_empty() {
+        return Unhide::Nothing;
+    }
+    if whiteouts.iter().all(|r| r.scoped || r.uid != 0) {
+        return Unhide::Claimed("another writer's scoped rule".into());
+    }
+    match claim() {
+        Ok(Some(by)) => Unhide::Claimed(by),
+        Ok(None) => Unhide::Del,
+        Err(_) => Unhide::Unknown,
+    }
+}
+
+/// Who else hides this path: a module's planned whiteout, or absorb's takeover of a module
+/// tmpfs there.
+fn whiteout_claim(t: &str) -> Result<Option<String>> {
+    if crate::absorb::read_absorbed_tmpfs_targets()?.contains(Path::new(t)) {
+        return Ok(Some("absorb, in place of a module's tmpfs".into()));
+    }
+    let (plan, _, _) = crate::mount::collect_plan()?;
+    Ok(plan
+        .iter()
+        .find(|e| e.target == Path::new(t) && e.kind == crate::mount::PlanKind::Whiteout)
+        .map(|e| format!("module {}", e.module)))
 }
 
 fn live_rules() -> Result<Vec<crate::nm::LiveRule>> {
     Ok(crate::nm::parse_list(&Nm::new().list().context(
         "cannot read the engine's rule set, so nothing can be said about which entries are applied",
     )?))
-}
-
-fn live_whiteouts() -> Result<std::collections::HashSet<String>> {
-    Ok(live_rules()?
-        .into_iter()
-        .filter(|r| r.kind == crate::nm::LiveKind::Whiteout)
-        .map(|r| r.target.to_string_lossy().into_owned())
-        .collect())
 }
 
 pub fn list() -> Result<()> {
@@ -344,10 +400,18 @@ pub fn list() -> Result<()> {
     }
     // The durable half is readable without the engine, and a kernel with no
     // CONFIG_NOMOUNT is exactly when someone needs to see - and clear - this list.
-    let (live, engine_up) = match live_whiteouts() {
-        Ok(l) => (l, true),
-        Err(_) => (Default::default(), false),
+    let (rules, engine_up) = match live_rules() {
+        Ok(r) => (r, true),
+        Err(_) => (Vec::new(), false),
     };
+    let of_kind = |k: crate::nm::LiveKind| -> std::collections::HashSet<String> {
+        rules
+            .iter()
+            .filter(|r| r.kind == k)
+            .map(|r| r.target.to_string_lossy().into_owned())
+            .collect()
+    };
+    let (live, served) = (of_kind(crate::nm::LiveKind::Whiteout), of_kind(crate::nm::LiveKind::Inject));
     for e in &entries {
         let applied = live.contains(e);
         let present = Path::new(e).exists();
@@ -357,6 +421,8 @@ pub fn list() -> Result<()> {
         }
         let state = if !engine_up {
             "not applied - the engine did not answer"
+        } else if served.contains(e) {
+            "yields to the module serving it"
         } else {
             match (applied, present) {
                 (true, false) => "hidden",
@@ -810,5 +876,21 @@ mod tests {
             parse(raw),
             vec!["/product/app/Foo".to_string(), "/system/bin/x".to_string()]
         );
+    }
+
+    #[test]
+    fn remove_deletes_only_a_whiteout_nobody_else_claims() {
+        let rules = |l: &str| crate::nm::parse_list(l);
+        let never = || -> Result<Option<String>> { panic!("no claim lookup for this case") };
+        let inject = rules("/system/etc/hosts -> /data/adb/modules/adblock/system/etc/hosts\n");
+        assert_eq!(unhide(&inject.iter().collect::<Vec<_>>(), never), Unhide::Yield);
+        assert_eq!(unhide(&[], never), Unhide::Nothing);
+        let wo = rules("/system/app/Foo (whiteout)\n");
+        let wo: Vec<_> = wo.iter().collect();
+        assert_eq!(unhide(&wo, || Ok(None)), Unhide::Del);
+        assert_eq!(unhide(&wo, || Ok(Some("module X".into()))), Unhide::Claimed("module X".into()));
+        assert_eq!(unhide(&wo, || Err(anyhow::anyhow!("unreadable"))), Unhide::Unknown);
+        let scoped = rules("/system/app/Foo (whiteout) [UID: 10123]\n");
+        assert!(matches!(unhide(&scoped.iter().collect::<Vec<_>>(), never), Unhide::Claimed(_)));
     }
 }

@@ -315,6 +315,37 @@ fn tracked_full() -> Vec<(PathBuf, PathBuf, String)> {
         .unwrap_or_default()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Here {
+    Nothing,
+    /// The recorded bind is the top mount.
+    Ours,
+    /// The recorded bind is there, under another mount.
+    Buried,
+    /// Only other mounts are there.
+    Foreign,
+    Unknown,
+}
+
+fn recorded_here(target: &Path, source: &Path) -> Here {
+    let Ok(body) = fs::read("/proc/self/mountinfo") else { return Here::Unknown };
+    here_in(&crate::absorb::parse_mountinfo_bytes(&body), target, source)
+}
+
+fn here_in(rows: &[crate::absorb::MountRow], target: &Path, source: &Path) -> Here {
+    let roots = crate::absorb::fs_roots(rows);
+    let ours = |r: &&crate::absorb::MountRow| {
+        crate::absorb::source_of(r, &roots).as_deref() == Some(source)
+    };
+    let at: Vec<&crate::absorb::MountRow> = rows.iter().filter(|r| r.target == target).collect();
+    match at.last() {
+        None => Here::Nothing,
+        Some(top) if ours(top) => Here::Ours,
+        Some(_) if at.iter().any(ours) => Here::Buried,
+        Some(_) => Here::Foreign,
+    }
+}
+
 fn umount_target(target: &Path) -> Result<(), String> {
     let c = CString::new(target.as_os_str().as_encoded_bytes())
         .map_err(|_| "nul byte in path".to_string())?;
@@ -388,6 +419,29 @@ pub fn teardown_all() -> bool {
         let Some((t, s, lbl)) = parse_line(line) else {
             continue;
         };
+        match recorded_here(&t, &s) {
+            Here::Foreign => {
+                // binds.list outlives a reboot and the binds do not: after one, whatever is
+                // here was put there by another module's post-fs-data.sh.
+                println!(
+                    "nomount: not unmounting {}: what is mounted there now is not the recorded \
+                     bind, so its row is dropped",
+                    t.display()
+                );
+                restore_source_label(&s, &lbl);
+                continue;
+            }
+            Here::Buried | Here::Unknown => {
+                eprintln!(
+                    "nomount: not unmounting {}: the recorded bind is not the top mount there, \
+                     or the mount table could not be read; keeping its record for the next pass",
+                    t.display()
+                );
+                kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
+                continue;
+            }
+            Here::Nothing | Here::Ours => {}
+        }
         if let Err(e) = umount_target(&t) {
             eprintln!(
                 "nomount: could not umount the bind over {} ({e}); keeping its record and \
@@ -482,5 +536,21 @@ mod tests {
         assert_eq!(label_to_restore(""), "u:object_r:adb_data_file:s0");
         assert_eq!(label_to_restore("u:object_r:system_file:s0"), "u:object_r:system_file:s0");
         restore_source_label(Path::new(""), "");
+    }
+
+    #[test]
+    fn teardown_unmounts_only_the_recorded_bind_on_top() {
+        let src = Path::new("/data/adb/modules/A/my_product/etc/x");
+        let t = Path::new("/my_product/etc/x");
+        let row = |id: u32, root: &str| {
+            format!("{id} 30 254:40 {root} /my_product/etc/x rw - ext4 /dev/block/dm-40 rw\n")
+        };
+        let data = "30 1 254:40 / /data rw - ext4 /dev/block/dm-40 rw\n";
+        let rows = |extra: &str| crate::absorb::parse_mountinfo(&format!("{data}{extra}"));
+        assert_eq!(here_in(&rows(""), t, src), Here::Nothing);
+        assert_eq!(here_in(&rows(&row(90, "/adb/modules/A/my_product/etc/x")), t, src), Here::Ours);
+        assert_eq!(here_in(&rows(&row(90, "/adb/modules/B/my_product/etc/x")), t, src), Here::Foreign);
+        let stacked = row(90, "/adb/modules/A/my_product/etc/x") + &row(91, "/adb/modules/B/x");
+        assert_eq!(here_in(&rows(&stacked), t, src), Here::Buried);
     }
 }

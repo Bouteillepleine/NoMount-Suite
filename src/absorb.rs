@@ -1095,6 +1095,44 @@ fn expire_unseen(nm: &Nm) {
     write_seen(&seen);
 }
 
+/// Why absorbing this bind would serve nothing, asked before it is unmounted: `inject` runs
+/// the same refusals per file, but only after the pop, so a bind it refused outright was
+/// gone with nothing in its place. None when at least one file would be served.
+fn serves_nothing(source: &Path, target: &Path) -> Option<String> {
+    fn walk(src: &Path, tgt: &Path, depth: u32, files: &mut u32, refused: &mut u32) -> bool {
+        let Ok(entries) = fs::read_dir(src) else { return false };
+        for e in entries.flatten() {
+            let (s, t) = (e.path(), tgt.join(e.file_name()));
+            if e.file_type().is_ok_and(|ft| ft.is_dir()) {
+                if depth == 0 || !walk(&s, &t, depth - 1, files, refused) {
+                    return false;
+                }
+                continue;
+            }
+            *files += 1;
+            if file_refusal(&s, &t).is_some() {
+                *refused += 1;
+            }
+        }
+        true
+    }
+    if !source.is_dir() {
+        return file_refusal(source, target).map(str::to_string);
+    }
+    let (mut files, mut refused) = (0u32, 0u32);
+    if !walk(source, target, TREE_SCAN_DEPTH, &mut files, &mut refused) {
+        return Some("its source directory could not be read through".into());
+    }
+    (files > 0 && refused == files).then(|| format!("all {files} file(s) in it are refused"))
+}
+
+fn file_refusal(source: &Path, target: &Path) -> Option<&'static str> {
+    crate::mount::path_is_representable(target)
+        .and(crate::mount::path_is_representable(source))
+        .err()
+        .or_else(|| crate::mount::absorb_refusal(source))
+}
+
 /// Recorded rows whose bind is mounted right now, as recorded: a file bind, or a leaf of a
 /// directory bind absorb split into per-file rules.
 fn sighted(record: &[(PathBuf, PathBuf)], surveyed: &[Surveyed]) -> Vec<PathBuf> {
@@ -2934,6 +2972,16 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
             }
             continue;
         }
+        if let Some(why) = serves_nothing(&c.source, &c.target) {
+            leaking += 1;
+            eprintln!(
+                "nomount: LEAK {} <- {} stays mounted: {why}, so unmounting it would only \
+                 bring the stock content back",
+                c.target.display(),
+                c.source.display()
+            );
+            continue;
+        }
         pop_owned(&c.target, pops);
         if still_mounted(&c.target) {
             eprintln!(
@@ -2955,6 +3003,17 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
                 all.sort();
                 set_absorbed_pairs(all);
             }
+        }
+        if served == 0 && fails > 0 {
+            if !rebind(&c.source, &c.target) {
+                eprintln!(
+                    "nomount: {} was unmounted, nothing could be served in its place and the \
+                     bind could not be put back - the stock content shows until the next boot",
+                    c.target.display()
+                );
+            }
+            failed += 1;
+            continue;
         }
         if served == 0 && fails == 0 && refused > 0 {
             // Every entry was refused, so this bind never served anything. Whiteouting the
@@ -4479,5 +4538,20 @@ mod tests {
             sighted(&record, &binds),
             vec![PathBuf::from("/system/etc/a"), PathBuf::from("/system/fonts/b.ttf")]
         );
+    }
+
+    #[test]
+    fn a_bind_absorb_would_refuse_outright_is_left_mounted() {
+        let d = tempfile::tempdir().unwrap();
+        let fifo = d.path().join("marker");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let tgt = Path::new("/system/etc/marker");
+        assert!(serves_nothing(&fifo, tgt).is_some(), "a FIFO file bind serves nothing");
+        assert!(serves_nothing(d.path(), Path::new("/system/etc")).is_some(), "only a FIFO in it");
+        fs::write(d.path().join("hosts"), b"x").unwrap();
+        assert_eq!(serves_nothing(d.path(), Path::new("/system/etc")), None, "one file is served");
+        assert_eq!(serves_nothing(&d.path().join("hosts"), Path::new("/system/etc/hosts")), None);
+        assert!(serves_nothing(&d.path().join("hosts"), Path::new("/system/etc/a b ")).is_some());
     }
 }

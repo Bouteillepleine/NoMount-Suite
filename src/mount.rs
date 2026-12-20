@@ -1333,7 +1333,8 @@ pub fn run_plan(json: bool) -> Result<()> {
 }
 
 enum PassRule {
-    Inject(PathBuf),
+    /// The source, and whether the rule is public.
+    Inject(PathBuf, bool),
     Whiteout,
 }
 
@@ -1362,7 +1363,7 @@ fn parse_live_rules(
                 return None;
             }
             let kind = match r.kind {
-                crate::nm::LiveKind::Inject => PassRule::Inject(r.source?),
+                crate::nm::LiveKind::Inject => PassRule::Inject(r.source?, r.public),
                 crate::nm::LiveKind::Whiteout => PassRule::Whiteout,
                 crate::nm::LiveKind::VirtualDir => return None,
             };
@@ -1383,6 +1384,12 @@ fn durable_not_planned(durable: Vec<PathBuf>, plan: &[PlanEntry]) -> Vec<PathBuf
     durable.into_iter().filter(|w| !planned.contains(w.as_path())).collect()
 }
 
+/// A live inject needs no re-add: same source, same public flag (public.txt can change with
+/// nothing else changing), and no newer content behind the same path.
+fn inject_current(live: (&Path, bool), want: (&Path, bool), stale: bool) -> bool {
+    live == want && !stale
+}
+
 /// A module that could not be listed is not unloaded: Some, with whether the rule is an
 /// inject whose recorded identity has to go with it. Dropping that row made the next reload
 /// read a hot-installed replacement as up to date. A whiteout names no source to attribute,
@@ -1392,7 +1399,7 @@ fn held_for_unlisted(rule: Option<&PassRule>, unlisted: &[PathBuf]) -> Option<bo
         return None;
     }
     match rule {
-        Some(PassRule::Inject(src)) => unlisted.iter().any(|m| src.starts_with(m)).then_some(true),
+        Some(PassRule::Inject(src, _)) => unlisted.iter().any(|m| src.starts_with(m)).then_some(true),
         _ => Some(false),
     }
 }
@@ -1491,10 +1498,13 @@ pub fn run_reload() -> Result<()> {
     for e in apply_order(&plan) {
         let t = e.target.as_path();
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
-            Some(PassRule::Inject(src)) => {
+            Some(PassRule::Inject(src, public)) => {
                 e.kind == PlanKind::Inject
-                    && src.as_path() == e.source.as_path()
-                    && !crate::rulestate::is_stale(&last_served, t, &e.source)
+                    && inject_current(
+                        (src, *public),
+                        (&e.source, crate::pmcache::is_public(t)),
+                        crate::rulestate::is_stale(&last_served, t, &e.source),
+                    )
             }
             Some(PassRule::Whiteout) => e.kind == PlanKind::Whiteout,
             None => false,
@@ -1587,7 +1597,7 @@ pub fn run_reload() -> Result<()> {
         }
         if deferred_to_boot(t) {
             deferred += 1;
-            if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(_))) {
+            if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(..))) {
                 kept_identity.push(t.clone());
             }
             continue;
@@ -3603,14 +3613,24 @@ mod tests {
     #[test]
     fn an_unlisted_module_keeps_its_rules_and_their_recorded_identity() {
         let unlisted = [PathBuf::from("/data/adb/modules/M")];
-        let ours = PassRule::Inject(PathBuf::from("/data/adb/modules/M/system/etc/x"));
-        let other = PassRule::Inject(PathBuf::from("/data/adb/modules/N/system/etc/x"));
+        let ours = PassRule::Inject(PathBuf::from("/data/adb/modules/M/system/etc/x"), false);
+        let other = PassRule::Inject(PathBuf::from("/data/adb/modules/N/system/etc/x"), false);
         assert_eq!(held_for_unlisted(Some(&ours), &unlisted), Some(true));
         assert_eq!(held_for_unlisted(Some(&other), &unlisted), None, "N was listed: prunable");
         assert_eq!(held_for_unlisted(Some(&PassRule::Whiteout), &unlisted), Some(false));
         assert_eq!(held_for_unlisted(Some(&ours), &[]), None);
-        let sibling = PassRule::Inject(PathBuf::from("/data/adb/modules/M2/system/etc/x"));
+        let sibling = PassRule::Inject(PathBuf::from("/data/adb/modules/M2/system/etc/x"), false);
         assert_eq!(held_for_unlisted(Some(&sibling), &unlisted), None, "a prefix is not a module");
+    }
+
+    #[test]
+    fn a_public_txt_edit_makes_a_live_inject_out_of_date() {
+        let src = Path::new("/data/adb/modules/M/system/etc/x");
+        assert!(inject_current((src, true), (src, true), false));
+        assert!(!inject_current((src, true), (src, false), false), "removed from public.txt");
+        assert!(!inject_current((src, false), (src, true), false), "added to public.txt");
+        assert!(!inject_current((src, false), (Path::new("/data/adb/modules/N/x"), false), false));
+        assert!(!inject_current((src, false), (src, false), true));
     }
 
     #[test]
