@@ -409,10 +409,14 @@ static long nm_gp_ioset_rd(const struct pt_regs *uregs)
 }
 
 static struct nm_rd nm_gp_prio_rd[4] = {
-	{ .sym = "__arm64_sys_getpriority", .wrapper = nm_gp_getprio_rd, .gate = nm_gp_prio_gate },
-	{ .sym = "__arm64_sys_setpriority", .wrapper = nm_gp_setprio_rd, .gate = nm_gp_prio_gate },
-	{ .sym = "__arm64_sys_ioprio_get", .wrapper = nm_gp_ioget_rd, .gate = nm_gp_io_gate },
-	{ .sym = "__arm64_sys_ioprio_set", .wrapper = nm_gp_ioset_rd, .gate = nm_gp_io_gate },
+	{ .sym = "__arm64_sys_getpriority", .wrapper = nm_gp_getprio_rd, .gate = nm_gp_prio_gate,
+	  .entry = true },
+	{ .sym = "__arm64_sys_setpriority", .wrapper = nm_gp_setprio_rd, .gate = nm_gp_prio_gate,
+	  .entry = true },
+	{ .sym = "__arm64_sys_ioprio_get", .wrapper = nm_gp_ioget_rd, .gate = nm_gp_io_gate,
+	  .entry = true },
+	{ .sym = "__arm64_sys_ioprio_set", .wrapper = nm_gp_ioset_rd, .gate = nm_gp_io_gate,
+	  .entry = true },
 };
 
 static const char * const nm_gp_prio_surface[] = {
@@ -1960,9 +1964,12 @@ static unsigned long nm_gp_inode_getattr_rd(unsigned long a0, unsigned long a1,
 }
 
 static struct nm_rd nm_gp_rd_stat[3] = {
-	{ .sym = "vfs_getattr", .wrapper = nm_gp_getattr_rd, .gate = nm_gp_gate },
-	{ .sym = "vfs_getattr_nosec", .wrapper = nm_gp_getattr_nosec_rd, .gate = nm_gp_gate },
-	{ .sym = "security_inode_getattr", .wrapper = nm_gp_inode_getattr_rd, .gate = nm_gp_gate },
+	{ .sym = "vfs_getattr", .wrapper = nm_gp_getattr_rd, .gate = nm_gp_gate,
+	  .entry = true },
+	{ .sym = "vfs_getattr_nosec", .wrapper = nm_gp_getattr_nosec_rd, .gate = nm_gp_gate,
+	  .entry = true },
+	{ .sym = "security_inode_getattr", .wrapper = nm_gp_inode_getattr_rd, .gate = nm_gp_gate,
+	  .entry = true },
 };
 
 static struct nm_rd nm_gp_rd_sock;

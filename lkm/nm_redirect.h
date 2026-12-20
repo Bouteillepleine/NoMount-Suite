@@ -10,6 +10,7 @@ struct nm_rd {
 	unsigned long at;	/* set where sym is found by scanning, not by name */
 	void *wrapper;
 	bool (*gate)(struct pt_regs *regs);
+	bool entry;	/* bl may patch its entry when no call-site scan covers it */
 	unsigned long orig;
 	struct kprobe kp;
 	bool armed;

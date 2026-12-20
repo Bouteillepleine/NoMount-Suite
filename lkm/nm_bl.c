@@ -60,6 +60,7 @@ module_param_cb(bl, &nm_bl_param_ops, &nm_bl_mode, 0);
 MODULE_PARM_DESC(bl, "redirect backend: 0 kprobe (default), 1 patch call sites, 2 scan and log only");
 
 extern char nm_bl_thunks[];
+extern u32 nm_bl_ethunks[], nm_bl_stubs[];
 unsigned long nm_bl_decide(unsigned int slot, unsigned long *args);
 
 /* One allocation per redirect: addr[MAXSITES], then orig[], then patched[]. */
@@ -69,6 +70,7 @@ struct nm_bl_rec {
 	void **addr;
 	u32 *orig;
 	u32 *patched;
+	unsigned long fn;	/* entry patch: the function, while rd->orig is its stub */
 };
 
 static struct nm_bl_rec nm_bl_slot[NM_BL_SLOTS];
@@ -159,17 +161,61 @@ static bool nm_bl_stored(const char *lo, const char *hi, unsigned long target)
 	return false;
 }
 
+#define NM_INSN_NOP	0xd503201f
+#define NM_INSN_PACIASP	0xd503233f
+#define NM_INSN_PACIBSP	0xd503237f
+#define NM_INSN_AUTIASP	0xd50323bf
+#define NM_INSN_AUTIBSP	0xd50323ff
+
+static bool nm_bl_is_pad(u32 insn)
+{
+	return insn == 0xd503245f || insn == 0xd503249f || insn == 0xd50324df ||
+	       insn == NM_INSN_PACIASP || insn == NM_INSN_PACIBSP;
+}
+
 /* br x16 from the trampoline sets BTYPE 01; a BTI kernel faults unless orig takes it. */
 static bool nm_bl_landing_ok(unsigned long fn)
 {
 #ifdef CONFIG_ARM64_BTI_KERNEL
-	u32 insn = le32_to_cpu(*(const __le32 *)fn);
-
-	return insn == 0xd503245f || insn == 0xd503249f || insn == 0xd50324df ||
-	       insn == 0xd503233f || insn == 0xd503237f;
+	return nm_bl_is_pad(le32_to_cpu(*(const __le32 *)fn));
 #else
 	return true;
 #endif
+}
+
+/* A conditional branch with its target, rewritten for the stub as the inverted condition
+ * over a `b` to that target. b.al and b.nv are not conditional and are refused. */
+static bool nm_bl_condbr(unsigned long pc, u32 insn, u32 *inv, unsigned long *to)
+{
+	if ((insn & 0xff000010) == 0x54000000 && (insn & 0xf) < 0xe) {
+		*to = pc + nm_bl_sext(((insn >> 5) & 0x7ffff) << 2, 21);
+		*inv = ((insn & 0xff00001f) ^ 1) | (2 << 5);
+		return true;
+	}
+	if ((insn & 0x7e000000) == 0x34000000) {
+		*to = pc + nm_bl_sext(((insn >> 5) & 0x7ffff) << 2, 21);
+		*inv = ((insn & 0xff00001f) ^ 0x01000000) | (2 << 5);
+		return true;
+	}
+	if ((insn & 0x7e000000) == 0x36000000) {
+		*to = pc + nm_bl_sext(((insn >> 5) & 0x3fff) << 2, 16);
+		*inv = ((insn & 0xfff8001f) ^ 0x01000000) | (2 << 5);
+		return true;
+	}
+	return false;
+}
+
+/* Runs the same from a stub: no branch, no PC-relative operand, no hint (a NOP pair is an
+ * ftrace site) and not ftrace's mov x9, x30. */
+static bool nm_bl_movable(u32 insn)
+{
+	if (insn == NM_INSN_PACIASP || insn == NM_INSN_PACIBSP)
+		return true;
+	return (insn & 0x7c000000) != 0x14000000 && (insn & 0xff000010) != 0x54000000 &&
+	       (insn & 0x7e000000) != 0x34000000 && (insn & 0x7e000000) != 0x36000000 &&
+	       (insn & 0x1f000000) != 0x10000000 && (insn & 0x3b000000) != 0x18000000 &&
+	       (insn & 0xfe000000) != 0xd6000000 && (insn & 0xff000000) != 0xd4000000 &&
+	       (insn & 0xfffff01f) != NM_INSN_NOP && insn != 0xaa1e03e9;
 }
 
 static u32 nm_bl_branch(unsigned long pc, u32 old, unsigned long to)
@@ -248,6 +294,72 @@ refuse:
 	return -ENOENT;
 }
 
+/* For a target no call-site scan can cover (exported, called through a pointer or the
+ * syscall table): its first instruction past the landing pad becomes `b` to an entry thunk,
+ * which drops a signature paciasp already made and joins the trampoline. rd->orig becomes
+ * a stub that re-signs, runs the moved instruction (a conditional branch as its inverse
+ * over a `b` to the target) and branches back, so the wrapper's own call and every
+ * pass-through skip the patch. The function's address, its kCFI hash and
+ * the syscall table stay as they were. Patched under one stop_machine, so a task stopped
+ * between paciasp and the patch resumes into the thunk with its signature intact. */
+static int nm_bl_entry(struct nm_rd *rd, unsigned int slot, struct nm_bl_rec *rec,
+		       const char **why)
+{
+	unsigned long fn = rd->orig, at, to = 0, et = (unsigned long)&nm_bl_ethunks[4 * slot],
+		      st = (unsigned long)&nm_bl_stubs[8 * slot];
+	u32 first, moved, pac, inv = 0;
+	void **addr;
+	u32 *orig, *p;
+
+	if (fn < nm_bl_stext || fn + 8 > nm_bl_etext) {
+		*why = "it is not in kernel text";
+		return -ERANGE;
+	}
+	first = le32_to_cpu(*(const __le32 *)fn);
+	at = fn + (nm_bl_is_pad(first) ? 4 : 0);
+	pac = first == NM_INSN_PACIASP || first == NM_INSN_PACIBSP ? first : 0;
+	moved = le32_to_cpu(*(const __le32 *)at);
+	if (!nm_bl_movable(moved) && !nm_bl_condbr(at, moved, &inv, &to)) {
+		*why = "its first instruction cannot run from a stub";
+		return -EINVAL;
+	}
+	if (abs((long)(et - at)) >= NM_BL_RANGE || abs((long)(at + 4 - (st + 16))) >= NM_BL_RANGE ||
+	    (to && abs((long)(to - (st + 12))) >= NM_BL_RANGE)) {
+		*why = "the module is out of branch range of its entry";
+		return -ERANGE;
+	}
+	addr = kcalloc(6, sizeof(*addr) + 2 * sizeof(u32), GFP_KERNEL);
+	if (!addr)
+		return -ENOMEM;
+	orig = (u32 *)(addr + 6);
+	p = orig + 6;
+	rec->addr = addr;
+	rec->orig = orig;
+	rec->patched = p;
+	rec->n = 1;
+	rec->fn = fn;
+	addr[0] = (void *)at;
+	orig[0] = moved;
+	p[0] = nm_bl_branch(at, 0x14000000, et);
+	addr[1] = (void *)et;
+	p[1] = !pac ? NM_INSN_NOP : pac == NM_INSN_PACIASP ? NM_INSN_AUTIASP : NM_INSN_AUTIBSP;
+	addr[2] = (void *)(st + 4);
+	p[2] = pac ? pac : NM_INSN_NOP;
+	addr[3] = (void *)(st + 8);
+	addr[4] = (void *)(st + 12);
+	addr[5] = (void *)(st + 16);
+	if (to) {
+		p[3] = inv;
+		p[4] = nm_bl_branch(st + 12, 0x14000000, to);
+		p[5] = nm_bl_branch(st + 16, 0x14000000, at + 4);
+	} else {
+		p[3] = moved;
+		p[4] = nm_bl_branch(st + 12, 0x14000000, at + 4);
+		p[5] = NM_INSN_NOP;
+	}
+	return 1;
+}
+
 static noinline __nocfi int nm_bl_patch(void **addr, u32 *insn, int n)
 {
 	int rc;
@@ -295,31 +407,55 @@ int nm_bl_arm(struct nm_rd *rd)
 	}
 	thunk = (unsigned long)nm_bl_thunks + 8 * slot;
 	n = nm_bl_scan(rd, thunk, &rec, &why);
+	if (n < 0 && n != -ENOMEM && rd->entry) {
+		const char *site_why = why;
+
+		why = NULL;
+		n = nm_bl_entry(rd, slot, &rec, &why);
+		if (n < 0 && why) {
+			nm_say("nomount: bl: %s stays a kprobe: %s; entry: %s\n", rd->sym, site_why, why);
+			rc = n;
+			goto out;
+		}
+	}
 	if (n < 0) {
 		nm_say("nomount: bl: %s stays a kprobe: %s\n", rd->sym, why ? why : "no memory");
 		rc = n;
 		goto out;
 	}
 	if (nm_bl_mode == 2) {
-		for (i = 0; i < n; i++)
-			nm_say("nomount: bl: %s site %pS\n", rd->sym, rec.addr[i]);
-		nm_say("nomount: bl: %s would patch %d sites (dry run, kprobe kept)\n", rd->sym, n);
+		if (rec.fn) {
+			nm_say("nomount: bl: %s would patch its entry (%08x at %pS, dry run, kprobe kept)\n",
+			       rd->sym, rec.orig[0], rec.addr[0]);
+		} else {
+			for (i = 0; i < n; i++)
+				nm_say("nomount: bl: %s site %pS\n", rd->sym, rec.addr[i]);
+			nm_say("nomount: bl: %s would patch %d sites (dry run, kprobe kept)\n", rd->sym, n);
+		}
 		kfree(rec.addr);
 		rc = -EAGAIN;
 		goto out;
 	}
-	for (i = 0; i < n; i++)
-		rec.patched[i] = nm_bl_branch((unsigned long)rec.addr[i], rec.orig[i], thunk);
+	if (!rec.fn)
+		for (i = 0; i < n; i++)
+			rec.patched[i] = nm_bl_branch((unsigned long)rec.addr[i], rec.orig[i], thunk);
 	nm_bl_slot[slot] = rec;
-	rc = nm_bl_patch(rec.addr, rec.patched, n);
+	if (rec.fn)
+		WRITE_ONCE(rd->orig, (unsigned long)&nm_bl_stubs[8 * slot]);
+	rc = nm_bl_patch(rec.addr, rec.patched, rec.fn ? 6 : n);
 	if (rc) {
 		nm_bl_slot[slot] = (struct nm_bl_rec){ 0 };
+		if (rec.fn)
+			rd->orig = rec.fn;
 		kfree(rec.addr);
 		pr_warn("nomount: bl: patching %s failed (%d); it stays a kprobe\n", rd->sym, rc);
 		goto out;
 	}
 	rd->bl_slot = slot;
-	nm_say("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
+	if (rec.fn)
+		nm_say("nomount: bl: %s redirected at its entry (%pS)\n", rd->sym, rec.addr[0]);
+	else
+		nm_say("nomount: bl: %s redirected at %d call sites\n", rd->sym, n);
 out:
 	mutex_unlock(&nm_bl_lock);
 	return rc;
@@ -339,6 +475,8 @@ void nm_bl_disarm(struct nm_rd *rd)
 			goto out;
 		}
 		nm_bl_quiesce();
+		if (rec->fn)
+			rd->orig = rec->fn;
 		kfree(rec->addr);
 		*rec = (struct nm_bl_rec){ 0 };
 	}

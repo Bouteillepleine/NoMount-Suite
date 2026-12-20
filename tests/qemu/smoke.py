@@ -311,6 +311,14 @@ def verdict(args, lines, timed_out):
         for l in bl:
             if "failed" in l:
                 problems.append("bl=%d: %s" % (args.bl, l.strip()))
+        # Reached only through the syscall table from 6.1, exported from 6.6: entry patches.
+        v = re.search(r"-(\d+)\.(\d+)$", args.kmi or "")
+        kv = (int(v.group(1)), int(v.group(2))) if v else (0, 0)
+        entry = [("__arm64_sys_getpriority", (6, 1)), ("vfs_getattr", (6, 6))]
+        for sym, since in entry if args.bl == 1 else []:
+            want_e = "nomount: bl: %s redirected at its entry" % sym
+            if kv >= since and not any(want_e in l for l in bl):
+                problems.append("bl=1: %s is not entry-patched on %s" % (sym, args.kmi))
     for l in lines:
         if "was not in the shape" in l:
             problems.append("maps line rewrite refused a line: %s" % l.strip())
