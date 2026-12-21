@@ -1374,7 +1374,7 @@ static void inotify_added_check(void)
 {
 	static const char *const names[] = { "/v/etc/injected.conf", "/v/etc/a.conf" };
 	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
-	int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC), w, i, added = 0, stock = 0;
+	int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC), w, i, added = 0, stock = 0, served = 0;
 	ssize_t n;
 
 	if (in < 0) {
@@ -1388,6 +1388,8 @@ static void inotify_added_check(void)
 		if (fd >= 0) {
 			if (read(fd, buf, 1) < 0)
 				say("NMSMOKE INFO read %s: %s", names[i], strerror(errno));
+			else
+				served += !i;
 			close(fd);
 		}
 	}
@@ -1404,8 +1406,9 @@ static void inotify_added_check(void)
 			q += sizeof(*ev) + ev->len;
 		}
 	}
-	check("inotify_added_quiet", w >= 0 && !added && stock,
-	      "watch %d, events naming injected.conf %d, a.conf %d", w < 0 ? -errno : w, added, stock);
+	check("inotify_added_quiet", w >= 0 && served && !added && stock,
+	      "watch %d, injected.conf read %d, events naming it %d, a.conf %d", w < 0 ? -errno : w, served,
+	      added, stock);
 	close(in);
 }
 

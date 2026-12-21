@@ -1286,7 +1286,7 @@ fn zygote_mapped_paths() -> Option<HashSet<PathBuf>> {
         read = true;
         out.extend(
             maps.lines()
-                .filter_map(crate::audit::maps_pathname)
+                .filter_map(|l| crate::audit::maps_pathname(l.strip_suffix(" (deleted)").unwrap_or(l)))
                 .filter(|p| p.starts_with('/'))
                 .map(PathBuf::from),
         );
