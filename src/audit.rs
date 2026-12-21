@@ -1430,7 +1430,7 @@ fn check_erofs_dir_shape(targets: &[PathBuf]) -> Check {
     }
 }
 
-fn maps_pathname(rest: &str) -> Option<&str> {
+pub(crate) fn maps_pathname(rest: &str) -> Option<&str> {
     let mut s = rest;
     for _ in 0..5 {
         s = s.trim_start();

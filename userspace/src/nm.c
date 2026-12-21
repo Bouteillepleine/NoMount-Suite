@@ -383,13 +383,14 @@ void c_main(long *sp) {
         exit_code = 1; goto do_exit;
 
     } else if (cmd == 'l') {
-        int is_uids = 0, is_gh = 0, is_ph = 0;
+        int is_uids = 0, is_gh = 0, is_ph = 0, is_st = 0;
         for (int i = 0; i < p_count; i++) {
             const char *a = p_args[i];
             if (a[0] && !a[1]) {
                 if (a[0] == 'u') { is_uids = 1; continue; }
                 if (a[0] == 'g') { is_gh = 1; continue; }
                 if (a[0] == 'p') { is_ph = 1; continue; }
+                if (a[0] == 's') { is_st = 1; continue; }
             }
             print_err("nm: unknown list option\n");
             exit_code = 3; goto do_exit;
@@ -452,6 +453,8 @@ void c_main(long *sp) {
                         int is_virtual_dir = (flags && (*flags & 2)); 
                         int is_public      = (flags && (*flags & 64));
 
+                        /* A prefix: a target starts with '/', so no path can fake it. */
+                        if (is_st && flags && (*flags & 32)) print_str("(stock) ");
                         print_str(v);
                         if (is_whiteout) print_str(" (whiteout)");
                         else if (is_virtual_dir) print_str(" (virtual dir)");

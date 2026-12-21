@@ -42,11 +42,13 @@ COMMON = [
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
     "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
+    "cached_wo_served", "cached_wo_hidden", "cached_wodir_hidden", "inotify_added_quiet",
     "hidden_unblock",
     "maps_devino_ovl", "del_restores", "clear_restores_listing",
 ]
 EXPECTED = {
-    "builtin": COMMON,
+    # The open gate is in-tree only: out of tree that row reads EAGAIN.
+    "builtin": COMMON + ["cached_wo_cross"],
     "lkm": ["module_loaded", "uevent_quiet", "module_hidden", "prio_conceal_hidden",
             "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
@@ -117,6 +119,7 @@ def victim_tree(root):
             f.write(b"o" * 6000)
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
+    os.makedirs(os.path.join(etc, "wo"))
     files = {
         "hosts": STOCK_HOSTS,
         "a.conf": "a\n",
@@ -124,6 +127,7 @@ def victim_tree(root):
         "fstab.stub": "none\n",
         "sub/c.conf": "c\n",
         "sub/big.bin": "s\n",
+        "wo/d.conf": "d\n",
         # Larger than the module copy: a lock past its end overflows only from the stock size.
         "shrink.conf": "s" * 600 + "\n",
     }

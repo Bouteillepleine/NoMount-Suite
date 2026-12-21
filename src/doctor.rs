@@ -1266,6 +1266,45 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
         .collect()
 }
 
+/// What every app is forked from, or a copy of it.
+const ZYGOTE_NAMES: &[&str] = &["zygote", "zygote64", "zygote_next", "usap32", "usap64"];
+
+/// Every file a zygote has mapped. None when no zygote's map could be read.
+fn zygote_mapped_paths() -> Option<HashSet<PathBuf>> {
+    let mut out = HashSet::new();
+    let mut read = false;
+    for e in fs::read_dir("/proc").ok()?.filter_map(Result::ok) {
+        let pid = e.file_name().to_string_lossy().into_owned();
+        if !pid.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/cmdline")) else { continue };
+        if !ZYGOTE_NAMES.contains(&raw.split('\0').next().unwrap_or("").trim()) {
+            continue;
+        }
+        let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else { continue };
+        read = true;
+        out.extend(
+            maps.lines()
+                .filter_map(|l| crate::audit::maps_pathname(l.strip_suffix(" (deleted)").unwrap_or(l)))
+                .filter(|p| p.starts_with('/'))
+                .map(PathBuf::from),
+        );
+    }
+    read.then_some(out)
+}
+
+/// Served files zygote maps that a hidden app is not served by path. Zygote is uid 0, so a
+/// rule that does not serve root left zygote the stock file.
+fn zygote_inherited(live: &[LiveRule], mapped: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    live.iter()
+        .filter(|r| {
+            r.kind == crate::nm::LiveKind::Inject && !r.public && r.serves(0) && mapped.contains(&r.target)
+        })
+        .map(|r| r.target.clone())
+        .collect()
+}
+
 pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let mut f: Vec<Finding> = Vec::new();
     let (plan, skipped, refused) = collect_plan()?;
@@ -1884,6 +1923,32 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                             });
                         }
                     }
+                }
+            }
+            if !hidden_apps.is_empty() {
+                let inherited = zygote_mapped_paths()
+                    .map(|m| zygote_inherited(&live, &m))
+                    .unwrap_or_default();
+                if !inherited.is_empty() {
+                    let shown: Vec<String> =
+                        inherited.iter().take(3).map(|t| t.display().to_string()).collect();
+                    let more = inherited.len().saturating_sub(shown.len());
+                    f.push(Finding {
+                        owner: None,
+                        level: Level::Warn,
+                        check: "zygote maps a rule hidden apps are not served",
+                        detail: format!(
+                            "zygote has {} served file(s) mapped that your {} hidden app(s) get \
+                             stock or not found by path. If zygote loaded them after the rule, \
+                             each app inherits the module's mapping and its maps contradict its \
+                             own stat and read. List an added file in public.txt; a replaced file \
+                             outside fonts/ and framework/ cannot be made public. {}{}",
+                            inherited.len(),
+                            hidden_apps.len(),
+                            shown.join(", "),
+                            if more > 0 { format!(", and {more} more") } else { String::new() }
+                        ),
+                    });
                 }
             }
         }
@@ -2561,6 +2626,37 @@ mod tests {
         assert!(matches!(lkm_guard_findings(both, id, 0)[0].level, Level::Warn));
     }
     use crate::nm::LiveKind;
+
+    #[test]
+    fn zygote_inherits_only_rules_a_hidden_app_is_not_served() {
+        let rule = |t: &str, kind: LiveKind, public: bool, uid: u32| LiveRule {
+            target: PathBuf::from(t),
+            source: None,
+            uid,
+            kind,
+            public,
+            scoped: false,
+            deny: Vec::new(),
+            uid_end: 0,
+        };
+        let live = vec![
+            rule("/system/fonts/NotoColorEmoji.ttf", LiveKind::Inject, false, 0),
+            rule("/system/fonts/Roboto-Regular.ttf", LiveKind::Inject, true, 0),
+            rule("/system/lib64/libfoo.so", LiveKind::Inject, false, 10123),
+            rule("/system/etc/hosts", LiveKind::Inject, false, 0),
+            rule("/system/framework/x.jar", LiveKind::Whiteout, false, 0),
+        ];
+        let mapped: HashSet<PathBuf> = [
+            "/system/fonts/NotoColorEmoji.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/lib64/libfoo.so",
+            "/system/framework/x.jar",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(zygote_inherited(&live, &mapped), vec![PathBuf::from("/system/fonts/NotoColorEmoji.ttf")]);
+    }
 
     #[test]
     fn an_unlistable_engine_classifies_no_ghost_path_as_the_cloak_s_own() {

@@ -53,6 +53,9 @@ pub mod caps {
 
 pub struct Nm {
     bin: String,
+    /// Whether a target replaces a stock file: the engine's flag for a live rule, stat for
+    /// the rest. Fixed per path, so kept for the run. Inner `None`: `nm l s` failed.
+    stock: std::sync::Mutex<Option<Option<std::collections::HashMap<PathBuf, bool>>>>,
 }
 
 /// Why one `nm` invocation failed. The exit code alone said "a rule in this chunk was
@@ -66,7 +69,7 @@ pub(crate) struct NmErr {
 impl Nm {
     #[cfg(test)]
     pub(crate) fn with_bin(bin: &std::path::Path) -> Self {
-        Self { bin: bin.to_string_lossy().into_owned() }
+        Self::at(bin.to_string_lossy().into_owned())
     }
 
     pub fn new() -> Self {
@@ -78,7 +81,42 @@ impl Nm {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| DEFAULT_NM_BIN.to_string())
         });
-        Self { bin }
+        Self::at(bin)
+    }
+
+    fn at(bin: String) -> Self {
+        Self { bin, stock: Default::default() }
+    }
+
+    fn is_public(&self, target: &Path) -> bool {
+        crate::pmcache::is_public(target, || {
+            let mut g = self.stock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let known = g.get_or_insert_with(|| self.stock_rules()).as_mut()?;
+            // No rule yet, so stat sees the stock tree.
+            let stock = *known
+                .entry(target.to_path_buf())
+                .or_insert_with(|| target.symlink_metadata().is_ok());
+            Some(stock)
+        })
+    }
+
+    /// Live rule targets, and whether the engine found a stock file under one of them.
+    fn stock_rules(&self) -> Option<std::collections::HashMap<PathBuf, bool>> {
+        let list = self.run(&["l", "s"]).or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.run(&["l", "s"])
+        });
+        let list = match list {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!(
+                    "nomount: could not read which rules replace stock files ({e:#}), so a \
+                     fonts/ or framework/ replacement added now stays hidden from hidden apps"
+                );
+                return None;
+            }
+        };
+        Some(parse_stock(&list))
     }
 
     const EXIT_TIMEOUT: i32 = 5;
@@ -231,7 +269,7 @@ impl Nm {
     }
 
     pub fn add(&self, virtual_path: &Path, real: &Path) -> Result<()> {
-        let public = crate::pmcache::is_public(virtual_path);
+        let public = self.is_public(virtual_path);
         self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))
             .map(drop)
     }
@@ -242,7 +280,7 @@ impl Nm {
         if deny.is_empty() {
             return self.add(virtual_path, real);
         }
-        let public = crate::pmcache::is_public(virtual_path);
+        let public = self.is_public(virtual_path);
         let list = deny
             .iter()
             .map(u32::to_string)
@@ -444,7 +482,7 @@ impl Nm {
             eprintln!("nomount: rule refused for {}: non-UTF8 path", v.display());
         }
         let mut gave_up = false;
-        for (public, group) in batch_groups(&pairs, crate::pmcache::is_public) {
+        for (public, group) in batch_groups(&pairs, |t| self.is_public(t)) {
             for chunk in group.chunks(ADD_BATCH_PAIRS) {
                 if gave_up {
                     failed.extend(chunk.iter().copied());
@@ -501,9 +539,22 @@ impl Nm {
     }
 }
 
+/// `nm l s`: the engine's rule list, with `(stock) ` before each rule that shadows a stock
+/// file. Any kind counts: a whiteout over a stock file is replaced as one.
+fn parse_stock(list: &str) -> std::collections::HashMap<PathBuf, bool> {
+    let mut m = std::collections::HashMap::new();
+    for l in list.lines() {
+        let (l, stock) = l.strip_prefix("(stock) ").map_or((l, false), |r| (r, true));
+        for r in parse_list(l) {
+            *m.entry(r.target).or_insert(false) |= stock;
+        }
+    }
+    m
+}
+
 fn batch_groups<'a>(
     pairs: &[(&'a Path, &'a Path)],
-    is_public: fn(&Path) -> bool,
+    is_public: impl Fn(&Path) -> bool,
 ) -> Vec<(bool, Vec<(&'a Path, &'a Path)>)> {
     let mut out = Vec::new();
     for public in [false, true] {
@@ -870,6 +921,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_live_rule_is_a_replacement_only_when_the_engine_found_stock() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("nm");
+        let calls = d.path().join("calls");
+        std::fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$*\" = 'l s' ] || exit 0\n\
+                 echo '(stock) /system/fonts/A.ttf -> /m/A.ttf (public)'\n\
+                 echo '/system/fonts/B.ttf -> /m/B.ttf (public)'\n\
+                 echo '(stock) /system/fonts/C.ttf -> /m/C.ttf [DENY: 10123]'\n\
+                 echo '/system/fonts/D.ttf -> /m/D.ttf (stock)'\n\
+                 echo '(stock) /system/fonts/W.ttf (whiteout)'\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = Nm::at(f.to_string_lossy().into_owned());
+        assert!(nm.is_public(Path::new("/system/fonts/A.ttf")), "replacement");
+        assert!(!nm.is_public(Path::new("/system/fonts/B.ttf")), "added, PUBLIC or not");
+        assert!(nm.is_public(Path::new("/system/fonts/C.ttf")), "scoped replacement");
+        assert!(!nm.is_public(Path::new("/system/fonts/D.ttf")), "a source name is not the flag");
+        assert!(nm.is_public(Path::new("/system/fonts/W.ttf")), "a stock whiteout, replaced");
+        assert!(!nm.is_public(Path::new("/system/fonts/never-on-this-host.ttf")));
+        assert!(!nm.is_public(Path::new("/system/lib64/x.so")));
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls, "l s\n", "one list per run");
+    }
+
+    #[test]
     fn the_version_reply_carries_the_build_string_when_the_kernel_sends_one() {
         // `nm v` printed one field before the build string existed, and a kernel that
         // predates the attribute still prints one. Both have to keep parsing.
@@ -879,7 +962,7 @@ mod tests {
             let f = d.path().join(name);
             std::fs::write(&f, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Nm { bin: f.to_string_lossy().into_owned() }
+            Nm::at(f.to_string_lossy().into_owned())
         };
 
         let nm = stub("old", "34");
@@ -940,7 +1023,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_wedged_nm_is_killed_rather_than_waited_on_forever() {
-        let nm = Nm { bin: "/bin/sleep".into() };
+        let nm = Nm::at("/bin/sleep".into());
         let start = Instant::now();
         let e = nm
             .output_within(&["30"], Duration::from_millis(200))
@@ -956,7 +1039,7 @@ mod tests {
         let f = d.join("nm");
         std::fs::write(&f, format!("#!/bin/sh\necho \"$*\" >> '{}'\n{tail}\n", log.display())).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (Nm { bin: f.to_string_lossy().into_owned() }, log)
+        (Nm::at(f.to_string_lossy().into_owned()), log)
     }
 
     #[cfg(unix)]
@@ -997,7 +1080,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_quick_nm_is_not_held_back_by_the_deadline_poll() {
-        let nm = Nm { bin: "/bin/sleep".into() };
+        let nm = Nm::at("/bin/sleep".into());
         let fastest = (0..20)
             .map(|_| {
                 let t = Instant::now();
@@ -1012,7 +1095,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_nm_that_closes_stdout_before_exiting_is_still_waited_for() {
-        let nm = Nm { bin: "/bin/sh".into() };
+        let nm = Nm::at("/bin/sh".into());
         let t = Instant::now();
         let out = nm
             .output_within(&["-c", "exec >&-; sleep 0.3; exit 7"], Duration::from_secs(10))
@@ -1024,7 +1107,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_prompt_answer_is_still_returned_whole() {
-        let nm = Nm { bin: "/bin/echo".into() };
+        let nm = Nm::at("/bin/echo".into());
         let out = nm.output_within(&["hello"], Duration::from_secs(10)).expect("ran");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");

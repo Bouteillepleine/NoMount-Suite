@@ -72,7 +72,9 @@
         __asm__ __volatile__("syscall" : "=a"(ret) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory", "cc");
         return ret;
     }
-    __asm__( ".global _start\n" ".type _start, @function\n" "_start:\n" "mov %rsp, %rdi\n" "jmp c_main\n" );
+    /* The kernel enters with rsp 16-aligned; a call leaves it 8 off, as the ABI expects. */
+    __asm__( ".global _start\n" ".type _start, @function\n" "_start:\n" "mov %rsp, %rdi\n"
+             "and $-16, %rsp\n" "call c_main\n" "hlt\n" );
 
 #else
     #error "Arch not supported"
