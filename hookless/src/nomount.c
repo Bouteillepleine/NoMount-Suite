@@ -8329,7 +8329,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
                               const struct nm_uid_scope *scope, struct hlist_head *victims)
 {
     struct nomount_rule *rule, *existing, *victim = NULL;
-    struct path stock_dir = { 0 };
+    struct path stock_dir = { .dentry = NULL };
     int err = 0;
 
     if (unlikely(nm_target_too_shallow(v_path, v_len))) {
