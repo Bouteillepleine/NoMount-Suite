@@ -42,8 +42,14 @@ pub fn is_pm_published(target: &Path) -> bool {
     rom_dir_in(target, PM_SCAN_DIRS)
 }
 
+/// A replacement there: the stock file exists before its rule is added. An added file is
+/// not one zygote was built to map, so it stays hidden unless declared.
 pub fn is_zygote_mapped(target: &Path) -> bool {
-    rom_dir_in(target, ZYGOTE_DIRS)
+    zygote_replacement(target, target.symlink_metadata().is_ok())
+}
+
+fn zygote_replacement(target: &Path, stock: bool) -> bool {
+    stock && rom_dir_in(target, ZYGOTE_DIRS)
 }
 
 /// One absolute path per line, `#` starts a comment.
@@ -395,14 +401,18 @@ mod tests {
     }
 
     #[test]
-    fn zygote_mapped_dirs_are_public() {
-        assert!(is_public(Path::new("/system/fonts/NotoColorEmoji.ttf")));
-        assert!(is_public(Path::new("/product/fonts/Foo.ttf")));
-        assert!(is_public(Path::new("/system/framework/framework-res.apk")));
-        assert!(is_public(Path::new("/system/framework/arm64/boot.oat")));
-        assert!(!is_zygote_mapped(Path::new("/system/etc/fonts.xml")));
-        assert!(!is_zygote_mapped(Path::new("/data/fonts/files/x.ttf")));
-        assert!(!is_zygote_mapped(Path::new("/system/lib64/libhwui.so")));
+    fn zygote_mapped_dirs_are_public_for_replacements_only() {
+        let z = |p: &str, stock: bool| zygote_replacement(Path::new(p), stock);
+        assert!(z("/system/fonts/NotoColorEmoji.ttf", true));
+        assert!(z("/product/fonts/Foo.ttf", true));
+        assert!(z("/system/framework/framework-res.apk", true));
+        assert!(z("/system/framework/arm64/boot.oat", true));
+        assert!(!z("/system/fonts/ModuleOnly.ttf", false), "an added font stays hidden");
+        assert!(!z("/system/framework/module.jar", false), "an added jar stays hidden");
+        assert!(!z("/system/etc/fonts.xml", true));
+        assert!(!z("/data/fonts/files/x.ttf", true));
+        assert!(!z("/system/lib64/libhwui.so", true));
+        assert!(!is_zygote_mapped(Path::new("/system/fonts/never-on-this-host.ttf")));
     }
 
     #[test]

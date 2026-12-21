@@ -1939,10 +1939,10 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                         check: "zygote maps a rule hidden apps are not served",
                         detail: format!(
                             "zygote has {} served file(s) mapped that your {} hidden app(s) get \
-                             stock or not found by path. Each app inherits the module's mapping, \
-                             so its maps contradict its own stat and read. List an added file in \
-                             public.txt; a replaced file outside fonts/ and framework/ cannot be \
-                             made public. {}{}",
+                             stock or not found by path. If zygote loaded them after the rule, \
+                             each app inherits the module's mapping and its maps contradict its \
+                             own stat and read. List an added file in public.txt; a replaced file \
+                             outside fonts/ and framework/ cannot be made public. {}{}",
                             inherited.len(),
                             hidden_apps.len(),
                             shown.join(", "),

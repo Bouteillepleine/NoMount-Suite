@@ -7052,32 +7052,39 @@ static bool nm_dentry_matches_rule(struct dentry *dentry, const struct nomount_r
  * filesystem's lookup hands that back in place of the one nomount_hijacked_lookup tagged.
  * Untagged, the retag unhashes it on every lookup and a cached walk through it reads EAGAIN.
  * Unhashed by the add, it is tagged once no RCU walker can still hold it hashed: a grace
- * period with no move or drop of it in between. */
+ * period with no move or drop of it in between. A lookup that moved it meanwhile means
+ * another grace period. */
 static void nm_tag_stock_dir(struct dentry *dentry)
 {
     const struct dentry_operations *orig, *chain;
     unsigned int seq;
-    bool unhashed;
+    bool done;
+    int tries;
 
     if (!d_is_dir(dentry))
         return;
-    spin_lock(&dentry->d_lock);
-    orig = dentry->d_op;
-    seq = raw_read_seqcount(&dentry->d_seq);
-    unhashed = d_unhashed(dentry);
-    spin_unlock(&dentry->d_lock);
-    if (!unhashed || orig == &nm_dops || nm_is_dops_chain(orig))
-        return;
-    chain = orig ? nm_get_dops_chain(orig) : &nm_dops;
-    if (!chain)
-        return;
-    synchronize_rcu();
-    spin_lock(&dentry->d_lock);
-    if (d_unhashed(dentry) && dentry->d_op == orig && raw_read_seqcount(&dentry->d_seq) == seq) {
-        dentry->d_op = chain;
-        dentry->d_flags |= DCACHE_OP_REVALIDATE;
+    for (tries = 0; tries < 4; tries++) {
+        spin_lock(&dentry->d_lock);
+        orig = dentry->d_op;
+        seq = raw_read_seqcount(&dentry->d_seq);
+        spin_unlock(&dentry->d_lock);
+        if (orig == &nm_dops || nm_is_dops_chain(orig))
+            return;
+        chain = orig ? nm_get_dops_chain(orig) : &nm_dops;
+        if (!chain)
+            return;
+        synchronize_rcu();
+        spin_lock(&dentry->d_lock);
+        done = d_unhashed(dentry) && dentry->d_op == orig &&
+               raw_read_seqcount(&dentry->d_seq) == seq;
+        if (done) {
+            dentry->d_op = chain;
+            dentry->d_flags |= DCACHE_OP_REVALIDATE;
+        }
+        spin_unlock(&dentry->d_lock);
+        if (done)
+            return;
     }
-    spin_unlock(&dentry->d_lock);
 }
 
 static void nm_drop_cached_vpath(const char *v_path, u16 v_len,
