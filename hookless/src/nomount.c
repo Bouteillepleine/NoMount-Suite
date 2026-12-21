@@ -4293,10 +4293,10 @@ static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, u
 /* A real dentry under a rule name, in RCU-walk, as the ref arm answers it: right for a caller
  * the rule does not serve, so a hidden caller's cached stock file stays an RCU hit as its
  * siblings do. A whiteout fails a caller it serves without unhashing it; under
- * openat2(RESOLVE_CACHED) the open gate answers that instead, as for an added name. Any other
- * rule re-walks. */
+ * openat2(RESOLVE_CACHED) the open gate answers that instead, as for an added name, unless
+ * something is mounted on it. Any other rule re-walks. */
 static int nm_reval_real_rcu(struct inode *dir, const unsigned char *name, unsigned int len,
-                             struct inode *ino, unsigned int flags)
+                             struct dentry *dentry, struct inode *ino, unsigned int flags)
 {
     const struct nomount_rule *rule = nm_rule_rcu(dir, name, len);
 
@@ -4307,7 +4307,7 @@ static int nm_reval_real_rcu(struct inode *dir, const unsigned char *name, unsig
     if (!(READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT))
         return -ECHILD;
 #ifdef LOOKUP_CACHED
-    if (NM_HAVE_OPEN_GATE && !S_ISLNK(ino->i_mode) &&
+    if (NM_HAVE_OPEN_GATE && !S_ISLNK(ino->i_mode) && !d_mountpoint(dentry) &&
         (flags & (LOOKUP_CACHED | LOOKUP_OPEN)) == (LOOKUP_CACHED | LOOKUP_OPEN))
         return 1;
 #endif
@@ -4340,13 +4340,13 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
         }
         if (ino->i_op != &nm_file_iops && ino->i_op != &nm_dir_iops) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
-            return nm_reval_real_rcu(dir, name->name, name->len, ino, flags);
+            return nm_reval_real_rcu(dir, name->name, name->len, dentry, ino, flags);
 #else
             int r;
 
             spin_lock(&dentry->d_lock);
             r = nm_reval_real_rcu(d_inode_rcu(dentry->d_parent),
-                                  dentry->d_name.name, dentry->d_name.len, ino, flags);
+                                  dentry->d_name.name, dentry->d_name.len, dentry, ino, flags);
             spin_unlock(&dentry->d_lock);
             return r;
 #endif
@@ -4370,9 +4370,10 @@ static int nm_d_revalidate(struct dentry *dentry, unsigned int flags)
                  * nm_open_gate() in do_open(), ahead of ENOTDIR, EROFS and EISDIR; out of
                  * tree by nm_inode_permission(), so a file named with a trailing slash stays
                  * here there (ENOTDIR would come first). Not a symlink: its link body would
-                 * need ref-walk. */
+                 * need ref-walk. Not a mountpoint: the walk goes on to the mounted root, which
+                 * the gate does not know. */
                 if ((flags & (LOOKUP_CACHED | LOOKUP_OPEN)) == (LOOKUP_CACHED | LOOKUP_OPEN) &&
-                    !S_ISLNK(ino->i_mode) &&
+                    !S_ISLNK(ino->i_mode) && !d_mountpoint(dentry) &&
                     (NM_HAVE_OPEN_GATE || S_ISDIR(ino->i_mode) || !(flags & LOOKUP_DIRECTORY)))
                     return 1;
 #endif
