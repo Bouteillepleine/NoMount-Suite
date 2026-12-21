@@ -360,7 +360,7 @@
   async function pubEdit(verb, path, btn) {
     const done = busy(btn);
     markDirty();
-    const r = await nm("public " + verb + " " + shq(path));
+    const r = verb === "add" ? await nm("public add " + shq(path)) : await nm("public remove " + shq(path));
     let ok = r.errno === 0, msg = "";
     if (!ok) msg = failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
     else {

@@ -744,14 +744,19 @@
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
-    if (!f || !Array.isArray(f.args) || FIX_VERBS.indexOf(f.args.slice(0, 2).join(" ")) < 0) {
+    const verb = f && Array.isArray(f.args) ? f.args.slice(0, 2).join(" ") : "";
+    const rest = verb ? f.args.slice(2) : [];
+    if (FIX_VERBS.indexOf(verb) < 0 || !rest.length) {
       toast("This fix is no longer offered. Run the check again.", "bad");
       return;
     }
     if (f.confirm && !(await confirmAction(f.label + "?", f.confirm, f.label))) return;
     const done = busy(btn);
     markDirty();
-    const r = await nm(f.args.map(shq).join(" "));
+    const r = verb === "public add"
+      ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
+      : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
+      : await nm("module skip " + shq(rest[0]));
     let ok = r.errno === 0;
     let msg = ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
                  : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
