@@ -152,7 +152,7 @@ check "prune DROPS the leftovers when a bundled .ko was used" \
 # it had no case at all: the suite pinned only the deletion. After a bundled load the pick
 # is copied to NM_LKM_DEVICE_KO and the per-KMI set is pruned, so when a different KMI is
 # flashed the device copy is tried, fails on vermagic, is removed - and the search has
-# nothing left to offer. On the lite zip, which ships no lkm/ at all, that is an engineless
+# nothing left to offer. On a --lite build, which ships no lkm/ at all, that is an engineless
 # boot until the full zip is reinstalled.
 #
 # Pinned as it behaves TODAY, deliberately: whether to narrow the prune so the set survives
@@ -174,7 +174,7 @@ nm_lkm_load_best "$WORK/lkm" >/dev/null
 check "KNOWN: a KMI change after the prune finds nothing to load" "${PICKED:-none}" "none"
 check "...and says the zip's set was pruned, not that the zip had none" "${NM_LKM_NOMATCH:-unset}" "pruned"
 
-# The whole point of persisting outside $MODDIR: the lite zip ships no lkm/ at
+# The whole point of persisting outside $MODDIR: a --lite build ships no lkm/ at
 # all, so a user on a kernel with no built-in engine must not lose it on update.
 setup "nomount-android16-6.12.ko"
 mk "$WORK/lkm/nomount-android16-6.12.ko"
@@ -558,11 +558,11 @@ check "nothing went in: the second caller still tries" "$(calls)" "2"
 unset BL_RC
 
 # The cards tell an LKM user whose module did not load to flash a kernel unless this answers.
-lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/bl/mod"; nm_lkm_zip && echo lkm || echo lite ); }
-echo 'updateJson=https://example.invalid/main/update-lkm.json' > "$WORK/bl/mod/module.prop"
-check "the LKM zip is told apart for the cards" "$(lkmzip)" "lkm"
-echo 'updateJson=https://example.invalid/main/update.json' > "$WORK/bl/mod/module.prop"
-check "  and the lite zip is not" "$(lkmzip)" "lite"
+lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }
+mkdir -p "$WORK/zipv/lkm"
+check "a zip carrying engine modules is told apart for the cards" "$(lkmzip)" "lkm"
+rmdir "$WORK/zipv/lkm"
+check "  and a --lite build is not" "$(lkmzip)" "lite"
 
 echo
 echo "a load that fails says why"

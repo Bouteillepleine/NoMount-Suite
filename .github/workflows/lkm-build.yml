@@ -173,7 +173,7 @@ jobs:
           # "overlayfs/ovl_entry.h"); out of tree the quoted include finds nothing and
           # never will -- see the long note in lkm/Makefile for why -I$(srctree)/fs is
           # deliberately absent -- so nm_ovl_reserve_dir_ino() is `return 0` in every
-          # .ko and the 01_ zip places directory inodes differently from the 00_ one,
+          # .ko and the engine module places directory inodes differently from a built-in one,
           # knowingly. What this enable buys is the #else arm: with OVERLAY_FS off the
           # OUTER guard drops the whole block, the missing-header #warning never fires,
           # and a silent green build cannot tell you which variant it built. With it on,

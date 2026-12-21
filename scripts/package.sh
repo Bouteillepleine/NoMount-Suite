@@ -6,12 +6,12 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MODULE_DIR="$PROJECT_ROOT/module"
 RELEASE_DIR="$PROJECT_ROOT/release"
 
-# How many engine modules the 01_ (LKM) zip must carry. The source of truth is the
+# How many engine modules the zip must carry. The source of truth is the
 # ko-build matrix in .github/workflows/build.yaml (android12-5.10, android13-5.10,
 # android13-5.15, android14-5.15, android14-6.1, android15-6.6, android16-6.12,
 # android17-6.18), and build.yaml asserts the same number after staging them. Both
-# have to move together; a zip built with fewer is an LKM zip that boots to nothing
-# on the KMIs it is missing, which nothing downstream can detect.
+# have to move together; a zip built with fewer boots to nothing on a kernel without
+# NoMount built in for the KMIs it is missing, which nothing downstream can detect.
 # Override only for a local partial build, never for a release:  NM_LKM_EXPECT=3 ...
 LKM_EXPECT="${NM_LKM_EXPECT:-8}"
 
@@ -27,8 +27,9 @@ CLEAN=false
 DEPLOY=false
 REBOOT=false
 DEPLOY_PROFILE="debug"
-# --lite: package only the 00_ zip, the one a contributor without the eight engine
-# modules can build. A release never uses it: CI ships both.
+# --lite: package the zip without the eight engine modules, the one a contributor
+# without them can build. It works only on a kernel with NoMount built in. A release
+# never uses it.
 LITE_ONLY=false
 # --dev: a build that is not the release. The zips and module.prop's version line carry
 # the commit; versionCode does not change, so update offers still key on the release.
@@ -366,12 +367,9 @@ package_zip() {
     local suffix=""
     [ "$profile" = "debug" ] && suffix="-debug"
 
-    # Two variants. "lite" carries no engine modules: it is for a kernel with
-    # NoMount built in, which is every kernel the three OnePlus builders ship,
-    # and those builders match the 00_NoMount-Module-*.zip name - so the LKM
-    # one is deliberately named 01_* to stay out of their way.
+    # One zip for every kernel: it uses a built-in engine and loads a bundled module
+    # otherwise. "lite" (--lite) leaves the modules out, for a local build only.
     local out_name="00_NoMount-Module-${ZIP_VERSION}${suffix}.zip"
-    [ "$variant" = "lkm" ] && out_name="01_NoMount-Module-LKM-${ZIP_VERSION}${suffix}.zip"
     local out_path="$RELEASE_DIR/$profile/$out_name"
     local staging
     staging="$(mktemp -d)"
@@ -442,20 +440,6 @@ package_zip() {
     fi
     echo "engineBuild=$engine" >> "$staging/module.prop"
 
-    # The two flavors are different artifacts and need different OTA endpoints. Both used
-    # to ship the SAME module.prop, so both pointed at update.json, which only ever names
-    # the 00_ (lite) zip -- every LKM user was updated onto a build carrying no engine
-    # module. nm_lkm_keep's persisted copy is what kept that from bricking them outright.
-    if [ "$variant" = "lkm" ]; then
-        sed -i 's#/main/update\.json$#/main/update-lkm.json#' "$staging/module.prop"
-        grep -q '^updateJson=.*/update-lkm\.json$' "$staging/module.prop" || {
-            echo "fatal: [$profile] could not point the LKM zip at update-lkm.json; it would" >&2
-            echo "       ship offering the lite zip as its own update." >&2
-            rm -rf "$staging"
-            exit 1
-        }
-    fi
-
     local want=${#ABI_TARGET[@]}
     local found_nomount=0 found_nm=0
     for abi in "${!ABI_TARGET[@]}"; do
@@ -522,23 +506,23 @@ package_zip() {
     elif [ -d "$PROJECT_ROOT/staging/lkm" ]; then
         lkm_src="$PROJECT_ROOT/staging/lkm"
     fi
-    # An LKM zip IS its engine modules: with none, it installs clean, reports success,
-    # and the device boots with nothing injected. module/lkm/README is tracked, so the
-    # directory always exists and "no .ko" cannot be inferred from its absence -- the
-    # count is the only real test, and it has to be fatal rather than a printed note.
+    # On a kernel without NoMount the zip IS its engine modules: with none, it installs
+    # clean, reports success, and the device boots with nothing injected. module/lkm/README
+    # is tracked, so the directory always exists and "no .ko" cannot be inferred from its
+    # absence -- the count is the only real test, and it has to be fatal, not a note.
     n_ko=0
     if [ -n "$lkm_src" ]; then
         n_ko=$(find "$lkm_src" -name 'nomount-*.ko' | wc -l)
     fi
     if [ "$n_ko" -ne "$LKM_EXPECT" ]; then
         if [ "$n_ko" -eq 0 ]; then
-            echo "fatal: [$profile] the LKM zip carries NO engine modules." >&2
+            echo "fatal: [$profile] the zip carries NO engine modules." >&2
             echo "       Looked in: ${lkm_src:-$MODULE_DIR/lkm and $PROJECT_ROOT/staging/lkm}" >&2
-            echo "       Build them first, or pass --lite to package only the 00_ zip." >&2
+            echo "       Build them first, or pass --lite to package a zip without them." >&2
         else
-            echo "fatal: [$profile] the LKM zip carries $n_ko engine module(s), expected $LKM_EXPECT." >&2
+            echo "fatal: [$profile] the zip carries $n_ko engine module(s), expected $LKM_EXPECT." >&2
             find "$lkm_src" -name 'nomount-*.ko' -printf '         have: %f\n' >&2
-            echo "       A short set ships an LKM zip that boots to nothing on every KMI it" >&2
+            echo "       A short set ships a zip that boots to nothing on every KMI it" >&2
             echo "       is missing. Rebuild the full set, or set NM_LKM_EXPECT for a" >&2
             echo "       deliberate partial build (never for a release)." >&2
         fi
@@ -550,7 +534,7 @@ package_zip() {
     echo "    lkm: $n_ko module(s) -> $(find "$staging/lkm" -name 'nomount-*.ko' -printf '%f ')"
 
     else
-        echo "    lkm: omitted (lite) - for a kernel that has NoMount built in"
+        echo "    lkm: omitted (--lite) - for a kernel that has NoMount built in"
     fi
 
     # ko-loader ships in BOTH variants. Lite carries no engine module, but it
@@ -768,9 +752,10 @@ if [ "$BUILD" = true ]; then
     build_rust "release"
 fi
 
-package_zip "debug"   lite
-package_zip "release" lite
-if [ "$LITE_ONLY" != true ]; then
+if [ "$LITE_ONLY" = true ]; then
+    package_zip "debug"   lite
+    package_zip "release" lite
+else
     package_zip "debug"   lkm
     package_zip "release" lkm
 fi
@@ -779,9 +764,6 @@ echo ""
 echo "==> Build complete"
 echo "    Debug:   $RELEASE_DIR/debug/00_NoMount-Module-${ZIP_VERSION}-debug.zip"
 echo "    Release: $RELEASE_DIR/release/00_NoMount-Module-${ZIP_VERSION}.zip"
-if [ "$LITE_ONLY" != true ]; then
-    echo "    LKM:     $RELEASE_DIR/release/01_NoMount-Module-LKM-${ZIP_VERSION}.zip"
-fi
 
 if [ "$DEPLOY" = true ]; then
     if [ "$DEPLOY_PROFILE" = "release" ]; then

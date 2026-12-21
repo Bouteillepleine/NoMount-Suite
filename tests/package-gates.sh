@@ -66,13 +66,12 @@ refused() {
 }
 commit_of() { unzip -p "$1" webroot/js/00-core.js 2>/dev/null | sed -n 's/.*const SUITE_COMMIT = "\([^"]*\)".*/\1/p'; }
 Z00="$R/release/release/00_NoMount-Module-v1.3.221.zip"
-Z01="$R/release/release/01_NoMount-Module-LKM-v1.3.221.zip"
 
 echo "the commit stamp"
 fresh
 check "a clean tree packages" "$(pkg --version v1.3.221)" "0"
 check "  and stamps the bare commit" "$(commit_of "$Z00")" "$HEAD7"
-check "  with the untracked engine modules not counted as dirt" "$(unzip -Z1 "$Z01" | grep -c '^lkm/nomount-.*\.ko$')" "8"
+check "  with the untracked engine modules not counted as dirt" "$(unzip -Z1 "$Z00" | grep -c '^lkm/nomount-.*\.ko$')" "8"
 fresh; echo "# edited" >> "$R/module/lib.sh"
 check "an edited tracked file packages" "$(pkg --version v1.3.221)" "0"
 check "  stamped +dirty" "$(commit_of "$Z00")" "$HEAD7+dirty"
@@ -103,7 +102,12 @@ check "seven engine modules is fatal" "$(refused 'carries 7 engine module(s), ex
 fresh; for k in $KMIS; do rm -f "$R/module/lkm/nomount-$k.ko"; done
 check "none is fatal" "$(refused 'carries NO engine modules' --version v1.3.221)" "1"
 fresh
-check "  unless --lite asks for the 00_ zip alone" "$(pkg --version v1.3.221 --lite)" "0"
+check "  unless --lite asks for a zip without them" "$(pkg --version v1.3.221 --lite)" "0"
+check "  which carries no lkm/" "$(unzip -Z1 "$Z00" | grep -c '^lkm/')" "0"
+fresh
+pkg --version v1.3.221 >/dev/null
+check "one zip per profile" "$(ls "$R"/release/release/*.zip | wc -l)" "1"
+check "  pointing at update.json" "$(unzip -p "$Z00" module.prop | grep -c '/main/update\.json$')" "1"
 fresh; rm -f "$R/module/bin/ko-loader-arm64"
 check "no ko-loader in a release build is fatal" "$(refused 'no ko-loader to stage' --version v1.3.221)" "1"
 fresh; rm -f "$R/module/bin/ko-loader-arm64"

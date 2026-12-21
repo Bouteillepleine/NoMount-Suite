@@ -9,33 +9,25 @@ _nm_older() {
         for (i = 1; i <= k; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 }
         exit 1 }'
 }
-_zflav=00_
-grep -q 'update-lkm.json' "$MODPATH/module.prop" 2>/dev/null && _zflav=01_
 _zeng=$(grep_prop engineBuild "$MODPATH/module.prop")
-if [ "$_zflav" = 01_ ]; then
-    ui_print "- 01_ zip: carries the engine as a module, for kernels without it"
-else
-    ui_print "- 00_ zip: the engine has to be built into the kernel"
-fi
+[ -d "$MODPATH/lkm" ] || ui_print "- --lite build: no engine modules, the kernel needs NoMount built in"
 _live=/data/adb/modules/meta-nomount/module.prop
 if [ -f "$_live" ]; then
-    _lf=00_
-    grep -q 'update-lkm.json' "$_live" 2>/dev/null && _lf=01_
     _lv=$(grep_prop version "$_live")
-    ui_print "- Updating from ${_lv:-an unknown version} ($_lf zip)"
+    ui_print "- Updating from ${_lv:-an unknown version}"
     _lc=$(grep_prop versionCode "$_live")
     _nc=$(grep_prop versionCode "$MODPATH/module.prop")
     case "$_lc:$_nc" in
         *[!0-9:]*|:*|*:) ;;
         *) [ "$_nc" -lt "$_lc" ] && ui_print "! This is OLDER than the installed ${_lv:-version} (a downgrade)" ;;
     esac
-    # The 00_ zip still loads a kept engine module, but nothing refreshes it after a kernel update.
-    if [ "$_lf" = 01_ ] && [ "$_zflav" = 00_ ] && [ -e /data/adb/nomount/nomount.ko.bundled ]; then
-        ui_print "! Switching from 01_ to 00_: the engine module kept at"
+    # A --lite build still loads a kept engine module, but nothing refreshes it after a kernel update.
+    if [ ! -d "$MODPATH/lkm" ] && [ -e /data/adb/nomount/nomount.ko.bundled ]; then
+        ui_print "! This --lite build has no engine modules: the one kept at"
         ui_print "! /data/adb/nomount/nomount.ko still loads, but nothing"
-        ui_print "! updates it any more. 00_ is for kernels with NoMount built in."
+        ui_print "! updates it any more."
     fi
-    unset _lf _lv _lc _nc
+    unset _lv _lc _nc
 fi
 unset _live
 
@@ -133,10 +125,10 @@ export NM_LKM_SAY NM_LKM_NM NM_LKM_LOADER
 # below and the next step at the end of the file have to say so.
 _booted=$(getprop sys.boot_completed 2>/dev/null)
 
-# Whether this zip carries an engine module at all. The lite zip ships none by
+# Whether this zip carries an engine module at all. A --lite build ships none by
 # design, so "nothing loaded" there is not a fact about the kernel - it used to
 # be printed as one, which reads as "your kernel is incompatible" and sends
-# people to reflash a kernel instead of to the LKM zip.
+# people to reflash a kernel instead of to the release zip.
 _bundled=0
 for _k in "$MODPATH"/lkm/nomount-*.ko; do
     [ -f "$_k" ] && { _bundled=1; break; }
@@ -201,7 +193,8 @@ if [ -x "$_nm" ]; then
         else
             ui_print "- Prism engine: v${_ev} (${_eb:+build $_eb, }responding)"
             if [ -n "$_eb" ] && [ -n "$_zeng" ] && _nm_older "$_eb" "$_zeng"; then
-                if [ "$_zflav" = 01_ ]; then
+                # Built in: /sys/module/nomount without initstate. A loaded module leaves /sys/module.
+                if [ ! -d /sys/module/nomount ] || [ -e /sys/module/nomount/initstate ]; then
                     ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
                     ui_print "   replaced at the next boot; one built into the kernel needs"
                     ui_print "   a kernel rebuilt with it for this release's engine fixes."
@@ -257,21 +250,18 @@ if [ -x "$_nm" ]; then
             ui_print "! it, with the bootloop guard armed. The kernel is not"
             ui_print "! implicated."
         elif [ "$_bundled" = 0 ]; then
-            ui_print "! This zip bundles NO engine module - it is the lite zip,"
-            ui_print "! for a kernel that already has NoMount built in. Nothing"
-            ui_print "! here can load one, so this says nothing about whether"
-            ui_print "! your kernel is capable."
-            ui_print "! Flash 01_NoMount-Module-LKM from the same release - it"
-            ui_print "! carries a module per KMI - or drop a matching one at"
-            ui_print "! /data/adb/nomount/nomount.ko."
+            ui_print "! This --lite build bundles NO engine module, for a kernel"
+            ui_print "! that already has NoMount built in. Nothing here can load"
+            ui_print "! one, so this says nothing about whether your kernel is"
+            ui_print "! capable. Flash the release zip - it carries a module per"
+            ui_print "! KMI - or drop a matching one at /data/adb/nomount/nomount.ko."
         elif [ "${NM_LKM_NOMATCH:-}" = builtin ]; then
             ui_print "! Another NoMount engine is built into this kernel, the"
             ui_print "! Suite's engine can't load beside it. Use a kernel"
             ui_print "! built without it."
         elif [ "${NM_LKM_NOMATCH:-}" = 1 ]; then
             ui_print "! This zip carries no engine module for this kernel's"
-            ui_print "! KMI. Use a kernel with NoMount built in and the 00_"
-            ui_print "! zip from the same release."
+            ui_print "! KMI. Use a kernel with NoMount built in."
         else
             ui_print "! The kernel's NoMount engine did not answer, and no"
             ui_print "! bundled module loads on it either."
@@ -440,8 +430,8 @@ elif [ "$_eng" != 1 ] && [ "$_booted" != "1" ]; then
     ui_print "- Installed from recovery, where the engine cannot answer."
     ui_print "- next step: reboot, then open the WebUI - it says whether your kernel has it."
 elif [ "$_eng" != 1 ] && [ "$_bundled" = 0 ]; then
-    ui_print "- next step: flash 01_NoMount-Module-LKM from the same release - this"
-    ui_print "  lite zip carries no engine module - or a kernel built with CONFIG_NOMOUNT."
+    ui_print "- next step: flash the release zip - this --lite build carries no"
+    ui_print "  engine module - or a kernel built with CONFIG_NOMOUNT."
     ui_print "  OnePlus prebuilts: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases"
     ui_print "  Until you do, this module is installed and doing nothing."
 elif [ "$_eng" != 1 ]; then

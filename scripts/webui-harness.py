@@ -108,7 +108,7 @@ COMMANDS = {
     "whiteoutlist": "NM_BIN=%s/nm %s/nomount whiteout list" % (BIN, BIN),
     "uidksu": "NM_BIN=%s/nm %s/nomount uid ksu" % (BIN, BIN),
     "variant": "export PATH=/system/bin:/system/xbin:/vendor/bin; "
-               "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop; "
+               "[ -d /data/adb/modules/meta-nomount/lkm ]; "
                "case $? in 0) echo lkm ;; 1) echo lite ;; esac",
     "watchpid": "p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); "
                 'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1',
@@ -147,7 +147,7 @@ window.ksu = {
     }
     if (has('ro.product.cpu.abi')) key = 'abi';
     else if (has('uid ksu')) key = 'uidksu';
-    else if (has('update-lkm.json')) key = 'variant';
+    else if (has('meta-nomount/lkm ]')) key = 'variant';
     else if (has('.checkwatch.pid')) key = 'watchpid';
     else if (has('vfs list')) key = 'vfslist';
     else if (has('audit.json')) key = 'audit';
