@@ -8329,7 +8329,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
                               const struct nm_uid_scope *scope, struct hlist_head *victims)
 {
     struct nomount_rule *rule, *existing, *victim = NULL;
-    struct dentry *stock_dir;
+    struct path stock_dir = { 0 };
     int err = 0;
 
     if (unlikely(nm_target_too_shallow(v_path, v_len))) {
@@ -8403,7 +8403,10 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
     nm_pin_module();
 
     nm_drop_cached_vpath(nm_get_vpath(rule), rule->v_len, rule);
-    stock_dir = (rule->flags & NM_FLAG_IS_DIR) && rule->s_path.dentry ? dget(rule->s_path.dentry) : NULL;
+    if ((rule->flags & NM_FLAG_IS_DIR) && rule->s_path.dentry) {
+        stock_dir = rule->s_path;
+        path_get(&stock_dir);
+    }
     if (unlikely(victim))
         __nomount_delete_child_locked(victim->parent_dir, victim);
     if (unlikely(victim) && victims)
@@ -8414,9 +8417,9 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         synchronize_rcu();
         nm_free_rule(victim);
     }
-    if (stock_dir) {
-        nm_tag_stock_dir(stock_dir);
-        dput(stock_dir);
+    if (stock_dir.dentry) {
+        nm_tag_stock_dir(stock_dir.dentry);
+        path_put(&stock_dir);
     }
 
     if (flags & NM_FLAG_WHITEOUT)
