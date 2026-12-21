@@ -53,6 +53,9 @@ pub mod caps {
 
 pub struct Nm {
     bin: String,
+    /// Inject targets live before this Nm's adds and whether one is PUBLIC, read on the
+    /// first add that needs it. Inner `None`: `nm list` failed.
+    live: std::sync::Mutex<Option<Option<std::collections::HashMap<PathBuf, bool>>>>,
 }
 
 /// Why one `nm` invocation failed. The exit code alone said "a rule in this chunk was
@@ -66,7 +69,7 @@ pub(crate) struct NmErr {
 impl Nm {
     #[cfg(test)]
     pub(crate) fn with_bin(bin: &std::path::Path) -> Self {
-        Self { bin: bin.to_string_lossy().into_owned() }
+        Self::at(bin.to_string_lossy().into_owned())
     }
 
     pub fn new() -> Self {
@@ -78,7 +81,38 @@ impl Nm {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| DEFAULT_NM_BIN.to_string())
         });
-        Self { bin }
+        Self::at(bin)
+    }
+
+    fn at(bin: String) -> Self {
+        Self { bin, live: Default::default() }
+    }
+
+    fn is_public(&self, target: &Path) -> bool {
+        crate::pmcache::is_public(target, || {
+            let mut g = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let live = g.get_or_insert_with(|| {
+                let list = self.list_retry().ok()?;
+                let mut m = std::collections::HashMap::new();
+                for r in parse_list(&list).into_iter().filter(|r| r.kind == LiveKind::Inject) {
+                    *m.entry(r.target).or_insert(false) |= r.public;
+                }
+                Some(m)
+            });
+            match live.as_ref().map(|m| m.get(target)) {
+                None => crate::pmcache::Covered::Unknown,
+                Some(None) => crate::pmcache::Covered::Nothing,
+                Some(Some(&p)) => crate::pmcache::Covered::Rule(p),
+            }
+        })
+    }
+
+    /// Stat would now find the module's file, so a later add here must not read it as stock.
+    fn note_added(&self, target: &Path, public: bool) {
+        let mut g = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Some(m)) = g.as_mut() {
+            m.insert(target.to_path_buf(), public);
+        }
     }
 
     const EXIT_TIMEOUT: i32 = 5;
@@ -231,40 +265,19 @@ impl Nm {
     }
 
     pub fn add(&self, virtual_path: &Path, real: &Path) -> Result<()> {
-        self.add_as(virtual_path, real, crate::pmcache::is_public(virtual_path))
-    }
-
-    /// Over a live rule on the same target: see `pmcache::is_public_live`.
-    pub fn readd(&self, virtual_path: &Path, real: &Path) -> Result<()> {
-        self.add_as(virtual_path, real, crate::pmcache::is_public_live(virtual_path))
-    }
-
-    fn add_as(&self, virtual_path: &Path, real: &Path, public: bool) -> Result<()> {
-        self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))
-            .map(drop)
+        let public = self.is_public(virtual_path);
+        self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))?;
+        self.note_added(virtual_path, public);
+        Ok(())
     }
 
     /// Serve the rule to everyone EXCEPT these appids. The scope is `all` because that
     /// is what an exclusion means on its own: visible by default, minus the named apps.
     pub fn add_scoped(&self, virtual_path: &Path, real: &Path, deny: &[u32]) -> Result<()> {
-        self.add_scoped_as(virtual_path, real, deny, crate::pmcache::is_public(virtual_path))
-    }
-
-    /// `add_scoped` over a live rule on the same target.
-    pub fn readd_scoped(&self, virtual_path: &Path, real: &Path, deny: &[u32]) -> Result<()> {
-        self.add_scoped_as(virtual_path, real, deny, crate::pmcache::is_public_live(virtual_path))
-    }
-
-    fn add_scoped_as(
-        &self,
-        virtual_path: &Path,
-        real: &Path,
-        deny: &[u32],
-        public: bool,
-    ) -> Result<()> {
         if deny.is_empty() {
-            return self.add_as(virtual_path, real, public);
+            return self.add(virtual_path, real);
         }
+        let public = self.is_public(virtual_path);
         let list = deny
             .iter()
             .map(u32::to_string)
@@ -280,7 +293,9 @@ impl Nm {
         args.push(&list);
         args.push(path_str(virtual_path)?);
         args.push(path_str(real)?);
-        self.run(&args).map(drop)
+        self.run(&args)?;
+        self.note_added(virtual_path, public);
+        Ok(())
     }
 
     pub fn del(&self, virtual_path: &Path) -> Result<()> {
@@ -466,7 +481,7 @@ impl Nm {
             eprintln!("nomount: rule refused for {}: non-UTF8 path", v.display());
         }
         let mut gave_up = false;
-        for (public, group) in batch_groups(&pairs, crate::pmcache::is_public) {
+        for (public, group) in batch_groups(&pairs, |t| self.is_public(t)) {
             for chunk in group.chunks(ADD_BATCH_PAIRS) {
                 if gave_up {
                     failed.extend(chunk.iter().copied());
@@ -525,7 +540,7 @@ impl Nm {
 
 fn batch_groups<'a>(
     pairs: &[(&'a Path, &'a Path)],
-    is_public: fn(&Path) -> bool,
+    is_public: impl Fn(&Path) -> bool,
 ) -> Vec<(bool, Vec<(&'a Path, &'a Path)>)> {
     let mut out = Vec::new();
     for public in [false, true] {
@@ -901,7 +916,7 @@ mod tests {
             let f = d.path().join(name);
             std::fs::write(&f, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Nm { bin: f.to_string_lossy().into_owned() }
+            Nm::at(f.to_string_lossy().into_owned())
         };
 
         let nm = stub("old", "34");
@@ -962,7 +977,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_wedged_nm_is_killed_rather_than_waited_on_forever() {
-        let nm = Nm { bin: "/bin/sleep".into() };
+        let nm = Nm::at("/bin/sleep".into());
         let start = Instant::now();
         let e = nm
             .output_within(&["30"], Duration::from_millis(200))
@@ -978,7 +993,7 @@ mod tests {
         let f = d.join("nm");
         std::fs::write(&f, format!("#!/bin/sh\necho \"$*\" >> '{}'\n{tail}\n", log.display())).unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (Nm { bin: f.to_string_lossy().into_owned() }, log)
+        (Nm::at(f.to_string_lossy().into_owned()), log)
     }
 
     #[cfg(unix)]
@@ -1019,7 +1034,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_quick_nm_is_not_held_back_by_the_deadline_poll() {
-        let nm = Nm { bin: "/bin/sleep".into() };
+        let nm = Nm::at("/bin/sleep".into());
         let fastest = (0..20)
             .map(|_| {
                 let t = Instant::now();
@@ -1034,7 +1049,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_nm_that_closes_stdout_before_exiting_is_still_waited_for() {
-        let nm = Nm { bin: "/bin/sh".into() };
+        let nm = Nm::at("/bin/sh".into());
         let t = Instant::now();
         let out = nm
             .output_within(&["-c", "exec >&-; sleep 0.3; exit 7"], Duration::from_secs(10))
@@ -1046,7 +1061,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_prompt_answer_is_still_returned_whole() {
-        let nm = Nm { bin: "/bin/echo".into() };
+        let nm = Nm::at("/bin/echo".into());
         let out = nm.output_within(&["hello"], Duration::from_secs(10)).expect("ran");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");

@@ -1533,7 +1533,6 @@ pub fn run_reload() -> Result<()> {
         }
         let existed = live.contains_key(&(t.to_path_buf(), 0));
         let r = match e.kind {
-            PlanKind::Inject if existed => nm.readd(&e.target, &e.source),
             PlanKind::Inject => nm.add(&e.target, &e.source),
             PlanKind::Whiteout => {
                 warn_whiteout_hole(&e.target, &e.module);

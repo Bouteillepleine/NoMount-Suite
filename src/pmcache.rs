@@ -42,14 +42,13 @@ pub fn is_pm_published(target: &Path) -> bool {
     rom_dir_in(target, PM_SCAN_DIRS)
 }
 
-/// A replacement there: the stock file exists before its rule is added. An added file is
-/// not one zygote was built to map, so it stays hidden unless declared.
-pub fn is_zygote_mapped(target: &Path) -> bool {
-    zygote_replacement(target, target.symlink_metadata().is_ok())
-}
-
-fn zygote_replacement(target: &Path, stock: bool) -> bool {
-    stock && rom_dir_in(target, ZYGOTE_DIRS)
+/// What the engine served at a target before its rule is added.
+pub enum Covered {
+    Nothing,
+    /// An inject rule, so stat may find the module's file. Whether one is PUBLIC.
+    Rule(bool),
+    /// `nm list` failed.
+    Unknown,
 }
 
 /// One absolute path per line, `#` starts a comment.
@@ -92,20 +91,41 @@ fn declared_public() -> &'static HashSet<String> {
 /// position -- `/proc/self/maps` names it, so the app has been told it exists --
 /// but it lives under lib64/, which no structural rule reaches. Hence the
 /// declared half: same question, same answer, one more way to say it.
-pub fn is_public(target: &Path) -> bool {
-    public_given(target, is_zygote_mapped(target))
+///
+/// A replacement under ZYGOTE_DIRS is public too. An added file there is not one zygote
+/// was built to map, so it stays hidden unless declared. Stat tells them apart only while
+/// no rule covers the target; over a live rule, PUBLIC that no declaration gave it is that
+/// default, and carries over. `covered` is asked only for such a target.
+pub fn is_public(target: &Path, covered: impl FnOnce() -> Covered) -> bool {
+    public_over(target, declared_public(), applied_once(), covered, || {
+        target.symlink_metadata().is_ok()
+    })
 }
 
-/// For a target a live rule already covers. What stat finds there may be the rule's own
-/// added file, so the zygote-dir default, which needs a stock file, is left to a fresh add.
-pub fn is_public_live(target: &Path) -> bool {
-    public_given(target, false)
+fn public_over(
+    target: &Path,
+    declared: &HashSet<String>,
+    applied: Option<&HashSet<String>>,
+    covered: impl FnOnce() -> Covered,
+    stock: impl FnOnce() -> bool,
+) -> bool {
+    let Some(s) = target.to_str() else { return is_pm_published(target) };
+    if is_pm_published(target) || declared.contains(s) {
+        return true;
+    }
+    if !rom_dir_in(target, ZYGOTE_DIRS) {
+        return false;
+    }
+    match covered() {
+        Covered::Nothing => stock(),
+        Covered::Rule(public) => public && applied.is_some_and(|a| !a.contains(s)),
+        Covered::Unknown => false,
+    }
 }
 
-fn public_given(target: &Path, zygote_mapped: bool) -> bool {
-    is_pm_published(target)
-        || zygote_mapped
-        || target.to_str().is_some_and(|s| declared_public().contains(s))
+fn applied_once() -> Option<&'static HashSet<String>> {
+    static SET: OnceLock<Option<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(applied_public).as_ref()
 }
 
 const APPLIED: &str = "/data/adb/nomount/public.applied";
@@ -412,7 +432,10 @@ mod tests {
 
     #[test]
     fn zygote_mapped_dirs_are_public_for_replacements_only() {
-        let z = |p: &str, stock: bool| zygote_replacement(Path::new(p), stock);
+        let none = HashSet::new();
+        let z = |p: &str, stock: bool| {
+            public_over(Path::new(p), &none, None, || Covered::Nothing, || stock)
+        };
         assert!(z("/system/fonts/NotoColorEmoji.ttf", true));
         assert!(z("/product/fonts/Foo.ttf", true));
         assert!(z("/system/framework/framework-res.apk", true));
@@ -422,14 +445,31 @@ mod tests {
         assert!(!z("/system/etc/fonts.xml", true));
         assert!(!z("/data/fonts/files/x.ttf", true));
         assert!(!z("/system/lib64/libhwui.so", true));
-        assert!(!is_zygote_mapped(Path::new("/system/fonts/never-on-this-host.ttf")));
+        assert!(!is_public(Path::new("/system/fonts/never-on-this-host.ttf"), || Covered::Nothing));
     }
 
     #[test]
-    fn a_live_rule_gets_no_zygote_default() {
-        assert!(!is_public_live(Path::new("/system/fonts/NotoColorEmoji.ttf")));
-        assert!(!is_public_live(Path::new("/system/framework/framework-res.apk")));
-        assert!(is_public_live(Path::new("/system/app/Foo/Foo.apk")), "PM dirs need no stock file");
+    fn zygote_default_needs_stock_and_carries_over_a_live_rule() {
+        let font = Path::new("/system/fonts/NotoColorEmoji.ttf");
+        let none = HashSet::new();
+        let applied: HashSet<String> = ["/system/fonts/Declared.ttf".to_string()].into();
+        let over = |t: &Path, c: Covered, stock: bool| {
+            public_over(t, &none, Some(&applied), || c, || stock)
+        };
+        assert!(over(font, Covered::Nothing, true), "fresh replacement");
+        assert!(!over(font, Covered::Nothing, false), "fresh added file");
+        assert!(over(font, Covered::Rule(true), true), "replacement keeps the default");
+        assert!(!over(font, Covered::Rule(false), true), "live non-public stays so");
+        assert!(!over(font, Covered::Unknown, true), "no list, no default");
+        let was = Path::new("/system/fonts/Declared.ttf");
+        assert!(!over(was, Covered::Rule(true), true), "PUBLIC from a removed declaration");
+        assert!(!public_over(font, &none, None, || Covered::Rule(true), || true), "no record");
+        assert!(over(Path::new("/system/app/A/A.apk"), Covered::Unknown, false));
+        assert!(!over(Path::new("/system/lib64/x.so"), Covered::Nothing, true));
+        let asked = std::cell::Cell::new(false);
+        let lib = Path::new("/system/lib64/x.so");
+        public_over(lib, &none, None, || { asked.set(true); Covered::Unknown }, || true);
+        assert!(!asked.get(), "the live view is read for zygote-dir targets only");
     }
 
     #[test]
