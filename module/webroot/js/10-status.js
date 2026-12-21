@@ -209,6 +209,7 @@
         }
       } catch (e) {  }
       if (gen !== STATUS_GEN) return d.rules;
+      PENDING_MY = pendingMy;
       // The hero used to paint green from the rule count alone, so it read "Active · modules
       // injected" with a green dot while the findings list directly below said three things
       // needed attention. Injection working and nothing being wrong are different questions.

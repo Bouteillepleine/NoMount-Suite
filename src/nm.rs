@@ -101,7 +101,7 @@ impl Nm {
     }
 
     /// Live rule targets, and whether the engine found a stock file under one of them.
-    fn stock_rules(&self) -> Option<std::collections::HashMap<PathBuf, bool>> {
+    pub(crate) fn stock_rules(&self) -> Option<std::collections::HashMap<PathBuf, bool>> {
         let list = self.run(&["l", "s"]).or_else(|_| {
             std::thread::sleep(std::time::Duration::from_millis(200));
             self.run(&["l", "s"])

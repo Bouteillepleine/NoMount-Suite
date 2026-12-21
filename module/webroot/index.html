@@ -38,6 +38,7 @@
   </header>
 
   <div class="banner" id="incwarn" hidden></div>
+  <div class="banner" id="rebootwarn" hidden></div>
 
   <section class="tab on" id="tab-status" role="tabpanel" aria-labelledby="nb-status">
   <div class="banner" id="banner" hidden>Open this page from the KernelSU / APatch manager's WebUI to control the module.</div>
@@ -192,6 +193,28 @@
       </div>
       <div class="list u-hide" id="woFound"></div>
       <div class="list" id="woList"></div>
+    </div>
+  </div>
+
+  <div class="sec"><i></i><b>Show a module file to all apps</b></div>
+  <div class="card">
+    <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="togglePublic" data-act-key="activateOnEnter">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      <h2>Always visible</h2><span class="chip" id="pubchip"> - </span><span class="chev">›</span>
+    </div>
+    <div id="pubbody" class="u-hide">
+      <p class="note u-mt0">Module files <b>every app sees</b>, hidden apps included. For a file zygote already maps, like a Zygisk library: hidden apps see it in their maps anyway.</p>
+      <details class="ndet">
+        <summary>How this works</summary>
+        <p class="note">Saved in <code>/data/adb/nomount/public.txt</code>. Changes reload the rules; apps already running keep their view until they restart.</p>
+        <p class="note">For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which are visible already.</p>
+      </details>
+      <div class="uidbar">
+        <input id="pubPath" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
+               placeholder="/system/lib64/libexample.so" />
+        <button class="act" data-act="pubAdd">Keep visible</button>
+      </div>
+      <div class="list" id="pubList"></div>
     </div>
   </div>
 

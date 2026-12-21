@@ -322,6 +322,76 @@
     PLAN_BY_MODULE = null;
     done(); refreshWhiteouts(); refreshStatus();
   }
+  function togglePublic(h) {
+    const on = h.classList.toggle("open");
+    setExp(h);
+    $("pubbody").classList.toggle("u-hide", !on);
+    if (on) refreshPublic();
+  }
+  async function publicRows() {
+    const r = await nm("public list");
+    if (r.errno !== 0) return null;
+    return (r.stdout || "").split("\n").filter(function (l) { return l.indexOf("\t") > 0; })
+      .map(function (l) { return { path: l.split("\t")[0], state: l.split("\t")[1] || "" }; });
+  }
+  async function pubChipOnly() {
+    const rows = await publicRows();
+    $("pubchip").textContent = rows ? String(rows.length) : "?";
+  }
+  async function refreshPublic() {
+    const box = $("pubList");
+    const rows = await publicRows();
+    $("pubchip").textContent = rows ? String(rows.length) : "?";
+    if (!rows) { box.innerHTML = '<div class="empty">Unknown: the list could not be read.</div>'; return; }
+    if (!rows.length) { box.innerHTML = '<div class="empty">Nothing kept visible.</div>'; return; }
+    box.innerHTML = rows.map(function (e) {
+      const pending = /^not applied/.test(e.state);
+      const tag = pending ? "not applied" : e.state === "applied" ? "applied" : "saved";
+      return `<div class="row abrow"><span class="ab-main">` +
+             `<div class="ab-path">${esc(e.path)}</div>` +
+             (pending ? `<div class="ab-why">saved, not live yet</div>` : "") + `</span>` +
+             `<span class="tag ${pending ? "info" : "vfs"}">${esc(tag)}</span>` +
+             (pending ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
+             `<button class="bx" title="Stop keeping it visible" aria-label="Stop keeping it visible" ` +
+             `data-act="pubDel" data-nmp="${esc(e.path)}">✕</button></div>`;
+    }).join("");
+  }
+  // public.txt changes reach the engine only through a pass, so each edit reloads.
+  async function pubEdit(verb, path, btn) {
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("public " + verb + " " + shq(path));
+    let ok = r.errno === 0, msg = "";
+    if (!ok) msg = failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
+    else {
+      const rl = await nm("reload");
+      ok = rl.errno === 0;
+      msg = ok ? (verb === "add" ? "Kept visible" : "No longer kept visible") +
+                 ". Apps already running keep their view until they restart."
+               : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
+    }
+    toast(msg, ok ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
+    done(); refreshPublic(); refreshStatus();
+    return r;
+  }
+  async function pubAdd(btn) {
+    const v = ($("pubPath").value || "").trim();
+    if (!WO_PATH_RE.test(v)) { toast("An absolute path, on one line", "bad"); return; }
+    const r = await pubEdit("add", v, btn);
+    if (r.errno === 0) $("pubPath").value = "";
+  }
+  async function pubDel(btn) {
+    const p = btn.getAttribute("data-nmp") || "";
+    if (!WO_PATH_RE.test(p)) { toast("That path has characters nomount won't take", "bad"); return; }
+    if (!(await confirmAction(
+      "Stop keeping " + p + " visible?",
+      "Hidden apps stop seeing it after the reload this runs. Apps already running keep their " +
+      "view until they restart.",
+      "Stop"))) return;
+    await pubEdit("remove", p, btn);
+  }
   function absorbable(r) {
     const c = findCheck(r, "zero-mount-posture");
     if (!c) return -1;
@@ -698,14 +768,6 @@
     else toast(failText(r), "bad");
     if (svg) svg.classList.remove("spin"); btn.disabled = false;
     await refreshAll().catch(refreshFailed);
-    // Held in REBOOT_NOTICE: the next refresh's refreshIncident hid it while the reboot was
-    // still required.
-    if ((r.errno === 0 || r.errno === 3) && /REBOOT REQUIRED/.test(out)) {
-      REBOOT_NOTICE = "⚠️ A system APK changed. <b>reboot to finish</b>. " +
-        "Until then, apps over those APKs can force-close. " +
-        '<button class="act u-btn-tight" data-act="rebootDevice">Reboot</button>';
-      refreshIncident();
-    }
   }
   async function clearRules(btn) {
     // vfs clear drops the hidden-path whiteouts with every other live rule; only Reload or a

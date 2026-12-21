@@ -249,4 +249,5 @@
   let HERO_CLEAN = null;
   let STATUS_GEN = 0;
   // Set by Reload when a system APK changed; refreshIncident shows it until a reboot.
-  let REBOOT_NOTICE = "";
+  // my_* files refreshStatus found waiting for the boot pass; the reboot banner reads it.
+  let PENDING_MY = 0;

@@ -547,6 +547,12 @@
            (c.verdict === "reboot"
              ? '<button class="act u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
            "</div>");
+    if (c.fixes && c.fixes.length) {
+      b.push('<div class="fmeta">' + c.fixes.map(function (f, i) {
+        return '<button class="act ' + (i ? "u-btn-mid" : "u-btn-end") + '" data-act="runFix" ' +
+               'data-arg="' + esc(c.id) + '" data-fix="' + i + '">' + esc(f.label) + "</button>";
+      }).join("") + "</div>");
+    }
     b.push('<details><summary>What was measured</summary><div class="ev">' +
            esc(redactUids(c.evidence || "(nothing recorded)")) +
            (c.oracle ? "\n\nhow an app would use it: " + esc(c.oracle) : "") +
@@ -733,6 +739,62 @@
   }
   let INCIDENT_PREV = false;
 
+  // The commands a row may offer. A report from another build must not run anything else.
+  const FIX_VERBS = ["public add", "module serve", "module skip"];
+  async function runFix(btn, ev, id) {
+    const c = checkById(id);
+    const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
+    if (!f || !Array.isArray(f.args) || FIX_VERBS.indexOf(f.args.slice(0, 2).join(" ")) < 0) {
+      toast("This fix is no longer offered. Run the check again.", "bad");
+      return;
+    }
+    if (f.confirm && !(await confirmAction(f.label + "?", f.confirm, f.label))) return;
+    const done = busy(btn);
+    markDirty();
+    const r = await nm(f.args.map(shq).join(" "));
+    let ok = r.errno === 0;
+    let msg = ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
+                 : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
+    if (ok && f.reload) {
+      const rl = await nm("reload");
+      ok = rl.errno === 0;
+      msg = ok ? msg.replace(/ - Reload\b.*$/, "") : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
+    }
+    toast(msg, ok ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
+    done();
+    if (ok) runCheck(null);
+  }
+
+  // Everything that waits for a reboot, in one line.
+  async function refreshRebootNotice() {
+    const w = $("rebootwarn");
+    if (!w) return;
+    const r = await exec("N=/data/adb/nomount; echo apk $(/system/bin/grep -c . $N/pm-reboot.list 2>/dev/null); " +
+      "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n");
+    const num = function (k) {
+      const m = ((r && r.stdout) || "").match(new RegExp("^" + k + " (\\d+)", "m"));
+      return m ? Number(m[1]) : 0;
+    };
+    const apk = num("apk"), upd = num("upd");
+    const rows = CHECK && CHECK.checks
+      ? CHECK.checks.filter(function (c) {
+          return c.verdict === "reboot" && c.name !== "my_* changes wait for the next boot";
+        }).length
+      : 0;
+    const why = [];
+    if (apk > 0) why.push(apk + " system APK" + (apk > 1 ? "s" : "") + " changed; apps over them can force-close until then");
+    if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
+    if (PENDING_MY > 0) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
+    if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
+    w.hidden = !why.length;
+    if (why.length) {
+      w.innerHTML = "\u{1F504} <b>Reboot to finish</b> " + esc(why.join(" · ")) + " " +
+        '<button class="act u-btn-tight" data-act="rebootDevice">Reboot</button>';
+    }
+  }
+
   async function refreshIncident() {
     const inc = await readIncident();
     const txt = inc.txt;
@@ -749,10 +811,7 @@
         card.classList.add("u-hide");
       }
       const w = $("incwarn");
-      if (w) {
-        w.hidden = !REBOOT_NOTICE;
-        if (REBOOT_NOTICE) w.innerHTML = REBOOT_NOTICE;
-      }
+      if (w) w.hidden = true;
       return;
     }
     card.classList.remove("u-hide");

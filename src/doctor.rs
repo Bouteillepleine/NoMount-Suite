@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::check::{slug, Check, Section, Verdict};
+use crate::check::{slug, Check, Fix, Section, Verdict};
 use crate::mount::{collect_plan, is_partition_root, PlanEntry, PlanKind};
 use crate::nm::{LiveRule, Nm};
 
@@ -1305,8 +1305,54 @@ fn zygote_inherited(live: &[LiveRule], mapped: &HashSet<PathBuf>) -> Vec<PathBuf
         .collect()
 }
 
+const UNSERVED: &str = "module content not served";
+const ZYGOTE_MAPPED: &str = "zygote maps a rule hidden apps are not served";
+
+/// The doctor's own advice on two rows, as commands the WebUI offers. `visible` are the added
+/// files zygote maps; `marked` the modules a skip_mount marker leaves unserved.
+fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
+    let s = |v: &str| v.to_string();
+    for c in checks {
+        if c.name == ZYGOTE_MAPPED && !visible.is_empty() {
+            let mut args = vec![s("public"), s("add")];
+            args.extend(visible.iter().filter_map(|p| p.to_str()).map(s));
+            c.fixes.push(Fix {
+                label: "Keep them visible",
+                confirm: format!(
+                    "Hidden apps will see the {} added file(s) zygote already maps, so their maps \
+                     and their own reads agree. Apps already running keep their view until they \
+                     restart.",
+                    args.len() - 2
+                ),
+                args,
+                reload: true,
+            });
+        } else if c.name == UNSERVED && c.owner.as_ref().is_some_and(|o| marked.contains(o)) {
+            let id = c.owner.clone().unwrap_or_default();
+            c.fixes.push(Fix {
+                label: "Serve it",
+                confirm: format!(
+                    "Deletes /data/adb/modules/{id}/skip_mount and reloads, so its files are \
+                     served. If the module's own bootloop guard wrote that marker, the problem \
+                     it stopped can come back."
+                ),
+                args: vec![s("module"), s("serve"), id.clone()],
+                reload: true,
+            });
+            c.fixes.push(Fix {
+                label: "Leave it off",
+                confirm: String::new(),
+                args: vec![s("module"), s("skip"), id],
+                reload: false,
+            });
+        }
+    }
+}
+
 pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let mut f: Vec<Finding> = Vec::new();
+    let mut visible: Vec<PathBuf> = Vec::new();
+    let mut marked: Vec<String> = Vec::new();
     let (plan, skipped, refused) = collect_plan()?;
 
     let mut by_target: HashMap<&Path, Vec<&str>> = HashMap::new();
@@ -1588,10 +1634,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             if n == 0 {
                 continue;
             }
+            if why == "skip_mount" {
+                marked.push(id.to_string());
+            }
             f.push(Finding {
                 owner: Some(id.to_string()),
                 level: Level::Warn,
-                check: "module content not served",
+                check: UNSERVED,
                 detail: if why == "skip_mount" {
                     format!(
                         "{id} ships {n} file(s) under {} and is served by nothing: it carries a \
@@ -1930,13 +1979,17 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     .map(|m| zygote_inherited(&live, &m))
                     .unwrap_or_default();
                 if !inherited.is_empty() {
+                    // Only an added file can be declared; the engine keeps a replaced one hidden.
+                    if let Some(stock) = nm.stock_rules() {
+                        visible = inherited.iter().filter(|t| stock.get(*t) == Some(&false)).cloned().collect();
+                    }
                     let shown: Vec<String> =
                         inherited.iter().take(3).map(|t| t.display().to_string()).collect();
                     let more = inherited.len().saturating_sub(shown.len());
                     f.push(Finding {
                         owner: None,
                         level: Level::Warn,
-                        check: "zygote maps a rule hidden apps are not served",
+                        check: ZYGOTE_MAPPED,
                         detail: format!(
                             "zygote has {} served file(s) mapped that your {} hidden app(s) get \
                              stock or not found by path. If zygote loaded them after the rule, \
@@ -2493,7 +2546,9 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         ("plan_blocklisted".to_string(), skipped.to_string()),
     ];
 
-    Ok((to_checks(f), facts))
+    let mut checks = to_checks(f);
+    attach_fixes(&mut checks, &visible, &marked);
+    Ok((checks, facts))
 }
 
 const LKM_GUARDS: &str = "/data/adb/nomount/lkm-guards";
@@ -3659,5 +3714,26 @@ uid=10123
         let empty = HashSet::new();
         let f = reconcile_plan_and_live(&plan, &live, Some(&empty), Some(&empty), &HashSet::new());
         assert!(f.is_empty(), "{:?}", f.iter().map(|x| x.detail.as_str()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_two_rows_carry_the_doctors_own_advice_as_commands() {
+        let row = |name: &str, owner: Option<&str>| {
+            let c = Check::new(Section::Plan, "x", name, Verdict::Warn, "e");
+            match owner {
+                Some(o) => c.owner(o),
+                None => c,
+            }
+        };
+        let mut c = vec![row(ZYGOTE_MAPPED, None), row(UNSERVED, Some("m")), row(UNSERVED, Some("other"))];
+        attach_fixes(&mut c, &[PathBuf::from("/system/lib64/a.so")], &["m".to_string()]);
+        assert_eq!(c[0].fixes[0].args, ["public", "add", "/system/lib64/a.so"]);
+        assert!(c[0].fixes[0].reload && !c[0].fixes[0].confirm.is_empty());
+        let a: Vec<String> = c[1].fixes.iter().map(|f| f.args.join(" ")).collect();
+        assert_eq!(a, ["module serve m", "module skip m"]);
+        assert!(c[2].fixes.is_empty(), "no skip_mount marker, nothing to offer");
+        let mut z = vec![row(ZYGOTE_MAPPED, None)];
+        attach_fixes(&mut z, &[], &[]);
+        assert!(z[0].fixes.is_empty(), "only replaced files, which the engine keeps hidden");
     }
 }

@@ -162,6 +162,11 @@ root-only.")]
         #[command(subcommand)]
         action: ModuleAction,
     },
+    /// Paths served to every app, hidden ones included (public.txt)
+    Public {
+        #[command(subcommand)]
+        action: PublicAction,
+    },
     /// Print the version
     Version,
 }
@@ -198,6 +203,24 @@ pub enum ModuleAction {
     Skip { id: String },
     /// Take a module off the skip list
     Unskip { id: String },
+    /// Delete the module's own skip_mount marker, so the Suite serves it from the next Reload
+    Serve { id: String },
+}
+
+#[derive(Subcommand)]
+pub enum PublicAction {
+    /// The paths, and whether the last pass applied each
+    List,
+    /// Serve these to every app from the next Reload
+    Add {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Take these off the list
+    Remove {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -397,6 +420,7 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         | Commands::Unbind
         | Commands::Guard { .. }
         | Commands::Module { .. }
+        | Commands::Public { .. }
         | Commands::Explain { .. }
         | Commands::Config { .. }
         | Commands::Version => false,
@@ -443,6 +467,7 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
         | Commands::Pathhide { .. }
         | Commands::Guard { .. }
         | Commands::Module { .. }
+        | Commands::Public { .. }
         | Commands::Explain { .. }
         | Commands::Config { .. }
         | Commands::Version => false,
@@ -504,6 +529,8 @@ mod tests {
             Commands::Unbind,
             Commands::Module { action: ModuleAction::List },
             Commands::Module { action: ModuleAction::Skip { id: "m".into() } },
+            Commands::Module { action: ModuleAction::Serve { id: "m".into() } },
+            Commands::Public { action: PublicAction::Add { paths: vec!["/x".into()] } },
             Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
             Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false, force: false } },
             Commands::Version,
@@ -590,6 +617,7 @@ mod tests {
             // rule list.
             Commands::Unbind,
             Commands::Module { action: ModuleAction::Unskip { id: "m".into() } },
+            Commands::Public { action: PublicAction::Remove { paths: vec!["/x".into()] } },
             Commands::Version,
         ] {
             assert!(!changes_ghost_inputs(&c), "a read-only verb must not re-derive anything");

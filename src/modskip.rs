@@ -99,6 +99,25 @@ pub fn run_unskip(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn run_serve(id: &str) -> Result<()> {
+    if !valid_id(id) {
+        bail!("'{id}' is not a module id (letters, digits, . _ - only)");
+    }
+    let dir = Path::new(MODULES_DIR).join(id);
+    if !dir.is_dir() {
+        bail!("{id} is not installed");
+    }
+    let m = dir.join("skip_mount");
+    match fs::remove_file(&m) {
+        Ok(()) => println!("ok: removed {} - Reload or reboot to serve {id}", m.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("ok: {id} has no skip_mount marker")
+        }
+        Err(e) => return Err(e).with_context(|| format!("remove {}", m.display())),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
