@@ -1347,7 +1347,7 @@ static int cached_open_errno(const char *path, int flags)
  * must read what a missing one does after the same stat(). That is ENOENT for O_RDONLY, which
  * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. Before
  * 5.12 the flag is EINVAL (and openat2 ENOSYS before 5.6) for any name: nothing to tell. */
-static void cached_open_check(const char *check_name, const char *hidden, const char *missing)
+static int cached_open_check(const char *check_name, const char *hidden, const char *missing)
 {
 	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
 	char got[64];
@@ -1364,6 +1364,7 @@ static void cached_open_check(const char *check_name, const char *hidden, const 
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", a, b);
 	}
 	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+	return ok;
 }
 
 /* A served open, read and close of an added name and of a stock sibling, under an inotify
@@ -1571,7 +1572,8 @@ static void hidden_checks(int builtin)
 	 * name; the hidden child is not served and sees both. */
 	nm("w", "/v/etc/b.conf", NULL);
 	nm("w", "/v/etc/wo", NULL);
-	cached_open_check("cached_wo_served", "/v/etc/b.conf", "/v/etc/never-wo.conf");
+	check("cached_wo_served", cached_open_check("cached_wo_served", "/v/etc/b.conf", "/v/etc/never-wo.conf"),
+	      "errno above");
 	if (!builtin) {
 		/* What `nomount ghost sync` adds for every rule target. */
 		nm("k", "g", "p+/v/etc/cold.conf");
@@ -1788,6 +1790,7 @@ static void hidden_checks(int builtin)
 					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
 					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
 					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
+					"cached_wo_hidden", "cached_wodir_hidden",
 					builtin ? NULL : "fifo_pool_hidden",
 					builtin ? NULL : "open_guard_quiet_hidden",
 					builtin ? NULL : "ghost_errno_hidden",
@@ -1836,7 +1839,8 @@ static void hidden_checks(int builtin)
 	}
 	/* Served again, now with the hidden child's stock dentry of b.conf in the dcache. */
 	if (builtin)
-		cached_open_check("cached_wo_cross", "/v/etc/b.conf", "/v/etc/never-wo2.conf");
+		check("cached_wo_cross", cached_open_check("cached_wo_cross", "/v/etc/b.conf", "/v/etc/never-wo2.conf"),
+		      "errno above");
 	if (warm >= 0)
 		close(warm);
 	nm("del", "/v/etc/b.conf", NULL);
