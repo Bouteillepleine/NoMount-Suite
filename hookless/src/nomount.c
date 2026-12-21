@@ -7047,6 +7047,38 @@ static bool nm_dentry_matches_rule(struct dentry *dentry, const struct nomount_r
            info->v_dino == incoming->v_dino;
 }
 
+/* A stock directory has one dentry, which the rule pins as its stock path, and the
+ * filesystem's lookup hands that back in place of the one nomount_hijacked_lookup tagged.
+ * Untagged, the retag unhashes it on every lookup and a cached walk through it reads EAGAIN.
+ * Unhashed by the add, it is tagged once no RCU walker can still hold it hashed: a grace
+ * period with no move or drop of it in between. */
+static void nm_tag_stock_dir(struct dentry *dentry)
+{
+    const struct dentry_operations *orig, *chain;
+    unsigned int seq;
+    bool unhashed;
+
+    if (!d_is_dir(dentry))
+        return;
+    spin_lock(&dentry->d_lock);
+    orig = dentry->d_op;
+    seq = raw_read_seqcount(&dentry->d_seq);
+    unhashed = d_unhashed(dentry);
+    spin_unlock(&dentry->d_lock);
+    if (!unhashed || orig == &nm_dops || nm_is_dops_chain(orig))
+        return;
+    chain = orig ? nm_get_dops_chain(orig) : &nm_dops;
+    if (!chain)
+        return;
+    synchronize_rcu();
+    spin_lock(&dentry->d_lock);
+    if (d_unhashed(dentry) && dentry->d_op == orig && raw_read_seqcount(&dentry->d_seq) == seq) {
+        dentry->d_op = chain;
+        dentry->d_flags |= DCACHE_OP_REVALIDATE;
+    }
+    spin_unlock(&dentry->d_lock);
+}
+
 static void nm_drop_cached_vpath(const char *v_path, u16 v_len,
                                  const struct nomount_rule *incoming)
 {
@@ -8297,6 +8329,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
                               const struct nm_uid_scope *scope, struct hlist_head *victims)
 {
     struct nomount_rule *rule, *existing, *victim = NULL;
+    struct dentry *stock_dir;
     int err = 0;
 
     if (unlikely(nm_target_too_shallow(v_path, v_len))) {
@@ -8370,6 +8403,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
     nm_pin_module();
 
     nm_drop_cached_vpath(nm_get_vpath(rule), rule->v_len, rule);
+    stock_dir = (rule->flags & NM_FLAG_IS_DIR) && rule->s_path.dentry ? dget(rule->s_path.dentry) : NULL;
     if (unlikely(victim))
         __nomount_delete_child_locked(victim->parent_dir, victim);
     if (unlikely(victim) && victims)
@@ -8379,6 +8413,10 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
     if (unlikely(victim) && !victims) {
         synchronize_rcu();
         nm_free_rule(victim);
+    }
+    if (stock_dir) {
+        nm_tag_stock_dir(stock_dir);
+        dput(stock_dir);
     }
 
     if (flags & NM_FLAG_WHITEOUT)
