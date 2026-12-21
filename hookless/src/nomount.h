@@ -64,7 +64,7 @@ static __always_inline bool nm_uid_is_isolated(unsigned int uid)
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
-#define NM_MODULE_VERSION "1.36.14"
+#define NM_MODULE_VERSION "1.36.15"
 
 #define NOMOUNT_VERSION    36
 #define NOMOUNT_HASH_BITS  12

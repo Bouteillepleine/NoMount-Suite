@@ -72,7 +72,7 @@ fn parse_all(paths: &[String]) -> Result<Vec<String>> {
     for p in paths {
         match normalise(p) {
             Some(n) => out.push(n),
-            None => bail!("'{p}' is not an absolute path (one line, no . or .. or #)"),
+            None => bail!("'{p}' cannot be listed: give an absolute file path (one line, no . or .. or #)"),
         }
     }
     Ok(out)
