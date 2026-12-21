@@ -71,6 +71,28 @@ pub struct Check {
     pub meaning: String,
     pub oracle: Option<String>,
     pub owner: Option<String>,
+    pub fixes: Vec<Fix>,
+}
+
+/// A `nomount` command that settles a row, which the WebUI offers as a button.
+pub struct Fix {
+    pub label: &'static str,
+    pub args: Vec<String>,
+    /// Asked before it runs; empty runs it straight away.
+    pub confirm: String,
+    /// Reload after it, for a change that only a pass applies.
+    pub reload: bool,
+}
+
+impl Fix {
+    fn json(&self) -> J {
+        J::Obj(vec![
+            ("label", J::s(self.label)),
+            ("args", J::Arr(self.args.iter().map(J::s).collect())),
+            ("confirm", J::s(&self.confirm)),
+            ("reload", J::Bool(self.reload)),
+        ])
+    }
 }
 
 impl Check {
@@ -90,6 +112,7 @@ impl Check {
             meaning: String::new(),
             oracle: None,
             owner: None,
+            fixes: Vec::new(),
         }
     }
     pub fn meaning(mut self, m: impl Into<String>) -> Check {
@@ -105,7 +128,7 @@ impl Check {
         self
     }
     fn json(&self) -> J {
-        J::Obj(vec![
+        let mut o = vec![
             ("id", J::s(&self.id)),
             ("name", J::s(&self.name)),
             ("section", J::s(self.section.slug())),
@@ -115,7 +138,11 @@ impl Check {
             ("meaning", J::s(&self.meaning)),
             ("oracle", J::os(self.oracle.clone())),
             ("owner", J::os(self.owner.clone())),
-        ])
+        ];
+        if !self.fixes.is_empty() {
+            o.push(("fixes", J::Arr(self.fixes.iter().map(Fix::json).collect())));
+        }
+        J::Obj(o)
     }
 }
 
@@ -370,6 +397,9 @@ impl Report {
             }
             if let Some(o) = c.oracle.as_deref() {
                 let _ = writeln!(s, "       oracle: {o}");
+            }
+            for f in &c.fixes {
+                let _ = writeln!(s, "       fix: nomount {}", f.args.join(" "));
             }
         }
         let t = self.tally();
@@ -1018,5 +1048,22 @@ mod tests {
         };
         assert_eq!(r.fingerprint_text(), "engine=v18\nconsistency=ok\n");
         assert!(r.json().contains("\"key\":\"consistency\",\"value\":\"ok\""));
+    }
+
+    #[test]
+    fn a_fix_is_in_the_json_only_where_there_is_one() {
+        let mut c = Check::new(Section::Plan, "a", "a", Verdict::Warn, "e");
+        assert!(!c.json().render().contains("fixes"));
+        c.fixes.push(Fix {
+            label: "Go",
+            args: vec!["module".into(), "serve".into(), "m".into()],
+            confirm: String::new(),
+            reload: true,
+        });
+        let j = c.json().render();
+        assert!(
+            j.contains(r#""fixes":[{"label":"Go","args":["module","serve","m"],"confirm":"","reload":true}]"#),
+            "{j}"
+        );
     }
 }

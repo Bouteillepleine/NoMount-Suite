@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 const CACHE_DIR: &str = "/data/system/package_cache";
 const STATE: &str = "/data/adb/nomount/apkstate.list";
 const PENDING: &str = "/data/adb/nomount/pm-reboot.list";
-const DECLARED: &str = "/data/adb/nomount/public.txt";
+pub(crate) const DECLARED: &str = "/data/adb/nomount/public.txt";
 
 const ROM_ROOTS: &[&str] = &[
     "/system/", "/system_ext/", "/product/", "/vendor/", "/odm/", "/my_product/", "/my_region/",

@@ -82,6 +82,7 @@
     "Isolated UIDs don't name their app, so one hidden app hides all. Unhidden apps can spot that.":
       "隔离 UID 不标明所属应用，所以隐藏一个应用就会隐藏全部。未被隐藏的应用能察觉到这一点。",
     "Hide a ROM file from all apps": "对所有应用隐藏 ROM 文件",
+    "Show a module file to all apps": "向所有应用显示模块文件",
     "Hidden paths": "隐藏路径",
     "How this works": "工作原理",
     "Re-applied every boot. Nothing installed or mounted.": "每次开机重新应用。不安装也不挂载任何东西。",
@@ -519,6 +520,20 @@
     "Saving...": "保存中...",
     "Scanning...": "扫描中...",
     "Verifying...": "校验中...",
+    "Always visible": "始终可见",
+    "Keep visible": "保持可见",
+    "Nothing kept visible.": "没有保持可见的文件。",
+    "applied": "已应用",
+    "Stop keeping it visible": "不再保持可见",
+    "Stop": "停止",
+    "Hidden apps stop seeing it after the reload this runs. Apps already running keep their view until they restart.":
+      "此操作会重新加载，之后被隐藏的应用将看不到它。已在运行的应用在重启前保持原来的视图。",
+    "Kept visible. Apps already running keep their view until they restart.": "已保持可见。已在运行的应用在重启前保持原来的视图。",
+    "No longer kept visible. Apps already running keep their view until they restart.": "已不再保持可见。已在运行的应用在重启前保持原来的视图。",
+    "This fix is no longer offered. Run the check again.": "已不再提供此修复。请重新运行检查。",
+    "Keep them visible": "保持它们可见",
+    "Serve it": "提供它",
+    "Leave it off": "保持关闭",
   };
 
   const ZH_HTML = {
@@ -559,6 +574,12 @@
       "引擎没有应答，所以暂时没有可检查的内容。请用<b>复制报告</b>获取问题报告所需的详细信息。",
     "Not checked yet. Press <b>Re-run</b>.": "尚未检查。请按<b>重新运行</b>。",
     "<b>Next:</b> reboot to finish this one.": "<b>下一步：</b>重启以完成此项。",
+    "Module files <b>every app sees</b>, hidden apps included. For a file zygote already maps, like a Zygisk library: hidden apps see it in their maps anyway.":
+      "<b>所有应用都能看到</b>的模块文件，包括被隐藏的应用。适用于 zygote 已映射的文件，比如 Zygisk 库：被隐藏的应用反正也会在自己的 maps 中看到它。",
+    "Saved in <code>/data/adb/nomount/public.txt</code>. Changes reload the rules; apps already running keep their view until they restart.":
+      "保存在 <code>/data/adb/nomount/public.txt</code> 中。更改会重新加载规则；已在运行的应用在重启前保持原来的视图。",
+    "For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which are visible already.":
+      "适用于模块新增的文件。替换原厂文件的文件会保持隐藏，<code>fonts/</code> 和 <code>framework/</code> 下的除外，它们已经可见。",
   };
 
   const RE = [], RE_HTML = [];
@@ -652,6 +673,19 @@
     "停止对" + { "app-zygote and platform pools": " app-zygote 和平台进程池",
                  "app-zygote pool": " app-zygote 进程池", "platform pool": "平台进程池" }[a] + "隐藏？");
   P(/^Stop hiding (.+)\?$/, "停止隐藏 $1？");
+  P(/^Stop keeping (.+) visible\?$/, "不再让 $1 保持可见？");
+  P(/^(Keep them visible|Serve it|Leave it off)\?$/, (m, a) => t(a) + "？");
+  P(/^Saved, but Reload failed\. ?(.*)$/, (m, a) => "已保存，但重新加载失败。" + t(a));
+  P(/^Hidden apps will see the (\d+) added file\(s\) zygote already maps, so their maps and their own reads agree\. Apps already running keep their view until they restart\.$/,
+    "被隐藏的应用将看到 zygote 已映射的 $1 个新增文件，使它们的 maps 与自身读取结果一致。已在运行的应用在重启前保持原来的视图。");
+  P(/^Deletes \/data\/adb\/modules\/(\S+)\/skip_mount and reloads, so its files are served\. If the module's own bootloop guard wrote that marker, the problem it stopped can come back\.$/,
+    "删除 /data/adb/modules/$1/skip_mount 并重新加载，使它的文件得到提供。如果该标记是模块自己的防卡开机机制写入的，它所阻止的问题可能会再次出现。");
+  P(/^(\d+) path\(s\) (added|removed)$/, (m, n, v) => (v === "added" ? "已添加 " : "已移除 ") + n + " 个路径");
+  P(/^removed \/data\/adb\/modules\/(\S+)\/skip_mount$/, "已删除 /data/adb/modules/$1/skip_mount");
+  P(/^(\d+) system APKs? changed; apps over them can force-close until then$/, "$1 个系统 APK 已更改；在此之前，基于它们的应用可能会强制关闭");
+  P(/^(\d+) module updates? staged$/, "$1 个模块更新待生效");
+  P(/^(\d+) my_\* files? wait for the boot pass$/, "$1 个 my_* 文件等待开机处理");
+  P(/^(\d+) findings? in Checks finish at reboot$/, "检查中的 $1 项发现在重启后完成");
   P(/^safety check: (.*)$/, (m, a) => "安全检查：" + a);
   P(/^(?:It covers (\d+) apps? right now\. )?Every app it covers that is not also on your own hide list sees your injected files again the moment it next looks\.$/,
     (m, n) => (n ? "它当前覆盖 " + n + " 个应用。" : "") + "它覆盖的每个应用，只要不在你自己的隐藏列表中，下次查看时都会重新看到你注入的文件。");

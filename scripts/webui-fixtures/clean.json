@@ -1,7 +1,7 @@
 {
  "__about": "Synthetic WebUI fixtures: hand-made, no device data. See webui-harness.py.",
  "__synthetic": true,
- "__commands": "711698a07272",
+ "__commands": "71c09300b91a",
  "abi": {
   "out": "arm64-v8a",
   "rc": 0,
@@ -74,6 +74,16 @@
  },
  "absorbedlist": {
   "out": "",
+  "rc": 0,
+  "err": ""
+ },
+ "publist": {
+  "out": "/system/lib64/libexample_zygisk.so\tapplied",
+  "rc": 0,
+  "err": ""
+ },
+ "rebootwhy": {
+  "out": "apk 0\nupd 0",
   "rc": 0,
   "err": ""
  },

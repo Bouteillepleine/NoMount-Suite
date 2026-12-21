@@ -19,6 +19,7 @@ mod modskip;
 mod mount;
 mod nm;
 mod pmcache;
+mod public;
 mod presets;
 mod rulestate;
 mod statefile;
@@ -102,6 +103,12 @@ fn main() -> Result<()> {
             cli::ModuleAction::List => modskip::run_list(),
             cli::ModuleAction::Skip { id } => modskip::run_skip(&id),
             cli::ModuleAction::Unskip { id } => modskip::run_unskip(&id),
+            cli::ModuleAction::Serve { id } => modskip::run_serve(&id),
+        },
+        Commands::Public { action } => match action {
+            cli::PublicAction::List => public::run_list(),
+            cli::PublicAction::Add { paths } => public::run_edit(&paths, true),
+            cli::PublicAction::Remove { paths } => public::run_edit(&paths, false),
         },
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));

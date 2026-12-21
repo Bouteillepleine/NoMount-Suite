@@ -89,7 +89,9 @@
                        refreshModules(), refreshFiles(), refreshRuleSummary(),
                        refreshIncident(), refreshBlocked(), refreshIsolated(),
                        refreshKsuSource(),
-                       $("wobody").classList.contains("u-hide") ? woChipOnly() : refreshWhiteouts()]);
+                       $("wobody").classList.contains("u-hide") ? woChipOnly() : refreshWhiteouts(),
+                       $("pubbody").classList.contains("u-hide") ? pubChipOnly() : refreshPublic()]);
+    await refreshRebootNotice();
     if (!ev) paintVersions();
     if (rulesShown) loadRules();
     loadPkgList();
@@ -124,6 +126,10 @@
     uidScan: (el) => uidScan(el),
     woScan: (el) => woScan(el),
     woAdd: (el) => woAdd(el),
+    togglePublic: (el) => togglePublic(el),
+    pubAdd: (el) => pubAdd(el),
+    pubDel: (el) => pubDel(el),
+    runFix: (el, ev, arg) => runFix(el, ev, arg),
     abScan: (el) => abScan(el),
     abAbsorb: (el) => abAbsorb(el),
     addGlobs: (el) => addGlobs(el),
