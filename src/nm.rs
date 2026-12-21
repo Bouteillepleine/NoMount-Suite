@@ -53,9 +53,9 @@ pub mod caps {
 
 pub struct Nm {
     bin: String,
-    /// Inject targets live before this Nm's adds and whether one is PUBLIC, read on the
-    /// first add that needs it. Inner `None`: `nm list` failed.
-    live: std::sync::Mutex<Option<Option<std::collections::HashMap<PathBuf, bool>>>>,
+    /// Whether a target replaces a stock file: the engine's flag for a live rule, stat for
+    /// the rest. Fixed per path, so kept for the run. Inner `None`: `nm l s` failed.
+    stock: std::sync::Mutex<Option<Option<std::collections::HashMap<PathBuf, bool>>>>,
 }
 
 /// Why one `nm` invocation failed. The exit code alone said "a rule in this chunk was
@@ -85,34 +85,35 @@ impl Nm {
     }
 
     fn at(bin: String) -> Self {
-        Self { bin, live: Default::default() }
+        Self { bin, stock: Default::default() }
     }
 
     fn is_public(&self, target: &Path) -> bool {
         crate::pmcache::is_public(target, || {
-            let mut g = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let live = g.get_or_insert_with(|| {
-                let list = self.list_retry().ok()?;
-                let mut m = std::collections::HashMap::new();
-                for r in parse_list(&list).into_iter().filter(|r| r.kind == LiveKind::Inject) {
-                    *m.entry(r.target).or_insert(false) |= r.public;
-                }
-                Some(m)
-            });
-            match live.as_ref().map(|m| m.get(target)) {
-                None => crate::pmcache::Covered::Unknown,
-                Some(None) => crate::pmcache::Covered::Nothing,
-                Some(Some(&p)) => crate::pmcache::Covered::Rule(p),
-            }
+            let mut g = self.stock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let known = g.get_or_insert_with(|| self.stock_rules()).as_mut()?;
+            // No rule yet, so stat sees the stock tree.
+            let stock = *known
+                .entry(target.to_path_buf())
+                .or_insert_with(|| target.symlink_metadata().is_ok());
+            Some(stock)
         })
     }
 
-    /// Stat would now find the module's file, so a later add here must not read it as stock.
-    fn note_added(&self, target: &Path, public: bool) {
-        let mut g = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Some(m)) = g.as_mut() {
-            m.insert(target.to_path_buf(), public);
+    /// Live inject targets, and whether the engine found a stock file under one of them.
+    fn stock_rules(&self) -> Option<std::collections::HashMap<PathBuf, bool>> {
+        let list = self.run(&["l", "s"]).or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.run(&["l", "s"])
+        });
+        let mut m = std::collections::HashMap::new();
+        for l in list.ok()?.lines() {
+            let (l, stock) = l.strip_suffix(" (stock)").map_or((l, false), |r| (r, true));
+            for r in parse_list(l).into_iter().filter(|r| r.kind == LiveKind::Inject) {
+                *m.entry(r.target).or_insert(false) |= stock;
+            }
         }
+        Some(m)
     }
 
     const EXIT_TIMEOUT: i32 = 5;
@@ -266,9 +267,8 @@ impl Nm {
 
     pub fn add(&self, virtual_path: &Path, real: &Path) -> Result<()> {
         let public = self.is_public(virtual_path);
-        self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))?;
-        self.note_added(virtual_path, public);
-        Ok(())
+        self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))
+            .map(drop)
     }
 
     /// Serve the rule to everyone EXCEPT these appids. The scope is `all` because that
@@ -293,9 +293,7 @@ impl Nm {
         args.push(&list);
         args.push(path_str(virtual_path)?);
         args.push(path_str(real)?);
-        self.run(&args)?;
-        self.note_added(virtual_path, public);
-        Ok(())
+        self.run(&args).map(drop)
     }
 
     pub fn del(&self, virtual_path: &Path) -> Result<()> {
@@ -906,6 +904,34 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_live_rule_is_a_replacement_only_when_the_engine_found_stock() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("nm");
+        let calls = d.path().join("calls");
+        std::fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$*\" = 'l s' ] || exit 0\n\
+                 echo '/system/fonts/A.ttf -> /m/A.ttf (public) (stock)'\n\
+                 echo '/system/fonts/B.ttf -> /m/B.ttf (public)'\n\
+                 echo '/system/fonts/C.ttf -> /m/C.ttf [DENY: 10123] (stock)'\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = Nm::at(f.to_string_lossy().into_owned());
+        assert!(nm.is_public(Path::new("/system/fonts/A.ttf")), "replacement");
+        assert!(!nm.is_public(Path::new("/system/fonts/B.ttf")), "added, PUBLIC or not");
+        assert!(nm.is_public(Path::new("/system/fonts/C.ttf")), "scoped replacement");
+        assert!(!nm.is_public(Path::new("/system/fonts/never-on-this-host.ttf")));
+        assert!(!nm.is_public(Path::new("/system/lib64/x.so")));
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(calls, "l s\n", "one list per run");
+    }
+
     #[test]
     fn the_version_reply_carries_the_build_string_when_the_kernel_sends_one() {
         // `nm v` printed one field before the build string existed, and a kernel that
