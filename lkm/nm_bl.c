@@ -19,6 +19,8 @@
 #include <linux/ptrace.h>
 #include <linux/sizes.h>
 #include <linux/kallsyms.h>
+#include <linux/kprobes.h>
+#include <linux/version.h>
 #include <asm/byteorder.h>
 
 #include "nm_oot.h"
@@ -91,7 +93,12 @@ static unsigned long nm_bl_hole[NM_BL_HOLES][2];
 static int (*nm_bl_patch_fn)(void *addrs[], u32 insns[], int cnt);
 static struct mutex *nm_bl_text_mutex;
 static void (*nm_bl_sync_tasks)(void);
+static struct kprobe *(*nm_bl_get_kprobe)(void *addr);
 static bool nm_bl_ready;
+/* All under nm_bl_lock. */
+static char nm_bl_symbuf[KSYM_SYMBOL_LEN];
+static void *nm_bl_undo_addr[NM_BL_MAXSITES];
+static u32 nm_bl_undo_insn[NM_BL_MAXSITES];
 
 /* Called from nm_bl_tramp with the caller's x0-x7 in args. */
 unsigned long nm_bl_decide(unsigned int slot, unsigned long *args)
@@ -129,6 +136,7 @@ static int nm_bl_init(void)
 	nm_bl_patch_fn = (void *)nm_oot_lookup_opt("aarch64_insn_patch_text");
 	nm_bl_text_mutex = (void *)nm_oot_lookup_opt("text_mutex");
 	nm_bl_sync_tasks = (void *)nm_oot_lookup_opt("synchronize_rcu_tasks");
+	nm_bl_get_kprobe = (void *)nm_oot_lookup_opt("get_kprobe");
 	if (!nm_bl_stext || nm_bl_etext <= nm_bl_stext || !nm_bl_patch_fn) {
 		pr_warn("nomount: bl: _stext %d, _etext %d, aarch64_insn_patch_text %d in kallsyms; redirects stay kprobes\n",
 			!!nm_bl_stext, !!nm_bl_etext, !!nm_bl_patch_fn);
@@ -212,6 +220,7 @@ static bool nm_bl_stored(const char *lo, const char *hi, unsigned long target)
 }
 
 #define NM_INSN_NOP	0xd503201f
+#define NM_INSN_KPROBE_BRK	0xd4200080	/* BRK #KPROBES_BRK_IMM */
 #define NM_INSN_PACIASP	0xd503233f
 #define NM_INSN_PACIBSP	0xd503237f
 #define NM_INSN_AUTIASP	0xd50323bf
@@ -221,6 +230,88 @@ static bool nm_bl_is_pad(u32 insn)
 {
 	return insn == 0xd503245f || insn == 0xd503249f || insn == 0xd50324df ||
 	       insn == NM_INSN_PACIASP || insn == NM_INSN_PACIBSP;
+}
+
+/* Does a function start at addr? kallsyms puts it at offset 0. */
+static bool nm_bl_fn_start(unsigned long addr)
+{
+	snprintf(nm_bl_symbuf, sizeof(nm_bl_symbuf), "%pS", (void *)addr);
+	return strstr(nm_bl_symbuf, "+0x0/") != NULL;
+}
+
+/* kCFI keeps a type hash in the word before a function, or before the NOPs ftrace can put
+ * ahead of one. A hash that decodes as a b/bl is no call site, and rewriting it fails the
+ * next indirect call's CFI check. */
+static bool nm_bl_cfi_word(unsigned long pc)
+{
+#if defined(CONFIG_CFI_CLANG) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	unsigned long a;
+
+	for (a = pc + 4; a <= pc + 12 && a + 4 <= nm_bl_etext; a += 4) {
+		if (nm_bl_fn_start(a))
+			return true;
+		if (le32_to_cpu(*(const __le32 *)a) != NM_INSN_NOP)
+			break;
+	}
+#endif
+	return false;
+}
+
+/* A kprobe's BRK stands in for the word it replaced, which is what runs there and what the
+ * kprobe writes back when it goes. */
+static noinline __nocfi bool nm_bl_kprobed(unsigned long pc, unsigned long target,
+					   unsigned long end)
+{
+	struct kprobe *p;
+	bool hit;
+
+	if (!nm_bl_get_kprobe)
+		return false;
+	rcu_read_lock();
+	p = nm_bl_get_kprobe((void *)pc);
+	hit = p && nm_bl_ref(pc, p->opcode, target, end);
+	rcu_read_unlock();
+	return hit;
+}
+
+/* fn's size from kallsyms, or 0. */
+static unsigned long nm_bl_fn_size(unsigned long fn)
+{
+	unsigned long off, size;
+	char *plus, *slash;
+
+	snprintf(nm_bl_symbuf, sizeof(nm_bl_symbuf), "%pS", (void *)fn);
+	plus = strrchr(nm_bl_symbuf, '+');
+	slash = strrchr(nm_bl_symbuf, '/');
+	if (!plus || !slash || slash < plus)
+		return 0;
+	*slash = 0;
+	if (kstrtoul(plus + 1, 16, &off) || off || kstrtoul(slash + 1, 16, &size))
+		return 0;
+	return size;
+}
+
+/* Does a branch in fn's body land on fn..at, the words the entry patch replaces or runs
+ * ahead of? A loop head there would enter the trampoline with mid-body registers. */
+static bool nm_bl_loops_to(unsigned long fn, unsigned long size, unsigned long at)
+{
+	unsigned long pc, to;
+
+	for (pc = fn; pc + 4 <= fn + size; pc += 4) {
+		u32 insn = le32_to_cpu(*(const __le32 *)pc);
+
+		if ((insn & 0xfc000000) == 0x14000000)
+			to = pc + nm_bl_sext((insn & 0x03ffffff) << 2, 28);
+		else if ((insn & 0xff000010) == 0x54000000 || (insn & 0x7e000000) == 0x34000000)
+			to = pc + nm_bl_sext(((insn >> 5) & 0x7ffff) << 2, 21);
+		else if ((insn & 0x7e000000) == 0x36000000)
+			to = pc + nm_bl_sext(((insn >> 5) & 0x3fff) << 2, 16);
+		else
+			continue;
+		if (to >= fn && to <= at)
+			return true;
+	}
+	return false;
 }
 
 /* br x16 from the trampoline sets BTYPE 01; a BTI kernel faults unless orig takes it. */
@@ -314,11 +405,19 @@ static int nm_bl_scan(struct nm_rd *rd, unsigned long thunk, struct nm_bl_rec *r
 				*why = "its address is a literal in kernel text";
 				goto refuse;
 			}
+			if (insn == NM_INSN_KPROBE_BRK && nm_bl_kprobed(pc, target, end)) {
+				*why = "a kprobe sits on a call site";
+				goto refuse;
+			}
 			r = nm_bl_ref(pc, insn, target, end);
 			if (!r)
 				continue;
 			if (r < 0) {
 				*why = "a conditional branch or address computation reaches it";
+				goto refuse;
+			}
+			if (nm_bl_cfi_word(pc)) {
+				*why = "a call site may be the kCFI type hash ahead of a function";
 				goto refuse;
 			}
 			if (n == NM_BL_MAXSITES) {
@@ -353,16 +452,18 @@ refuse:
  * a stub that re-signs, runs the moved instruction (a conditional branch as its inverse
  * over a `b` to the target) and branches back, so the wrapper's own call and every
  * pass-through skip the patch. The function's address, its kCFI hash and
- * the syscall table stay as they were. Patched under one stop_machine, so a task stopped
- * between paciasp and the patch resumes into the thunk with its signature intact. */
+ * the syscall table stay as they were. The module's words are written before the kernel's,
+ * so a task stopped between paciasp and the patch resumes into a thunk already in place. */
 static int nm_bl_entry(struct nm_rd *rd, unsigned int slot, struct nm_bl_rec *rec,
 		       const char **why)
 {
 	unsigned long fn = rd->orig, at, to = 0, et = (unsigned long)&nm_bl_ethunks[4 * slot],
 		      st = (unsigned long)&nm_bl_stubs[8 * slot];
 	u32 first, moved, pac, inv = 0;
+	unsigned long size;
 	void **addr;
 	u32 *orig, *p;
+	int i;
 
 	if (fn < nm_bl_stext || fn + 8 > nm_bl_etext) {
 		*why = "it is not in kernel text";
@@ -374,6 +475,15 @@ static int nm_bl_entry(struct nm_rd *rd, unsigned int slot, struct nm_bl_rec *re
 	moved = le32_to_cpu(*(const __le32 *)at);
 	if (!nm_bl_movable(moved) && !nm_bl_condbr(at, moved, &inv, &to)) {
 		*why = "its first instruction cannot run from a stub";
+		return -EINVAL;
+	}
+	size = nm_bl_fn_size(fn);
+	if (!size || size > SZ_64K || fn + size > nm_bl_etext) {
+		*why = "kallsyms has no size for it, so its body cannot be checked";
+		return -ENOENT;
+	}
+	if (nm_bl_loops_to(fn, size, at)) {
+		*why = "a branch in its body goes back to its first instructions";
 		return -EINVAL;
 	}
 	if (abs((long)(et - at)) >= NM_BL_RANGE || abs((long)(at + 4 - (st + 16))) >= NM_BL_RANGE ||
@@ -410,21 +520,81 @@ static int nm_bl_entry(struct nm_rd *rd, unsigned int slot, struct nm_bl_rec *re
 		p[4] = nm_bl_branch(st + 12, 0x14000000, at + 4);
 		p[5] = NM_INSN_NOP;
 	}
+	for (i = 1; i < 6; i++)
+		orig[i] = le32_to_cpu(*(const __le32 *)addr[i]);
 	return 1;
 }
 
-static noinline __nocfi int nm_bl_patch(void **addr, u32 *insn, int n)
+/* Writes insn[] over words that must still read old[]. One that changed since it was read
+ * (a kprobe put there since, say) refuses the batch with nothing written: -EBUSY. A write
+ * that fails part way puts back the ones before it; *left counts those it could not. */
+static noinline __nocfi int nm_bl_patch(void **addr, const u32 *old, u32 *insn, int n,
+					int *left)
 {
-	int rc;
+	int rc = 0, i, k = 0;
 
+	*left = 0;
 	cpus_read_lock();
 	if (nm_bl_text_mutex)
 		mutex_lock(nm_bl_text_mutex);
+	for (i = 0; i < n; i++) {
+		u32 now = le32_to_cpu(*(const __le32 *)addr[i]);
+
+		if (now != old[i]) {
+			pr_warn("nomount: bl: %pS reads %08x where %08x was; nothing patched\n",
+				addr[i], now, old[i]);
+			rc = -EBUSY;
+			goto out;
+		}
+	}
 	rc = nm_bl_patch_fn(addr, insn, n);
+	if (rc) {
+		/* aarch64_insn_patch_text() stops at the first failing write and keeps the rest. */
+		for (i = 0; i < n; i++)
+			if (insn[i] != old[i] && le32_to_cpu(*(const __le32 *)addr[i]) == insn[i]) {
+				nm_bl_undo_addr[k] = addr[i];
+				nm_bl_undo_insn[k++] = old[i];
+			}
+		if (k && nm_bl_patch_fn(nm_bl_undo_addr, nm_bl_undo_insn, k))
+			for (i = 0; i < k; i++)
+				*left += le32_to_cpu(*(const __le32 *)nm_bl_undo_addr[i]) !=
+					 nm_bl_undo_insn[i];
+	}
+out:
 	if (nm_bl_text_mutex)
 		mutex_unlock(nm_bl_text_mutex);
 	cpus_read_unlock();
 	return rc;
+}
+
+/* Puts orig[] back over every word that still reads patched[]. A word that reads neither
+ * is someone else's now (a kprobe placed on it since keeps ours as its opcode and writes it
+ * back when it goes): it is left. Returns how many are left. */
+static noinline __nocfi int nm_bl_restore(void **addr, const u32 *patched, const u32 *orig,
+					  int n)
+{
+	int i, k = 0, left = 0;
+
+	cpus_read_lock();
+	if (nm_bl_text_mutex)
+		mutex_lock(nm_bl_text_mutex);
+	for (i = 0; i < n; i++) {
+		u32 now = le32_to_cpu(*(const __le32 *)addr[i]);
+
+		if (now == patched[i] && now != orig[i]) {
+			nm_bl_undo_addr[k] = addr[i];
+			nm_bl_undo_insn[k++] = orig[i];
+		} else if (now != orig[i]) {
+			left++;
+		}
+	}
+	if (k && nm_bl_patch_fn(nm_bl_undo_addr, nm_bl_undo_insn, k))
+		for (i = 0; i < k; i++)
+			left += le32_to_cpu(*(const __le32 *)nm_bl_undo_addr[i]) != nm_bl_undo_insn[i];
+	if (nm_bl_text_mutex)
+		mutex_unlock(nm_bl_text_mutex);
+	cpus_read_unlock();
+	return left;
 }
 
 static noinline __nocfi void nm_bl_quiesce(void)
@@ -444,7 +614,7 @@ int nm_bl_arm(struct nm_rd *rd)
 	struct nm_bl_rec rec = { .rd = rd };
 	unsigned long thunk;
 	const char *why;
-	int slot, n, i, rc;
+	int slot, n, i, rc, left = 0;
 
 	if (!nm_bl_mode)
 		return -EOPNOTSUPP;
@@ -493,10 +663,29 @@ int nm_bl_arm(struct nm_rd *rd)
 		for (i = 0; i < n; i++)
 			rec.patched[i] = nm_bl_branch((unsigned long)rec.addr[i], rec.orig[i], thunk);
 	nm_bl_slot[slot] = rec;
-	if (rec.fn)
-		WRITE_ONCE(rd->orig, (unsigned long)&nm_bl_stubs[8 * slot]);
-	rc = nm_bl_patch(rec.addr, rec.patched, rec.fn ? 6 : n);
+	if (rec.fn) {
+		rc = nm_bl_patch(rec.addr + 1, rec.orig + 1, rec.patched + 1, 5, &left);
+		if (!rc) {
+			WRITE_ONCE(rd->orig, (unsigned long)&nm_bl_stubs[8 * slot]);
+			rc = nm_bl_patch(rec.addr, rec.orig, rec.patched, 1, &left);
+		}
+	} else {
+		rc = nm_bl_patch(rec.addr, rec.orig, rec.patched, n, &left);
+	}
+	if (rc && left && !rec.fn) {
+		/* Call sites still branch to the thunk, which reads this slot: both stay, and the
+		 * caller owns them as bl so disarm can put them back. */
+		__module_get(THIS_MODULE);
+		rd->bl_slot = slot;
+		pr_err("nomount: bl: patching %s failed (%d) and %d call sites could not be put back; they stay redirected and the module stays loaded\n",
+		       rd->sym, rc, left);
+		rc = left;
+		goto out;
+	}
 	if (rc) {
+		/* A write that went through before the failure was live until undone. */
+		if (rc != -EBUSY)
+			nm_bl_quiesce();
 		nm_bl_slot[slot] = (struct nm_bl_rec){ 0 };
 		if (rec.fn)
 			rd->orig = rec.fn;
@@ -521,11 +710,23 @@ void nm_bl_disarm(struct nm_rd *rd)
 	mutex_lock(&nm_bl_lock);
 	rec = &nm_bl_slot[rd->bl_slot];
 	if (rec->rd == rd) {
-		/* Left in place on failure: the thunk still reads this slot. */
-		if (nm_bl_patch(rec->addr, rec->orig, rec->n)) {
-			pr_err("nomount: bl: restoring %s failed; its call sites still enter this module\n",
-			       rd->sym);
+		int left = nm_bl_restore(rec->addr, rec->patched, rec->orig, rec->n);
+
+		/* A word left still enters this module, so its text must stay. A live module keeps
+		 * a reference and the slot the thunk reads. module_exit cannot refuse the unload,
+		 * so there it waits for the word to come back, then puts it back. */
+		if (left && module_is_live(THIS_MODULE)) {
+			__module_get(THIS_MODULE);
+			pr_err("nomount: bl: %d words of %s could not be put back; the module stays loaded\n",
+			       left, rd->sym);
 			goto out;
+		}
+		if (left)
+			pr_err("nomount: bl: %d words of %s are held by someone else; unloading waits until they are put back\n",
+			       left, rd->sym);
+		while (left) {
+			msleep(1000);
+			left = nm_bl_restore(rec->addr, rec->patched, rec->orig, rec->n);
 		}
 		nm_bl_quiesce();
 		if (rec->fn)

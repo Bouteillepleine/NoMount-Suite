@@ -274,6 +274,7 @@ static const char *const nm_sp_surface[] = {
 };
 static bool nm_sp_armed[ARRAY_SIZE(nm_sp_krp)];
 #define NM_SP_LOCKS 2	/* nm_sp_krp[0] and [1]: fcntl_getlk, fcntl_setlk */
+#define NM_SP_BYTES 2	/* nm_sp_krp[2]: inode_get_bytes */
 
 /* fcntl_getlk() and fcntl_setlk() are globals, yet LTO can still fold one into the fcntl
  * syscall: the OPlus android13-5.15 kernel keeps the call to fcntl_getlk and inlines
@@ -287,6 +288,24 @@ static bool nm_sp_lock_reached(const char *fn)
 	if (!at || (m & 1))
 		return true;
 	return (m & 2) && (nm_gp_calls("do_fcntl", callee, 1, NULL) & 1);
+}
+
+/* inode_get_bytes() is small enough for LTO to copy into ioctl_fioqsize(), and the probe on
+ * the global then never sees FIOQSIZE. Unknown when kallsyms has none of the callers. */
+static bool nm_sp_bytes_reached(void)
+{
+	static const char * const hosts[] = { "ioctl_fioqsize", "do_vfs_ioctl", "__arm64_sys_ioctl" };
+	static const char * const callee[] = { "inode_get_bytes" };
+	unsigned long at;
+	bool seen = false;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(hosts); i++) {
+		if (nm_gp_reaches(hosts[i], callee, 1, &at) & 1)
+			return true;
+		seen |= at != 0;
+	}
+	return !seen;
 }
 
 int nm_size_probes_init(void)
@@ -311,6 +330,9 @@ int nm_size_probes_init(void)
 		if (nm_sp_armed[i] && !nm_sp_lock_reached(nm_sp_krp[i].kp.symbol_name))
 			pr_warn("nomount: size guard: %s is inlined into the fcntl syscall on this kernel: %s.\n",
 				nm_sp_krp[i].kp.symbol_name, nm_sp_surface[i]);
+	if (nm_sp_armed[NM_SP_BYTES] && !nm_sp_bytes_reached())
+		pr_warn("nomount: size guard: inode_get_bytes is inlined into the ioctl path on this kernel: %s.\n",
+			nm_sp_surface[NM_SP_BYTES]);
 	return armed ? 0 : -ENOENT;
 }
 

@@ -14,6 +14,7 @@ struct nm_rd {
 	unsigned long orig;
 	struct kprobe kp;
 	bool armed;
+	bool kp_on;
 	bool bl;
 	u8 bl_slot;
 };
