@@ -3408,11 +3408,14 @@ static int nm_file_getattr(IDMAP_ARG const struct path *path, struct kstat *stat
  * calling in, and a second sb_start_write() on it under the inode lock deadlocks against a
  * freeze that starts in between (an absorbed APK and its source share /data): there only the
  * read-only test is left. *took says whether mnt_drop_write() is owed. */
+#ifndef SB_RDONLY
+#define SB_RDONLY MS_RDONLY
+#endif
 static int nm_want_write_under(struct vfsmount *mnt, struct super_block *v_sb, bool *took)
 {
     *took = false;
     if (mnt->mnt_sb == v_sb)
-        return (mnt->mnt_flags & MNT_READONLY) || sb_rdonly(mnt->mnt_sb) ? -EROFS : 0;
+        return (mnt->mnt_flags & MNT_READONLY) || (mnt->mnt_sb->s_flags & SB_RDONLY) ? -EROFS : 0;
     *took = true;
     return mnt_want_write(mnt);
 }
