@@ -182,9 +182,18 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             // These three did not, so one landing inside a reconcile pass could be pruned
             // as drift, or wiped by its `nm clear`, while this still printed ok.
             let _pass = pass_guard();
-            match deny {
-                None => nm.add(Path::new(&virtual_path), real)?,
-                Some(deny) => nm.add_scoped(Path::new(&virtual_path), real, &deny)?,
+            let v = Path::new(&virtual_path);
+            // Unknown counts as live: it only withholds the fonts/framework default.
+            let live = nm.list().map_or(true, |l| {
+                crate::nm::parse_list(&l)
+                    .iter()
+                    .any(|r| r.kind == crate::nm::LiveKind::Inject && r.target == v)
+            });
+            match (deny, live) {
+                (None, false) => nm.add(v, real)?,
+                (None, true) => nm.readd(v, real)?,
+                (Some(deny), false) => nm.add_scoped(v, real, &deny)?,
+                (Some(deny), true) => nm.readd_scoped(v, real, &deny)?,
             }
             println!("ok");
         }

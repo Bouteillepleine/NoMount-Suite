@@ -231,7 +231,15 @@ impl Nm {
     }
 
     pub fn add(&self, virtual_path: &Path, real: &Path) -> Result<()> {
-        let public = crate::pmcache::is_public(virtual_path);
+        self.add_as(virtual_path, real, crate::pmcache::is_public(virtual_path))
+    }
+
+    /// Over a live rule on the same target: see `pmcache::is_public_live`.
+    pub fn readd(&self, virtual_path: &Path, real: &Path) -> Result<()> {
+        self.add_as(virtual_path, real, crate::pmcache::is_public_live(virtual_path))
+    }
+
+    fn add_as(&self, virtual_path: &Path, real: &Path, public: bool) -> Result<()> {
         self.run(&add_argv(public, path_str(virtual_path)?, path_str(real)?))
             .map(drop)
     }
@@ -239,10 +247,24 @@ impl Nm {
     /// Serve the rule to everyone EXCEPT these appids. The scope is `all` because that
     /// is what an exclusion means on its own: visible by default, minus the named apps.
     pub fn add_scoped(&self, virtual_path: &Path, real: &Path, deny: &[u32]) -> Result<()> {
+        self.add_scoped_as(virtual_path, real, deny, crate::pmcache::is_public(virtual_path))
+    }
+
+    /// `add_scoped` over a live rule on the same target.
+    pub fn readd_scoped(&self, virtual_path: &Path, real: &Path, deny: &[u32]) -> Result<()> {
+        self.add_scoped_as(virtual_path, real, deny, crate::pmcache::is_public_live(virtual_path))
+    }
+
+    fn add_scoped_as(
+        &self,
+        virtual_path: &Path,
+        real: &Path,
+        deny: &[u32],
+        public: bool,
+    ) -> Result<()> {
         if deny.is_empty() {
-            return self.add(virtual_path, real);
+            return self.add_as(virtual_path, real, public);
         }
-        let public = crate::pmcache::is_public(virtual_path);
         let list = deny
             .iter()
             .map(u32::to_string)

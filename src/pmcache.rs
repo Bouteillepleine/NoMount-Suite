@@ -93,8 +93,18 @@ fn declared_public() -> &'static HashSet<String> {
 /// but it lives under lib64/, which no structural rule reaches. Hence the
 /// declared half: same question, same answer, one more way to say it.
 pub fn is_public(target: &Path) -> bool {
+    public_given(target, is_zygote_mapped(target))
+}
+
+/// For a target a live rule already covers. What stat finds there may be the rule's own
+/// added file, so the zygote-dir default, which needs a stock file, is left to a fresh add.
+pub fn is_public_live(target: &Path) -> bool {
+    public_given(target, false)
+}
+
+fn public_given(target: &Path, zygote_mapped: bool) -> bool {
     is_pm_published(target)
-        || is_zygote_mapped(target)
+        || zygote_mapped
         || target.to_str().is_some_and(|s| declared_public().contains(s))
 }
 
@@ -413,6 +423,13 @@ mod tests {
         assert!(!z("/data/fonts/files/x.ttf", true));
         assert!(!z("/system/lib64/libhwui.so", true));
         assert!(!is_zygote_mapped(Path::new("/system/fonts/never-on-this-host.ttf")));
+    }
+
+    #[test]
+    fn a_live_rule_gets_no_zygote_default() {
+        assert!(!is_public_live(Path::new("/system/fonts/NotoColorEmoji.ttf")));
+        assert!(!is_public_live(Path::new("/system/framework/framework-res.apk")));
+        assert!(is_public_live(Path::new("/system/app/Foo/Foo.apk")), "PM dirs need no stock file");
     }
 
     #[test]
