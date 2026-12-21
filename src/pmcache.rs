@@ -22,7 +22,11 @@ pub const ROM_PARTITIONS: &[&str] = &[
 
 const PM_SCAN_DIRS: &[&str] = &["app", "priv-app", "overlay", "app-ext", "priv-app-ext"];
 
-pub fn is_pm_published(target: &Path) -> bool {
+/// Dirs zygote maps files from before it forks an app. A hidden app inherits the module's
+/// mapping of a replacement there, so serving it stock by path contradicts its own maps.
+const ZYGOTE_DIRS: &[&str] = &["fonts", "framework"];
+
+fn rom_dir_in(target: &Path, dirs: &[&str]) -> bool {
     let s = target.to_string_lossy();
     if !ROM_ROOTS.iter().any(|r| s.starts_with(r)) {
         return false;
@@ -31,7 +35,15 @@ pub fn is_pm_published(target: &Path) -> bool {
         .components()
         .nth(2)
         .and_then(|c| c.as_os_str().to_str())
-        .is_some_and(|d| PM_SCAN_DIRS.contains(&d))
+        .is_some_and(|d| dirs.contains(&d))
+}
+
+pub fn is_pm_published(target: &Path) -> bool {
+    rom_dir_in(target, PM_SCAN_DIRS)
+}
+
+pub fn is_zygote_mapped(target: &Path) -> bool {
+    rom_dir_in(target, ZYGOTE_DIRS)
 }
 
 /// One absolute path per line, `#` starts a comment.
@@ -76,6 +88,7 @@ fn declared_public() -> &'static HashSet<String> {
 /// declared half: same question, same answer, one more way to say it.
 pub fn is_public(target: &Path) -> bool {
     is_pm_published(target)
+        || is_zygote_mapped(target)
         || target.to_str().is_some_and(|s| declared_public().contains(s))
 }
 
@@ -382,6 +395,17 @@ mod tests {
     }
 
     #[test]
+    fn zygote_mapped_dirs_are_public() {
+        assert!(is_public(Path::new("/system/fonts/NotoColorEmoji.ttf")));
+        assert!(is_public(Path::new("/product/fonts/Foo.ttf")));
+        assert!(is_public(Path::new("/system/framework/framework-res.apk")));
+        assert!(is_public(Path::new("/system/framework/arm64/boot.oat")));
+        assert!(!is_zygote_mapped(Path::new("/system/etc/fonts.xml")));
+        assert!(!is_zygote_mapped(Path::new("/data/fonts/files/x.ttf")));
+        assert!(!is_zygote_mapped(Path::new("/system/lib64/libhwui.so")));
+    }
+
+    #[test]
     fn a_lib_is_not_structurally_public_but_can_be_declared() {
         // lib64 is not a PM scan dir, which is the whole reason the declared
         // half exists: nothing structural can reach a mapped library.
@@ -453,10 +477,9 @@ mod tests {
              is the thing that has to move with it",
         );
         let fun = src
-            .split_once("fn_marker_nm_vpath_in_pm_scandir")
+            .split_once("static bool nm_vpath_may_be_public")
             .map(|(_, r)| r)
-            .or_else(|| src.split_once("static bool nm_vpath_in_pm_scandir").map(|(_, r)| r))
-            .expect("nm_vpath_in_pm_scandir() not found - was it renamed?");
+            .expect("nm_vpath_may_be_public() not found - was it renamed?");
         let body = &fun[..fun.find("\n}").expect("unterminated function")];
 
         let table = |name: &str| -> Vec<String> {
@@ -490,12 +513,14 @@ mod tests {
              userspace knows about is granted --public here and stripped of it by the engine"
         );
 
-        let mut dirs: Vec<String> = PM_SCAN_DIRS.iter().map(|d| d.to_string()).collect();
+        let mut dirs: Vec<String> =
+            PM_SCAN_DIRS.iter().chain(ZYGOTE_DIRS).map(|d| d.to_string()).collect();
         dirs.sort();
         assert_eq!(
             table("dirs"),
             dirs,
-            "PM_SCAN_DIRS and the kernel's dirs[] have diverged - same failure, one level down"
+            "PM_SCAN_DIRS + ZYGOTE_DIRS and the kernel's dirs[] have diverged - same failure, one \
+             level down"
         );
     }
 

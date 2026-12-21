@@ -8244,7 +8244,9 @@ static bool nm_target_too_shallow(const char *p, u16 len)
     return comps < 2;
 }
 
-static bool nm_vpath_in_pm_scandir(const struct nomount_rule *rule)
+/* Where a replacement may stay PUBLIC: the PackageManager scan dirs, which it advertises to
+ * every app, and the dirs zygote maps files from, whose module mapping every app inherits. */
+static bool nm_vpath_may_be_public(const struct nomount_rule *rule)
 {
     static const char *const roots[] = {
         "system", "system_ext", "product", "vendor", "odm", "my_product",
@@ -8252,7 +8254,7 @@ static bool nm_vpath_in_pm_scandir(const struct nomount_rule *rule)
         "my_heytap", "my_preload",
     };
     static const char *const dirs[] = {
-        "app", "priv-app", "overlay", "app-ext", "priv-app-ext",
+        "app", "priv-app", "overlay", "app-ext", "priv-app-ext", "fonts", "framework",
     };
     const char *v = nm_get_vpath(rule);
     u16 len = rule->v_len, i, start = 0, seg = 0;
@@ -8345,7 +8347,7 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         }
     }
 
-    if ((rule->flags & NM_FLAG_SHADOWS_STOCK) && !nm_vpath_in_pm_scandir(rule))
+    if ((rule->flags & NM_FLAG_SHADOWS_STOCK) && !nm_vpath_may_be_public(rule))
         rule->flags &= ~NM_FLAG_PUBLIC;
 
     err = nomount_generate_virtual_topology(rule);
