@@ -45,14 +45,7 @@
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
-2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 中选择**一个** ZIP：
-
-| 你的内核 | ZIP |
-| :--- | :--- |
-| 一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核 | `00_NoMount-Module` |
-| 其他内核，或不确定 | `01_NoMount-Module-LKM`：开机时以内核模块加载引擎（android12-5.10 至 android17-6.18）；内核自带引擎时直接使用内核的 |
-
-   `01_` ZIP 需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`，任何内核都适用。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
 3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
 4. 检查是否生效。在 WebUI 中，**Status** 应显示 **Active** 和 **Nothing found**。在 root shell 中：
 
@@ -74,7 +67,7 @@
 
 ### 支持的内核
 
-`01_` ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `androidNN` 和前两位版本号组成：`5.15.180-android13-8-…` 即 android13-5.15。
+ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `androidNN` 和前两位版本号组成：`5.15.180-android13-8-…` 即 android13-5.15。
 
 | KMI | `uname -r` 形如 | CI 加载测试 |
 | :--- | :--- | :--- |
@@ -87,9 +80,9 @@
 | android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建 |
 | android17-6.18 | `6.18.x-android17-…` | 源码构建（尚无 GKI 发布） |
 
-`00_` ZIP 不含模块。将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
+将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
 
-| | 编译进内核 | 引擎模块（`01_` ZIP） |
+| | 编译进内核 | 引擎模块 |
 | :--- | :--- | :--- |
 | 需要 | 以 `CONFIG_NOMOUNT=y` 编译的内核 | kprobes 和 kallsyms |
 | 引擎更新 | 刷入重新编译的内核 | 随 Suite 更新提供，重启后生效 |
@@ -108,7 +101,7 @@
 
 ## 卡开机时
 
-1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。使用 `01_` ZIP 时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
+1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。内核未内置引擎时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
 2. **音量减**键是 root 管理器自带的安全模式，会关闭所有模块。在 KernelSU 和 APatch 上，开机早期连按三次；在 Magisk 上，按住 3 秒。KernelSU 的 late-load 模式没有安全模式。
 3. 如果 adb 可用且有 root，手动停用：
 
@@ -132,7 +125,7 @@ nomount guard rearm
 echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 ```
 
-如果事故记录显示内核在加载 `01_` 包的引擎模块时崩溃，请在重新启用前执行 `echo 0 > /data/adb/nomount/lkm-bl`。模块随后只用 kprobe 加载，不修补调用点。删除该文件即可恢复。
+如果事故记录显示内核在加载引擎模块时崩溃，请在重新启用前执行 `echo 0 > /data/adb/nomount/lkm-bl`。模块随后只用 kprobe 加载，不修补调用点。删除该文件即可恢复。
 
 ## 限制
 
@@ -177,7 +170,7 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 ```
 
-这会构建 00_ ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 还会打包 01_ ZIP，并且要求 CI `build.yaml` 产出的八个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
+这会构建不含引擎模块的 ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 要求 CI `build.yaml` 产出的八个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
 
 ## 许可与致谢
 

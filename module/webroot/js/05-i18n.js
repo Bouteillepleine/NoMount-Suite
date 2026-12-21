@@ -151,8 +151,8 @@
       "SELinux 拒绝了此页面使用 netlink 套接字，所以引擎无法应答。注入很可能仍在生效。“检查”中的检查在此页面之外运行，可以确认。",
     "Open Checks": "打开检查",
     "Engine module not loaded": "引擎模块未加载",
-    "the NoMount module did not load on this kernel, so nothing is being injected. Get the LKM release that matches this kernel, or put a nomount.ko built for it at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
-      "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请获取与此内核匹配的 LKM 版本，或把为它构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
+    "the NoMount module did not load on this kernel, so nothing is being injected. Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
+      "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请刷入内置 NoMount 的内核，或把为此内核构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
     "No kernel driver": "没有内核驱动",
     "No engine": "没有引擎",
     "neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
@@ -160,8 +160,8 @@
     "No answer": "没有应答",
     "the root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
       "root 管理器没有返回此页面命令的结果，所以引擎状态未知。请按刷新重新获取。",
-    "this kernel was not built with NoMount. Flash one that was, or the 01_NoMount-Module-LKM zip, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
-      "这个内核构建时没有包含 NoMount。请刷入包含它的内核，或刷入 01_NoMount-Module-LKM zip，然后重启。当前没有注入任何内容。预编译的 OnePlus 内核：github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · 源码：github.com/Bouteillepleine/NoMount-Suite",
+    "this kernel was not built with NoMount. Flash one that was, or the release zip, which carries the engine as a module, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
+      "这个内核构建时没有包含 NoMount。请刷入包含它的内核，或刷入以模块形式附带引擎的正式版 zip，然后重启。当前没有注入任何内容。预编译的 OnePlus 内核：github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · 源码：github.com/Bouteillepleine/NoMount-Suite",
     "Rule list incomplete": "规则列表不完整",
     "the engine's rule list was cut off mid-read (rules were changing), so its state is unknown, not missing. Press refresh to ask again.":
       "引擎的规则列表在读取中途被截断（规则正在变化），所以状态是未知，而不是缺失。请按刷新重新获取。",

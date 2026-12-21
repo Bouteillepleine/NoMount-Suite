@@ -106,7 +106,7 @@ fn main() -> Result<()> {
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));
             let kind = if mount::engine_module_loaded() {
-                "engine module (01_ zip)"
+                "engine module"
             } else {
                 "built into the kernel"
             };

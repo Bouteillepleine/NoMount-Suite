@@ -50,10 +50,9 @@ pub fn guard_tripped() -> bool {
     Path::new(DISABLED_MARKER).exists()
 }
 
-/// The 01_ zip points its updateJson at update-lkm.json; the 00_ zip does not.
+/// Whether this install carries engine modules: only a --lite build has no lkm/.
 pub fn lkm_zip() -> bool {
-    fs::read_to_string("/data/adb/modules/meta-nomount/module.prop")
-        .is_ok_and(|p| p.contains("update-lkm.json"))
+    Path::new("/data/adb/modules/meta-nomount/lkm").is_dir()
 }
 
 /// lib.sh stamps .lkm.boot with the boot_id of a boot that inserted the engine module.

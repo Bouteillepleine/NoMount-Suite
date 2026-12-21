@@ -94,8 +94,8 @@ nm_card() {
     return 1
 }
 
-# package.sh points the LKM zip's updateJson at update-lkm.json; the WebUI tells them apart the same way.
-nm_lkm_zip() { grep -q 'update-lkm.json' "$MODDIR/module.prop" 2>/dev/null; }
+# Whether this install carries engine modules: only a --lite build has no lkm/. The WebUI and nomount ask the same way.
+nm_lkm_zip() { [ -d "$MODDIR/lkm" ]; }
 
 nm_state_dir_repair() {
     find "$NMDIR" -maxdepth 1 -type f -exec chmod 0600 {} + 2>/dev/null
@@ -371,7 +371,7 @@ nm_lkm_boot_load() {
             {
                 echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
                 echo "reason=the installer's live load of the engine module never finished ($_ii) - the kernel most likely crashed loading it"
-                echo "hint=Re-arm to try it once more at boot (echo 0 > /data/adb/nomount/lkm-bl first to load it with kprobes only, no patched call sites), or use a kernel with NoMount built in and the 00_ zip"
+                echo "hint=Re-arm to try it once more at boot (echo 0 > /data/adb/nomount/lkm-bl first to load it with kprobes only, no patched call sites), or use a kernel with NoMount built in"
                 echo "kernel=$(uname -r)"
                 echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
                 nm_incident_pstore
@@ -425,9 +425,9 @@ nm_lkm_boot_load() {
     elif [ "${NM_LKM_NOMATCH:-}" = builtin ]; then
         nmlog "⛔ another NoMount engine is built into this kernel, the Suite's engine can't load beside it - nothing will be injected this boot. Use a kernel built without it."
     elif [ "${NM_LKM_NOMATCH:-}" = pruned ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
-        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the 01_ zip."
+        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the zip."
     elif [ "${NM_LKM_NOMATCH:-}" = 1 ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
-        nmlog "⛔ this zip has no engine module for $(uname -r) - nothing will be injected this boot. Use a kernel with NoMount built in and the 00_ zip."
+        nmlog "⛔ this zip has no engine module for $(uname -r) - nothing will be injected this boot. Use a kernel with NoMount built in."
     elif [ -d "$MODDIR/lkm" ] || [ -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
         nmlog "⛔ no engine module loads on $(uname -r) - nothing will be injected this boot"
         nm_lkm_kernel_reason | while IFS= read -r _l; do nmlog "  kernel: $_l"; done

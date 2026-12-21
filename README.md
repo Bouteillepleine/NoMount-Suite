@@ -55,15 +55,12 @@ that phone, not the Suite alone.</sub>
 
 1. Remove any other metamodule (Magic Mount, Hybrid Mount, meta-overlayfs, maxsteeel's
    NoMount) and reboot. Only one can run, and the installer stops beside another.
-2. Pick one zip from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest):
-
-| Your kernel | Zip |
-| :--- | :--- |
-| A [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/) | `00_NoMount-Module` |
-| Anything else, or not sure | `01_NoMount-Module-LKM`. It loads the engine as a module at boot (android12-5.10 to android17-6.18), and uses the kernel's own engine when it has one |
-
-   The `01_` zip needs kprobes and kallsyms. Stock GKI kernels have both; some custom
-   kernels drop them.
+2. Download `00_NoMount-Module` from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest).
+   It works on any kernel. It uses the engine built into a [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases)
+   OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/).
+   On any other kernel it loads the engine as a module at boot (android12-5.10 to
+   android17-6.18), which needs kprobes and kallsyms. Stock GKI kernels have both; some
+   custom kernels drop them.
 3. Flash it from your manager, read the last lines of the install log, and reboot.
 4. Check it. In the WebUI, **Status** should read **Active** and **Nothing found**.
    From a root shell:
@@ -90,7 +87,7 @@ re-arms the Suite if it parked itself.
 
 ### Supported kernels
 
-The `01_` zip carries one engine module per GKI KMI. Your KMI is the
+The zip carries one engine module per GKI KMI. Your KMI is the
 `androidNN` and the first two numbers of `uname -r`: `5.15.180-android13-8-…`
 is android13-5.15.
 
@@ -105,10 +102,10 @@ is android13-5.15.
 | android16-6.12 | `6.12.x-android16-…` | Google's GKI build |
 | android17-6.18 | `6.18.x-android17-…` | a source build (no GKI release yet) |
 
-The `00_` zip ships no modules. The [`hookless/`](hookless/) patches that
-build the engine into a kernel cover 4.9 to 6.18.
+The [`hookless/`](hookless/) patches that build the engine into a kernel cover 4.9
+to 6.18.
 
-| | Built into the kernel | Engine module (`01_` zip) |
+| | Built into the kernel | Engine module |
 | :--- | :--- | :--- |
 | Needs | a kernel built with `CONFIG_NOMOUNT=y` | kprobes and kallsyms |
 | Engine updates | flash a rebuilt kernel | come with the Suite update, after a reboot |
@@ -136,8 +133,8 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
 
 1. Let it boot twice more. After two boots that do not finish, the third comes up
    parked, with nothing injected. A system_server crash loop (four starts before the
-   boot completes) parks it within that boot. On the `01_` zip, loading the engine
-   module is part of the counted boot, so a kernel that panics on it parks the same way.
+   boot completes) parks it within that boot. On a kernel without it built in, loading
+   the engine module is part of the counted boot, so a kernel that panics on it parks the same way.
    If the installer's own test load took the phone down, the next boot comes up parked.
 2. **Volume Down** is your root manager's own safe mode, which turns every module off.
    On KernelSU and APatch, press it three times early in boot. On Magisk, hold it for
@@ -171,7 +168,7 @@ By hand, from adb or a recovery:
 echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 ```
 
-If the incident says the kernel went down loading the `01_` zip's engine module,
+If the incident says the kernel went down loading the engine module,
 run `echo 0 > /data/adb/nomount/lkm-bl` before re-arming. The module then loads with kprobes
 only, without patching call sites. Delete the file to go back.
 
@@ -250,10 +247,9 @@ modules stay installed. To move to another metamodule, install it after that reb
 cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 ```
 
-That builds the 00_ zip, for a kernel with NoMount built in, labelled with the
-next patch version; `Cargo.toml`, `Cargo.lock` and `module.prop` are put back
-afterwards. Without `--lite`,
-`package.sh` also packages the 01_ zip and stops unless the eight
+That builds a zip without the engine modules, for a kernel with NoMount built in,
+labelled with the next patch version; `Cargo.toml`, `Cargo.lock` and `module.prop`
+are put back afterwards. Without `--lite`, `package.sh` stops unless the eight
 `module/lkm/nomount-*.ko` from CI's `build.yaml` are there; a release build
 (`--version vX.Y.Z`) also needs `module/bin/ko-loader-arm64`.
 

@@ -117,12 +117,11 @@
         addAction($("substate"), "showTab", "Open Checks", "diag", "nb-diag");
       } else if (/no NoMount engine/.test(e) && (await zipVariant()) === "lkm") {
         if (gen !== STATUS_GEN) return 0;
-        // The LKM zip carries the engine as a module, so the kernel is not the thing to
-        // replace: the module did not load on it.
+        // The zip carries the engine as a module, and none of them loaded on this kernel.
         $("state").textContent = "Engine module not loaded";
         $("substate").textContent =
           "the NoMount module did not load on this kernel, so nothing is being injected. " +
-          "Get the LKM release that matches this kernel, or put a nomount.ko built for it " +
+          "Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel " +
           "at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e) && ZIP_VARIANT === null) {
@@ -135,8 +134,8 @@
       } else if (/no NoMount engine/.test(e)) {
         $("state").textContent = "No kernel driver";
         $("substate").textContent =
-          "this kernel was not built with NoMount. Flash one that was, or the " +
-          "01_NoMount-Module-LKM zip, then reboot. " +
+          "this kernel was not built with NoMount. Flash one that was, or the release " +
+          "zip, which carries the engine as a module, then reboot. " +
           "Nothing is being injected. Prebuilt OnePlus kernels: " +
           "github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · " +
           "source: github.com/Bouteillepleine/NoMount-Suite";

@@ -167,7 +167,7 @@ nm_lkm_insert() {
 
 # Keep the module that worked OUTSIDE the module directory. Caching it inside
 # $MODDIR looks tidier, but a module update replaces that directory: a user on
-# a kernel with no built-in engine who updates to the lite zip would lose both
+# a kernel with no built-in engine who updates to a --lite build would lose both
 # the bundled set and the cached pick, and stop injecting with nothing to show
 # for it. $NM_LKM_DEVICE_KO survives updates and is searched first anyway.
 nm_lkm_keep() {
@@ -246,7 +246,7 @@ nm_lkm_load_best() {
 			fi
 		else
 			# Hand-placed for one kernel and still here after a flash: the bundled set first,
-			# then this one strict, the way the update path treats it. With no bundled set (00_)
+			# then this one strict, the way the update path treats it. With no bundled set (--lite)
 			# a CI build's vermagic never equals uname -r, so there only another x.y is stale.
 			_vm=""
 			tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -aqx 'nomount_variant=lkm' &&

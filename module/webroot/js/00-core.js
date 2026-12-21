@@ -233,12 +233,12 @@
   // errno), or "error" (the page could not ask).
   let ENGINE_STATE = null;
   let ZIP_VARIANT = null;
-  // The LKM zip points its updateJson at update-lkm.json; the lite zip does not. A grep that
-  // could not read the file says neither, and the variant stays unknown.
+  // Only a --lite build has no lkm/. A test that could not run says neither, and the
+  // variant stays unknown.
   async function zipVariant() {
     if (ZIP_VARIANT) return ZIP_VARIANT;
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
-                         "grep -q update-lkm.json /data/adb/modules/meta-nomount/module.prop; " +
+                         "[ -d /data/adb/modules/meta-nomount/lkm ]; " +
                          "case $? in 0) echo lkm ;; 1) echo lite ;; esac");
     if (r.errno === 0 && /^(lkm|lite)$/.test(r.stdout.trim())) ZIP_VARIANT = r.stdout.trim();
     return ZIP_VARIANT;
