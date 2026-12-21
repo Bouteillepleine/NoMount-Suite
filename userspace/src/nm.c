@@ -453,6 +453,8 @@ void c_main(long *sp) {
                         int is_virtual_dir = (flags && (*flags & 2)); 
                         int is_public      = (flags && (*flags & 64));
 
+                        /* A prefix: a target starts with '/', so no path can fake it. */
+                        if (is_st && flags && (*flags & 32)) print_str("(stock) ");
                         print_str(v);
                         if (is_whiteout) print_str(" (whiteout)");
                         else if (is_virtual_dir) print_str(" (virtual dir)");
@@ -475,8 +477,6 @@ void c_main(long *sp) {
                             }
                             print_str("]");
                         }
-                        /* Last, so a reader of plain `list` never sees it. */
-                        if (is_st && flags && (*flags & 32)) print_str(" (stock)");
                         print_str("\n");
                     }
                 }

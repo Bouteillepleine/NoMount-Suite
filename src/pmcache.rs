@@ -26,16 +26,21 @@ const PM_SCAN_DIRS: &[&str] = &["app", "priv-app", "overlay", "app-ext", "priv-a
 /// mapping of a replacement there, so serving it stock by path contradicts its own maps.
 const ZYGOTE_DIRS: &[&str] = &["fonts", "framework"];
 
+/// On components, so `//system/fonts` and `/./system/fonts` match like `/system/fonts`.
 fn rom_dir_in(target: &Path, dirs: &[&str]) -> bool {
-    let s = target.to_string_lossy();
-    if !ROM_ROOTS.iter().any(|r| s.starts_with(r)) {
+    use std::path::Component;
+    let mut c = target.components();
+    if c.next() != Some(Component::RootDir) || c.clone().any(|p| p == Component::ParentDir) {
         return false;
     }
-    target
-        .components()
-        .nth(2)
-        .and_then(|c| c.as_os_str().to_str())
-        .is_some_and(|d| dirs.contains(&d))
+    fn name(p: Option<Component<'_>>) -> Option<&str> {
+        match p {
+            Some(Component::Normal(n)) => n.to_str(),
+            _ => None,
+        }
+    }
+    name(c.next()).is_some_and(|r| ROM_ROOTS.iter().any(|x| x.trim_matches('/') == r))
+        && name(c.next()).is_some_and(|d| dirs.contains(&d))
 }
 
 pub fn is_pm_published(target: &Path) -> bool {
@@ -419,6 +424,10 @@ mod tests {
         assert!(!z("/data/fonts/files/x.ttf", Some(true)));
         assert!(!z("/system/lib64/libhwui.so", Some(true)));
         assert!(z("/system/app/A/A.apk", None));
+        assert!(z("//system/fonts/NotoColorEmoji.ttf", Some(true)));
+        assert!(z("/./system/fonts/NotoColorEmoji.ttf", Some(true)));
+        assert!(!z("/system/../data/fonts/x.ttf", Some(true)));
+        assert!(!z("system/fonts/NotoColorEmoji.ttf", Some(true)), "relative");
         let declared: HashSet<String> = ["/system/fonts/Added.ttf".to_string()].into();
         assert!(public_given(Path::new("/system/fonts/Added.ttf"), &declared, || Some(false)));
         let asked = std::cell::Cell::new(false);

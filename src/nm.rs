@@ -100,20 +100,23 @@ impl Nm {
         })
     }
 
-    /// Live inject targets, and whether the engine found a stock file under one of them.
+    /// Live rule targets, and whether the engine found a stock file under one of them.
     fn stock_rules(&self) -> Option<std::collections::HashMap<PathBuf, bool>> {
         let list = self.run(&["l", "s"]).or_else(|_| {
             std::thread::sleep(std::time::Duration::from_millis(200));
             self.run(&["l", "s"])
         });
-        let mut m = std::collections::HashMap::new();
-        for l in list.ok()?.lines() {
-            let (l, stock) = l.strip_suffix(" (stock)").map_or((l, false), |r| (r, true));
-            for r in parse_list(l).into_iter().filter(|r| r.kind == LiveKind::Inject) {
-                *m.entry(r.target).or_insert(false) |= stock;
+        let list = match list {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!(
+                    "nomount: could not read which rules replace stock files ({e:#}), so a \
+                     fonts/ or framework/ replacement added now stays hidden from hidden apps"
+                );
+                return None;
             }
-        }
-        Some(m)
+        };
+        Some(parse_stock(&list))
     }
 
     const EXIT_TIMEOUT: i32 = 5;
@@ -536,6 +539,19 @@ impl Nm {
     }
 }
 
+/// `nm l s`: the engine's rule list, with `(stock) ` before each rule that shadows a stock
+/// file. Any kind counts: a whiteout over a stock file is replaced as one.
+fn parse_stock(list: &str) -> std::collections::HashMap<PathBuf, bool> {
+    let mut m = std::collections::HashMap::new();
+    for l in list.lines() {
+        let (l, stock) = l.strip_prefix("(stock) ").map_or((l, false), |r| (r, true));
+        for r in parse_list(l) {
+            *m.entry(r.target).or_insert(false) |= stock;
+        }
+    }
+    m
+}
+
 fn batch_groups<'a>(
     pairs: &[(&'a Path, &'a Path)],
     is_public: impl Fn(&Path) -> bool,
@@ -914,9 +930,11 @@ mod tests {
             &f,
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$*\" = 'l s' ] || exit 0\n\
-                 echo '/system/fonts/A.ttf -> /m/A.ttf (public) (stock)'\n\
+                 echo '(stock) /system/fonts/A.ttf -> /m/A.ttf (public)'\n\
                  echo '/system/fonts/B.ttf -> /m/B.ttf (public)'\n\
-                 echo '/system/fonts/C.ttf -> /m/C.ttf [DENY: 10123] (stock)'\n",
+                 echo '(stock) /system/fonts/C.ttf -> /m/C.ttf [DENY: 10123]'\n\
+                 echo '/system/fonts/D.ttf -> /m/D.ttf (stock)'\n\
+                 echo '(stock) /system/fonts/W.ttf (whiteout)'\n",
                 calls.display()
             ),
         )
@@ -926,6 +944,8 @@ mod tests {
         assert!(nm.is_public(Path::new("/system/fonts/A.ttf")), "replacement");
         assert!(!nm.is_public(Path::new("/system/fonts/B.ttf")), "added, PUBLIC or not");
         assert!(nm.is_public(Path::new("/system/fonts/C.ttf")), "scoped replacement");
+        assert!(!nm.is_public(Path::new("/system/fonts/D.ttf")), "a source name is not the flag");
+        assert!(nm.is_public(Path::new("/system/fonts/W.ttf")), "a stock whiteout, replaced");
         assert!(!nm.is_public(Path::new("/system/fonts/never-on-this-host.ttf")));
         assert!(!nm.is_public(Path::new("/system/lib64/x.so")));
         let calls = std::fs::read_to_string(&calls).unwrap();

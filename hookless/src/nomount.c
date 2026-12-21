@@ -8419,6 +8419,11 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         __nomount_delete_child_locked(victim->parent_dir, victim);
     if (unlikely(victim) && victims)
         hlist_add_head(&victim->victim_node, victims);
+    /* Under the lock: once it drops, a clear can free the rule. */
+    if (flags & NM_FLAG_WHITEOUT)
+        nm_debug("Successfully added whiteout rule: %s\n", nm_get_vpath(rule));
+    else
+        nm_debug("Successfully added injection rule: %s -> %s\n", nm_get_vpath(rule), nm_get_rpath(rule));
     nm_wunlock();
 
     if (unlikely(victim) && !victims) {
@@ -8429,12 +8434,6 @@ static int __nomount_add_rule(const char *v_path, const char *r_path, u16 v_len,
         nm_tag_stock_dir(stock_dir.dentry);
         path_put(&stock_dir);
     }
-
-    if (flags & NM_FLAG_WHITEOUT)
-        nm_debug("Successfully added whiteout rule: %s\n", nm_get_vpath(rule));
-    else
-        nm_debug("Successfully added injection rule: %s -> %s\n", nm_get_vpath(rule), nm_get_rpath(rule));
-        
     return 0;
 }
 
