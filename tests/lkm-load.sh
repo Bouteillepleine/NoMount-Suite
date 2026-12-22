@@ -582,6 +582,10 @@ rm -f "$WORK/bl/nm/calls" "$WORK/bl/nm/boot.log"
 NMLOG_TAG=post-fs-data bootload; NMLOG_TAG=metamount bootload
 check "an engine built into the kernel: no module is loaded" "$(calls)" "0"
 check "  and boot.log says so once" "$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log")" "1"
+rm -f "$WORK/bl/nm/boot.log"; cp "$WORK/bl/boot_id" "$WORK/bl/nm/.lkm.boot"
+NMLOG_TAG=post-fs-data bootload
+check "metamount.sh loaded the module first: not called built in" \
+	"$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log" 2>/dev/null || true)" ""
 
 # The cards tell an LKM user whose module did not load to flash a kernel unless this answers.
 lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }

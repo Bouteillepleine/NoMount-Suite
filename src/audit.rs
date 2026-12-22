@@ -1950,8 +1950,8 @@ fn build_older(a: &str, b: &str) -> Option<bool> {
     Some(a < b)
 }
 
-/// Only a kernel's own engine can stay behind the Suite: the next boot replaces a module.
-/// `None` when the builds cannot be compared, which is not a finding.
+/// A boot loads this Suite's module unless none fits the kernel or the user placed their own,
+/// so an older one is a finding as much as an older kernel engine. `None` when the builds cannot be compared, which is not a finding.
 fn engine_build_row(module: bool, build: Option<&str>, want: Option<&str>) -> Option<Check> {
     const NAME: &str = N_ENGINE_BUILD;
     let want = want?;
@@ -1965,8 +1965,20 @@ fn engine_build_row(module: bool, build: Option<&str>, want: Option<&str>) -> Op
         "engine build {have}, {}; this Suite was released with {want}",
         crate::mount::engine_source_word(module)
     );
-    if module || !older {
+    if !older {
         return Some(pass(NAME, evidence));
+    }
+    if module {
+        return Some(
+            chk(NAME, Verdict::Warn, evidence)
+                .meaning(format!(
+                    "The engine module running now (build {have}) is older than this Suite (build \
+                     {want}): none of the Suite's own modules loaded on this kernel, or a \
+                     nomount.ko you placed was used first. Hiding still works, but the newer \
+                     engine fixes are not running. /data/adb/nomount/boot.log says which one loaded."
+                ))
+                .owner("the engine module"),
+        );
     }
     Some(
         chk(NAME, Verdict::Warn, evidence)
@@ -2627,7 +2639,10 @@ mod tests {
         assert!(old.oracle.is_none(), "no app can see this");
         assert!(old.meaning.contains("1.36.14") && old.meaning.contains("1.36.15"));
         assert_eq!(row(false, None, Some("1.36.15")).unwrap().verdict, Verdict::Warn);
-        for (module, build) in [(false, "1.36.15"), (false, "1.37"), (true, "1.36.14")] {
+        let kept = row(true, Some("1.36.14"), Some("1.36.15")).unwrap();
+        assert_eq!(kept.verdict, Verdict::Warn, "a module kept from before the update");
+        assert!(!kept.meaning.contains("Flash a kernel"), "another kernel is not the fix");
+        for (module, build) in [(false, "1.36.15"), (false, "1.37"), (true, "1.36.15")] {
             assert_eq!(row(module, Some(build), Some("1.36.15")).unwrap().verdict, Verdict::Pass);
         }
         assert!(row(false, Some("1.36.14"), None).is_none(), "no stamp, nothing to compare");

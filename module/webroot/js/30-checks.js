@@ -390,18 +390,25 @@
     }
   }
 
-  // The kernel carries an engine older than this Suite, which only another kernel fixes.
-  function paintEngineNotice(r) {
+  // Where the engine runs, from a report of this boot: "builtin", "module" or null. A kernel
+  // flash makes the last boot's report wrong about the engine.
+  let ENGINE_SRC = null;
+  async function paintEngineNotice(r) {
+    const boot = r && r.boot ? (await stealthProbe()).kv.bootid : null;
+    if (r !== CHECK) return;
+    const live = !!boot && r.boot === boot;
+    ENGINE_SRC = live ? r.engine_source || null : null;
     const w = $("enginewarn");
-    const c = findCheck(r, "engine-build");
+    const c = live ? findCheck(r, "engine-build") : null;
     const m = c && c.verdict === "warn" &&
-      /^engine build (\S+), .*released with (\S+)$/.exec(c.evidence || "");
+      /^engine build (\S+), built into the kernel; .*released with (\S+)$/.exec(c.evidence || "");
     w.hidden = !m;
     if (m) {
       w.innerHTML = "<b>Your kernel’s NoMount engine is older than this Suite</b> " +
         "<span>engine " + esc(m[1]) + ", this Suite has " + esc(m[2]) + "</span>. " +
         "<span>Hiding still works. Flash a newer NoMount kernel to get the engine fixes.</span>";
     }
+    paintVersions();
   }
 
   async function loadCheckCache() {

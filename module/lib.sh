@@ -400,8 +400,9 @@ nm_lkm_boot_load() {
     . "$MODDIR/lkm-load.sh" 2>/dev/null || return 0
 
     if nm_lkm_probe; then
-        # Only the first caller of a boot says it. A module of ours is not up this early.
+        # One caller of a boot says it, and not over a module metamount.sh loaded first.
         [ "${NMLOG_TAG:-}" = post-fs-data ] &&
+            [ "$(cat "$NMDIR/.lkm.boot" 2>/dev/null)" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] &&
             nmlog "engine: built into this kernel ($("$NM_BIN" v 2>/dev/null | head -n 1)), this zip's engine modules stay unused, no reinstall needed"
         return 0
     fi
