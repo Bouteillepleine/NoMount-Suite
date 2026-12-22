@@ -265,6 +265,8 @@ const SAMPLES = [
   'Check this · WARN',
   '2 hidden, 1 failed',
   '3 app(s) hidden',
+  'engine 1.36.14, this Suite has 1.36.15',
+  'engine v36 · 1.36.14 · in kernel',
 ];
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 

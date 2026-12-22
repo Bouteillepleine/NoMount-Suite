@@ -6,12 +6,34 @@
 : "${NM_LKM_KALLSYMS:=/proc/kallsyms}"
 : "${NM_LKM_KPTR:=/proc/sys/kernel/kptr_restrict}"
 : "${NM_LKM_SYSMOD:=/sys/module/nomount}"
+: "${NM_LKM_STATE:=/data/adb/nomount}"
+: "${NM_LKM_BOOT_ID:=/proc/sys/kernel/random/boot_id}"
 NM_LKM_SOURCE=
 NM_LKM_NOMATCH=
 
 nm_lkm_probe() {
 	[ -x "$NM_LKM_NM" ] || return 1
 	[ -n "$("$NM_LKM_NM" v 2>/dev/null | tr -dc '0-9')" ]
+}
+
+# Where a responding engine runs: module, builtin, or unknown. $1 is the versionCode of the
+# Suite that booted this kernel, empty for none: v1.3.219 is the first to stamp .lkm.boot.
+# A built-in engine shows nothing in /sys/module, so the stamp is the only sure signal.
+nm_lkm_engine_source() {
+	_sb=$(cat "$NM_LKM_BOOT_ID" 2>/dev/null)
+	if [ -n "$_sb" ] && { [ "$(cat "$NM_LKM_STATE/.lkm.boot" 2>/dev/null)" = "$_sb" ] ||
+		[ "$(sed -n 1p "$NM_LKM_STATE/lkm-guards" 2>/dev/null)" = "$_sb" ]; }; then
+		echo module
+	elif [ -z "$_sb" ]; then
+		echo unknown
+	else
+		case "${1:-}" in
+			'') echo builtin ;;
+			*[!0-9]*) echo unknown ;;
+			*) if [ "$1" -ge 103219 ]; then echo builtin; else echo unknown; fi ;;
+		esac
+	fi
+	unset _sb
 }
 
 nm_lkm_kver() { uname -r | cut -d. -f1,2; }

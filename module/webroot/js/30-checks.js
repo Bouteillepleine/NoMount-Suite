@@ -390,6 +390,27 @@
     }
   }
 
+  // Where the engine runs, from a report of this boot: "builtin", "module" or null. A kernel
+  // flash makes the last boot's report wrong about the engine.
+  let ENGINE_SRC = null;
+  async function paintEngineNotice(r) {
+    const boot = r && r.boot ? (await stealthProbe()).kv.bootid : null;
+    if (r !== CHECK) return;
+    const live = !!boot && r.boot === boot;
+    ENGINE_SRC = live ? r.engine_source || null : null;
+    const w = $("enginewarn");
+    const c = live ? findCheck(r, "engine-build") : null;
+    const m = c && c.verdict === "warn" &&
+      /^engine build (\S+), built into the kernel; .*released with (\S+)$/.exec(c.evidence || "");
+    w.hidden = !m;
+    if (m) {
+      w.innerHTML = "<b>Your kernel’s NoMount engine is older than this Suite</b> " +
+        "<span>engine " + esc(m[1]) + ", this Suite has " + esc(m[2]) + "</span>. " +
+        "<span>Hiding still works. Flash a newer NoMount kernel to get the engine fixes.</span>";
+    }
+    paintVersions();
+  }
+
   async function loadCheckCache() {
     CHECK = await readCheckCache();
     renderCheck(CHECK);
@@ -398,6 +419,7 @@
   function renderCheck(r) {
     const list = $("findlist"), chip = $("fchip"), sub = $("fsub"), age = $("auage");
     paintHealthLine(r);
+    paintEngineNotice(r);
     paintAbsorbChip();
     // Keep Copy report reachable when the engine is down. That is the state a bug report is
     // most needed in, and it is exactly the state that produces no report to gate the button on.

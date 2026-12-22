@@ -48,6 +48,30 @@
       REFRESH_AGAIN = false;
     }
   }
+  // This page's own `nm v` failing says only that THIS page could not ask: refreshStatus
+  // tells an absent engine from a denied socket, so the header waits for it.
+  // A new report repaints it too: that is where the engine's source comes from.
+  let VERSIONS = null;
+  function paintVersions() {
+    if (!VERSIONS) return;
+    const { ev, pv, staged, suiteId, prof } = VERSIONS;
+    const eng = ev ? "engine v" + ev.proto
+      : ENGINE_STATE === "absent" ? "engine offline"
+      : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
+      : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
+    const builtin = !!ev && ENGINE_SRC === "builtin";
+    const src = builtin ? " · in kernel" : ev && ENGINE_SRC === "module" ? " · as module" : "";
+    const engFull = (ev && ev.build ? eng + " (" + ev.build + ")" : eng) + src;
+    // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
+    $("hdreng").textContent = (ev && ev.build ? eng + " · " + ev.build : eng) + src;
+    $("hdreng").title = builtin
+      ? "The Suite uses the engine in your kernel. No need to reinstall it for this kernel." : "";
+    $("ver").title = staged
+      ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
+      : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine runs in the kernel, the Suite is this module.";
+    $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
+      (staged ? " · " + pv + " staged, reboot to activate" : "");
+  }
   async function refreshPass() {
     RULES = null;
     PLAN_BY_MODULE = null;
@@ -67,22 +91,7 @@
     $("vstage").hidden = !staged;
     const suiteId = SUITE_VERSION + (SUITE_COMMIT && SUITE_COMMIT !== "dev" ? " (" + SUITE_COMMIT + ")" : "");
     const prof = (SUITE_PROFILE && SUITE_PROFILE !== "release") ? " · " + SUITE_PROFILE + " build" : "";
-    // This page's own `nm v` failing says only that THIS page could not ask: refreshStatus
-    // tells an absent engine from a denied socket, so the header waits for it.
-    const paintVersions = function () {
-      const eng = ev ? "engine v" + ev.proto
-        : ENGINE_STATE === "absent" ? "engine offline"
-        : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
-        : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
-      const engFull = ev && ev.build ? eng + " (" + ev.build + ")" : eng;
-      // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
-      $("hdreng").textContent = ev && ev.build ? eng + " · " + ev.build : eng;
-      $("ver").title = staged
-        ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
-        : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine is in the kernel, the Suite is this module.";
-      $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
-        (staged ? " · " + pv + " staged, reboot to activate" : "");
-    };
+    VERSIONS = { ev: ev, pv: pv, staged: staged, suiteId: suiteId, prof: prof };
     paintVersions();
     await Promise.all([refreshStatus(), refreshDevice(), refreshStealth(), refreshGuard(),
                        refreshAbsorb(),

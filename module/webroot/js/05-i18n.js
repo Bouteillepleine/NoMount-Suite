@@ -194,6 +194,11 @@
     "build keys": "构建密钥",
     "su": "su",
     "built into kernel": "内置于内核",
+    "in kernel": "内核内置",
+    "as module": "模块加载",
+    "The Suite uses the engine in your kernel. No need to reinstall it for this kernel.": "Suite 使用内核自带的引擎，无需为此内核重新安装。",
+    "Your kernel’s NoMount engine is older than this Suite": "内核中的 NoMount 引擎比此 Suite 旧",
+    "Hiding still works. Flash a newer NoMount kernel to get the engine fixes.": "隐藏仍然有效。刷入更新的 NoMount 内核即可获得引擎修复。",
     "not from the kernel": "不是来自内核",
     "not measured": "未测量",
     "Not measured": "未测量",
@@ -590,6 +595,8 @@
   const t = (s) => tr(s) || s;
   const OWNER = {
     "the kernel engine": "内核引擎",
+    "the kernel": "内核",
+    "the engine module": "引擎模块",
     "the kernel build": "内核构建",
     "the kernel, or a module/kernel version mismatch": "内核，或模块与内核版本不匹配",
     "the mount pass": "挂载流程",
@@ -743,11 +750,12 @@
   P(/^(.+) unhidden$/, "$1 已取消隐藏");
   P(/^Something went wrong reading the device\. Press refresh to try again\. ?(.*)$/, (m, a) => "读取设备时出错。请按刷新重试。" + a);
   P(/^engine v(\S+)(?: \((.+)\))?$/, (m, v, b) => "引擎 v" + v + (b ? " (" + b + ")" : ""));
+  P(/^engine (\S+), this Suite has (\S+)$/, "引擎 $1，此 Suite 为 $2");
   P(/^(\S+) staged, reboot to activate$/, "$1 已暂存，重启后生效");
   P(/^(\S+) build$/, "$1 构建");
   P(/^(\S+) is installed but not live yet: its files are in modules_update and swap in on the next reboot\. This page, and everything it reports, is still (\S+)\.$/,
     "$1 已安装但尚未生效：它的文件在 modules_update 中，下次重启时替换。此页面及其报告的一切仍属于 $2。");
-  P(/^Suite (\S+) · (.+)\. Two independent numbers: the engine is in the kernel, the Suite is this module\.$/,
+  P(/^Suite (\S+) · (.+)\. Two independent numbers: the engine runs in the kernel, the Suite is this module\.$/,
     (m, s, e) => "Suite " + s + " · " + t(e) + "。两个独立的版本号：引擎在内核中，Suite 是这个模块。");
 
   function candNote(r) {

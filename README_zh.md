@@ -45,7 +45,7 @@
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
-2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`，任何内核都适用。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`，任何内核都适用。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。
 3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
 4. 检查是否生效。在 WebUI 中，**Status** 应显示 **Active** 和 **Nothing found**。在 root shell 中：
 

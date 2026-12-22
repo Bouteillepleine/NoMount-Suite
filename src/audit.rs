@@ -185,6 +185,7 @@ impl ProbeFail {
 }
 
 pub(crate) const N_ENGINE_LIVE: &str = "engine responding";
+pub(crate) const N_ENGINE_BUILD: &str = "engine build";
 pub(crate) const N_ZERO_MOUNT: &str = "zero-mount posture";
 pub(crate) const N_SURFACES: &str = "kernel surfaces";
 pub(crate) const N_DINO_STAT: &str = "readdir ino vs stat ino";
@@ -201,8 +202,8 @@ pub(crate) const N_RULE_DUMP: &str = "engine rule dump";
 pub(crate) const N_XATTR_HIDDEN: &str = "xattr agrees with open for a hidden app";
 
 #[cfg(test)]
-pub(crate) const ALL_CHECK_NAMES: [&str; 15] = [
-    N_ENGINE_LIVE, N_ZERO_MOUNT, N_SURFACES, N_DINO_STAT,
+pub(crate) const ALL_CHECK_NAMES: [&str; 16] = [
+    N_ENGINE_LIVE, N_ENGINE_BUILD, N_ZERO_MOUNT, N_SURFACES, N_DINO_STAT,
     N_INODE_BAND, N_SYNTH_DIR_INO, N_DIR_INO_COLLIDE, N_EROFS_SHAPE, N_MAPS_DELETED, N_PM_OPEN,
     N_ROM_TMPFS, N_FOREIGN_MOUNT, N_RULE_DUMP, N_XATTR_HIDDEN, N_ACCEPTED,
 ];
@@ -1927,21 +1928,92 @@ fn check_no_foreign_rom_mount() -> Check {
     }
 }
 
-fn check_engine_live() -> Check {
+/// The engine row, then the build row when the engine answered.
+fn check_engine() -> Vec<Check> {
+    let version = Nm::new().version_full();
+    let module = crate::mount::engine_module_loaded();
+    let build_row = version.as_ref().ok().and_then(|(_, build)| {
+        engine_build_row(module, build.as_deref(), crate::mount::suite_engine_build().as_deref())
+    });
+    let mut rows = vec![check_engine_live(version, module)];
+    rows.extend(build_row);
+    rows
+}
+
+/// `a` older than `b`, both dotted numbers. `None` when either is not one.
+fn build_older(a: &str, b: &str) -> Option<bool> {
+    let parts = |s: &str| s.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    let (mut a, mut b) = (parts(a)?, parts(b)?);
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    Some(a < b)
+}
+
+/// A boot loads this Suite's module unless none fits the kernel or the user placed their own,
+/// so an older one is a finding as much as an older kernel engine. `None` when the builds cannot be compared, which is not a finding.
+fn engine_build_row(module: bool, build: Option<&str>, want: Option<&str>) -> Option<Check> {
+    const NAME: &str = N_ENGINE_BUILD;
+    let want = want?;
+    // An engine that sends no build predates the build number.
+    let older = match build {
+        Some(b) => build_older(b, want)?,
+        None => true,
+    };
+    let have = build.unwrap_or("unnumbered");
+    let evidence = format!(
+        "engine build {have}, {}; this Suite was released with {want}",
+        crate::mount::engine_source_word(module)
+    );
+    if !older {
+        return Some(pass(NAME, evidence));
+    }
+    if module {
+        return Some(
+            chk(NAME, Verdict::Warn, evidence)
+                .meaning(format!(
+                    "The engine module running now (build {have}) is older than this Suite (build \
+                     {want}): none of the Suite's own modules loaded on this kernel, or a \
+                     nomount.ko you placed was used first. Hiding still works, but the newer \
+                     engine fixes are not running. /data/adb/nomount/boot.log says which one loaded."
+                ))
+                .owner("the engine module"),
+        );
+    }
+    Some(
+        chk(NAME, Verdict::Warn, evidence)
+            .meaning(format!(
+                "The NoMount engine built into this kernel (build {have}) is older than this Suite \
+                 (build {want}). Hiding still works, but the newer engine fixes are not running, \
+                 and the Suite cannot replace an engine that is part of the kernel. Flash a kernel \
+                 built with engine {want} or newer."
+            ))
+            .owner("the kernel"),
+    )
+}
+
+fn check_engine_live(version: Result<(u32, Option<String>)>, module: bool) -> Check {
     const NAME: &str = N_ENGINE_LIVE;
-    match Nm::new().version_full() {
+    let source = crate::mount::engine_source_word(module);
+    match version {
         // v{v} is the wire protocol and only moves when the protocol does, so it cannot
         // tell two engine builds apart. The build string can, when the kernel sends one.
         Ok((v, build)) => pass(
             NAME,
             match &build {
-                Some(b) => format!("Prism engine v{v} (build {b}) answered over netlink"),
-                None => format!("Prism engine v{v} answered over netlink"),
+                Some(b) => format!("Prism engine v{v} (build {b}, {source}) answered over netlink"),
+                None => format!("Prism engine v{v} ({source}) answered over netlink"),
             },
         )
         .meaning(format!(
             "The kernel engine is running (v{v}). This is what serves your modules with no \
-             mounts."
+             mounts.{}",
+            if !module && crate::mount::lkm_zip() {
+                " It is built into this kernel, so the engine modules in the Suite stay unused. \
+                 There is no need to reinstall the Suite for this kernel."
+            } else {
+                ""
+            }
         )),
         Err(e) => fail(
             NAME,
@@ -2172,9 +2244,8 @@ pub fn device_checks() -> (Vec<Check>, Option<usize>, Option<usize>) {
         unread: unread_rules,
     }) = live_rules()
     else {
-        let live = check_engine_live();
-        let answered = live.verdict != Verdict::Fail;
-        let mut checks = vec![live];
+        let mut checks = check_engine();
+        let answered = checks[0].verdict != Verdict::Fail;
         if answered {
             checks.push(
                 fail(
@@ -2206,8 +2277,8 @@ pub fn device_checks() -> (Vec<Check>, Option<usize>, Option<usize>) {
         return (checks, None, None);
     };
     let parents = parents_of(&targets);
-    let mut checks = vec![
-        check_engine_live(),
+    let mut checks = check_engine();
+    checks.extend([
         check_zero_mount(),
         check_surfaces(),
         check_dino_matches_stat(&targets),
@@ -2220,7 +2291,7 @@ pub fn device_checks() -> (Vec<Check>, Option<usize>, Option<usize>) {
         check_xattr_agrees_when_hidden(&targets, &public),
         check_no_rom_tmpfs(),
         check_no_foreign_rom_mount(),
-    ];
+    ]);
     if unread_rules > 0 {
         // The checks above ran, but over a rule set we know is short, so a PASS from any of
         // them covers only what parsed. This row is what stops the whole report settling on
@@ -2558,6 +2629,26 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), n, "two checks share an id");
         assert_eq!(slug(N_ENGINE_LIVE), "engine-responding");
+    }
+
+    #[test]
+    fn a_built_in_engine_older_than_the_suite_is_named() {
+        let row = |module, build, want| engine_build_row(module, build, want);
+        let old = row(false, Some("1.36.14"), Some("1.36.15")).unwrap();
+        assert_eq!(old.verdict, Verdict::Warn);
+        assert!(old.oracle.is_none(), "no app can see this");
+        assert!(old.meaning.contains("1.36.14") && old.meaning.contains("1.36.15"));
+        assert_eq!(row(false, None, Some("1.36.15")).unwrap().verdict, Verdict::Warn);
+        let kept = row(true, Some("1.36.14"), Some("1.36.15")).unwrap();
+        assert_eq!(kept.verdict, Verdict::Warn, "a module kept from before the update");
+        assert!(!kept.meaning.contains("Flash a kernel"), "another kernel is not the fix");
+        for (module, build) in [(false, "1.36.15"), (false, "1.37"), (true, "1.36.15")] {
+            assert_eq!(row(module, Some(build), Some("1.36.15")).unwrap().verdict, Verdict::Pass);
+        }
+        assert!(row(false, Some("1.36.14"), None).is_none(), "no stamp, nothing to compare");
+        assert!(row(false, Some("dev"), Some("1.36.15")).is_none());
+        assert_eq!(build_older("1.36.9", "1.36.15"), Some(true), "numbers, not text");
+        assert_eq!(build_older("1.36", "1.36.0"), Some(false));
     }
 
     /// ALL_CHECK_NAMES is hand-written, and the uniqueness/slug gate iterates it rather

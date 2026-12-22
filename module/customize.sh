@@ -27,6 +27,7 @@ if [ -f "$_live" ]; then
         ui_print "! /data/adb/nomount/nomount.ko still loads, but nothing"
         ui_print "! updates it any more."
     fi
+    _bootcode=${_lc:-0}
     unset _lv _lc _nc
 fi
 unset _live
@@ -177,6 +178,7 @@ if [ -x "$_nm" ]; then
             mkdir -p /data/adb/nomount
             (umask 077; { cat /proc/sys/kernel/random/boot_id 2>/dev/null; nm_lkm_guard_lines; } \
                 > /data/adb/nomount/lkm-guards 2>/dev/null)
+            cat /proc/sys/kernel/random/boot_id > /data/adb/nomount/.lkm.boot 2>/dev/null
             _evl=$("$_nm" v 2>/dev/null | head -n 1)
             _ev=$(printf '%s' "${_evl%% *}" | tr -dc '0-9')
         fi
@@ -192,17 +194,29 @@ if [ -x "$_nm" ]; then
             fi
         else
             ui_print "- Prism engine: v${_ev} (${_eb:+build $_eb, }responding)"
+            _esrc=unknown
+            command -v nm_lkm_engine_source >/dev/null 2>&1 && _esrc=$(nm_lkm_engine_source "${_bootcode:-}")
+            [ "$_esrc" = builtin ] && [ "$_bundled" = 1 ] &&
+                ui_print "- It is built into this kernel: the zip's engine modules stay unused"
             if [ -n "$_eb" ] && [ -n "$_zeng" ] && _nm_older "$_eb" "$_zeng"; then
-                # Built in: /sys/module/nomount without initstate. A loaded module leaves /sys/module.
-                if [ ! -d /sys/module/nomount ] || [ -e /sys/module/nomount/initstate ]; then
-                    ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
-                    ui_print "   replaced at the next boot; one built into the kernel needs"
-                    ui_print "   a kernel rebuilt with it for this release's engine fixes."
-                else
-                    ui_print "- ℹ️  This release's engine is build $_zeng, newer than the"
-                    ui_print "   kernel's: its engine fixes need a kernel rebuilt with it."
-                fi
+                case "$_esrc" in
+                    builtin)
+                        ui_print "! The kernel's engine is older than this release's ($_zeng)."
+                        ui_print "! Hiding still works. Flash a newer NoMount kernel to get"
+                        ui_print "! the engine fixes."
+                        ;;
+                    module)
+                        ui_print "- ℹ️  This release's engine is build $_zeng: it replaces"
+                        ui_print "   the running module at the next boot."
+                        ;;
+                    *)
+                        ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
+                        ui_print "   replaced at the next boot; one built into the kernel needs"
+                        ui_print "   a newer NoMount kernel."
+                        ;;
+                esac
             fi
+            unset _esrc
         fi
         # The bundled modules are NOT dropped here any more. That used to happen
         # whenever lsmod showed no nomount line, read as "the engine is built

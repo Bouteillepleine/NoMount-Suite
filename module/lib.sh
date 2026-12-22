@@ -399,7 +399,13 @@ nm_lkm_boot_load() {
     # shellcheck source=module/lkm-load.sh
     . "$MODDIR/lkm-load.sh" 2>/dev/null || return 0
 
-    nm_lkm_probe && return 0
+    if nm_lkm_probe; then
+        # One caller of a boot says it, and not over a module metamount.sh loaded first.
+        [ "${NMLOG_TAG:-}" = post-fs-data ] &&
+            [ "$(cat "$NMDIR/.lkm.boot" 2>/dev/null)" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] &&
+            nmlog "engine: built into this kernel ($("$NM_BIN" v 2>/dev/null | head -n 1)), this zip's engine modules stay unused, no reinstall needed"
+        return 0
+    fi
     # metamount.sh calls this again after post-fs-data.sh. When the module went in but nm
     # cannot answer (rc 2) the probe fails there too, and every loader would run a second init.
     _lgid=$(cat "$NM_BOOT_ID" 2>/dev/null)

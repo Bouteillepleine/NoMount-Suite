@@ -112,11 +112,7 @@ fn main() -> Result<()> {
         },
         Commands::Version => {
             println!("nomount v{}", env!("CARGO_PKG_VERSION"));
-            let kind = if mount::engine_module_loaded() {
-                "engine module"
-            } else {
-                "built into the kernel"
-            };
+            let kind = mount::engine_source_word(mount::engine_module_loaded());
             match nm::Nm::new().version_full() {
                 Ok((proto, build)) => println!(
                     "engine: {kind} · protocol {proto} · build {}",

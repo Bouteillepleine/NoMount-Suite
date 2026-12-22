@@ -60,7 +60,8 @@ that phone, not the Suite alone.</sub>
    OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/).
    On any other kernel it loads the engine as a module at boot (android12-5.10 to
    android17-6.18), which needs kprobes and kallsyms. Stock GKI kernels have both; some
-   custom kernels drop them.
+   custom kernels drop them. Flashing a kernel with NoMount built in later needs no
+   reinstall: from that boot on, the Suite uses the kernel's engine.
 3. Flash it from your manager, read the last lines of the install log, and reboot.
 4. Check it. In the WebUI, **Status** should read **Active** and **Nothing found**.
    From a root shell:
