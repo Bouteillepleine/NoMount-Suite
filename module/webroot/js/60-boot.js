@@ -74,12 +74,18 @@
         : ENGINE_STATE === "absent" ? "engine offline"
         : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
         : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
-      const engFull = ev && ev.build ? eng + " (" + ev.build + ")" : eng;
+      const builtin = !!ev && !!CHECK && CHECK.engine_source === "builtin";
+      const src = !ev || !CHECK ? ""
+        : builtin ? " · in kernel"
+        : CHECK.engine_source === "module" ? " · as module" : "";
+      const engFull = (ev && ev.build ? eng + " (" + ev.build + ")" : eng) + src;
       // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
-      $("hdreng").textContent = ev && ev.build ? eng + " · " + ev.build : eng;
+      $("hdreng").textContent = (ev && ev.build ? eng + " · " + ev.build : eng) + src;
+      $("hdreng").title = builtin
+        ? "The Suite uses the engine in your kernel. No need to reinstall it for this kernel." : "";
       $("ver").title = staged
         ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
-        : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine is in the kernel, the Suite is this module.";
+        : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine runs in the kernel, the Suite is this module.";
       $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
         (staged ? " · " + pv + " staged, reboot to activate" : "");
     };

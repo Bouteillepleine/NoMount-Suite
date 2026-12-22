@@ -328,6 +328,14 @@ impl Report {
                     None => J::Null,
                 },
             ),
+            (
+                "engine_source",
+                match self.engine {
+                    Some(_) if crate::mount::engine_module_loaded() => J::s("module"),
+                    Some(_) => J::s("builtin"),
+                    None => J::Null,
+                },
+            ),
             ("rules", num_or_null(self.rules)),
             ("directories", num_or_null(self.directories)),
             (

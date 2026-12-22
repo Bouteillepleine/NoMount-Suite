@@ -524,6 +524,27 @@ check "an unmarked file that is not a NoMount LKM is never touched" \
 unset -f uname
 
 echo
+echo "where a responding engine runs"
+engine_source() {
+	(
+		. "$HERE/module/lkm-load.sh"
+		NM_LKM_STATE="$WORK/es"; NM_LKM_BOOT_ID="$WORK/es/boot_id"
+		nm_lkm_engine_source "$1"
+	)
+}
+mkdir -p "$WORK/es"; echo now > "$WORK/es/boot_id"; echo before > "$WORK/es/.lkm.boot"
+printf 'before\nnomount: guard maps armed\n' > "$WORK/es/lkm-guards"
+check "no stamp of this boot: built in" "$(engine_source 103222)" "builtin"
+check "no Suite installed yet: built in" "$(engine_source '')" "builtin"
+check "a Suite from before the stamp cannot tell" "$(engine_source 103218)" "unknown"
+echo now > "$WORK/es/.lkm.boot"
+check "stamped this boot: the module" "$(engine_source 103222)" "module"
+echo before > "$WORK/es/.lkm.boot"; printf 'now\n' > "$WORK/es/lkm-guards"
+check "loaded live by an installer this boot: the module" "$(engine_source 103222)" "module"
+rm -f "$WORK/es/boot_id"
+check "no boot id: unknown" "$(engine_source 103222)" "unknown"
+
+echo
 echo "the boot load runs the loaders once per boot"
 mkdir -p "$WORK/bl/nm" "$WORK/bl/mod"
 cat > "$WORK/bl/mod/lkm-load.sh" <<'EOF'
@@ -556,6 +577,11 @@ BL_RC=1; export BL_RC
 bootload; bootload
 check "nothing went in: the second caller still tries" "$(calls)" "2"
 unset BL_RC
+sed -i 's/^nm_lkm_probe() .*/nm_lkm_probe() { return 0; }/' "$WORK/bl/mod/lkm-load.sh"
+rm -f "$WORK/bl/nm/calls" "$WORK/bl/nm/boot.log"
+NMLOG_TAG=post-fs-data bootload; NMLOG_TAG=metamount bootload
+check "an engine built into the kernel: no module is loaded" "$(calls)" "0"
+check "  and boot.log says so once" "$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log")" "1"
 
 # The cards tell an LKM user whose module did not load to flash a kernel unless this answers.
 lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }

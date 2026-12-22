@@ -390,6 +390,20 @@
     }
   }
 
+  // The kernel carries an engine older than this Suite, which only another kernel fixes.
+  function paintEngineNotice(r) {
+    const w = $("enginewarn");
+    const c = findCheck(r, "engine-build");
+    const m = c && c.verdict === "warn" &&
+      /^engine build (\S+), .*released with (\S+)$/.exec(c.evidence || "");
+    w.hidden = !m;
+    if (m) {
+      w.innerHTML = "<b>Your kernel’s NoMount engine is older than this Suite</b> " +
+        "<span>engine " + esc(m[1]) + ", this Suite has " + esc(m[2]) + "</span>. " +
+        "<span>Hiding still works. Flash a newer NoMount kernel to get the engine fixes.</span>";
+    }
+  }
+
   async function loadCheckCache() {
     CHECK = await readCheckCache();
     renderCheck(CHECK);
@@ -398,6 +412,7 @@
   function renderCheck(r) {
     const list = $("findlist"), chip = $("fchip"), sub = $("fsub"), age = $("auage");
     paintHealthLine(r);
+    paintEngineNotice(r);
     paintAbsorbChip();
     // Keep Copy report reachable when the engine is down. That is the state a bug report is
     // most needed in, and it is exactly the state that produces no report to gate the button on.

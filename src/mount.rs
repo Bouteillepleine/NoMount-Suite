@@ -62,6 +62,28 @@ pub fn engine_module_loaded() -> bool {
     !boot.trim().is_empty() && boot.trim() == mark.trim()
 }
 
+/// Where a responding engine runs. The check and `nomount version` both say it.
+pub fn engine_source_word(module: bool) -> &'static str {
+    if module {
+        "engine module"
+    } else {
+        "built into the kernel"
+    }
+}
+
+/// The engine build this Suite was released with, stamped into module.prop by package.sh.
+pub fn suite_engine_build() -> Option<String> {
+    let prop = fs::read_to_string("/data/adb/modules/meta-nomount/module.prop").ok()?;
+    engine_build_of(&prop)
+}
+
+fn engine_build_of(prop: &str) -> Option<String> {
+    prop.lines()
+        .find_map(|l| l.strip_prefix("engineBuild="))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// lib.sh greps "engine not responding" out of this.
 pub fn engine_down_hint() -> &'static str {
     if lkm_zip() {
