@@ -56,6 +56,10 @@ that phone, not the Suite alone.</sub>
 1. Remove any other metamodule (Magic Mount, Hybrid Mount, meta-overlayfs, maxsteeel's
    NoMount) and reboot. Only one can run, and the installer stops beside another.
 2. Download `00_NoMount-Module` from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest).
+
+   > v1.3.222 still has two zips. If NoMount is not built into your kernel, take `01_NoMount-Module-LKM`.
+   > Do not use it on a 6.18 kernel (OnePlus 16): the module can crash the phone. Wait for the next release.
+
    It works on any kernel. It uses the engine built into a [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases)
    OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/).
    On any other kernel it loads the engine as a module at boot (android12-5.10 to
