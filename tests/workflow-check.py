@@ -147,6 +147,20 @@ def wiring(wfs):
                  "--bl 1 --bl-hidden --pkvm"):
         if want not in runs:
             bad("build.yaml lkm-smoke no longer boots with %s" % want)
+    def rows(jid):
+        return ((job(wfs, "build.yaml", jid).get("strategy") or {}).get("matrix") or {}).get("include") or []
+
+    def mod(r):
+        return r["kmi"] + r.get("gen", "")
+
+    full = {mod(r) for r in rows("lkm-smoke") if not r.get("extra")}
+    for m in sorted({mod(r) for r in rows("kmi-modules") if r.get("ship")} ^ full):
+        bad("build.yaml: %s is not in both kmi-modules (ship: true) and a full lkm-smoke row" % m)
+    ships = len([r for r in rows("kmi-modules") if r.get("ship")])
+    with open(os.path.join(ROOT, "scripts", "package.sh"), encoding="utf-8") as f:
+        if "NM_LKM_EXPECT:-%d}" % ships not in f.read():
+            bad("scripts/package.sh does not expect the %d modules kmi-modules ships" % ships)
+
     sm = job(wfs, "hookless-matrix.yml", "smoke")
     if (sm.get("outputs") or {}).get("verdict") != "${{ steps.smoke.outputs.verdict }}":
         bad("hookless-matrix.yml smoke no longer outputs its step's verdict")

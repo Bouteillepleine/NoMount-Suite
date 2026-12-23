@@ -30,7 +30,7 @@ BASE=$(g rev-parse --verify HEAD)
 HEAD7=$(g rev-parse --verify --short HEAD)
 
 # Build output, all gitignored: what CI stages before it packages.
-KMIS="android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18"
+KMIS="android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18-5 android17-6.18-6"
 stage() {
 	for p in debug release; do
 		d="$R/target/aarch64-linux-android/$p"
@@ -71,7 +71,7 @@ echo "the commit stamp"
 fresh
 check "a clean tree packages" "$(pkg --version v1.3.221)" "0"
 check "  and stamps the bare commit" "$(commit_of "$Z00")" "$HEAD7"
-check "  with the untracked engine modules not counted as dirt" "$(unzip -Z1 "$Z00" | grep -c '^lkm/nomount-.*\.ko$')" "8"
+check "  with the untracked engine modules not counted as dirt" "$(unzip -Z1 "$Z00" | grep -c '^lkm/nomount-.*\.ko$')" "9"
 fresh; echo "# edited" >> "$R/module/lib.sh"
 check "an edited tracked file packages" "$(pkg --version v1.3.221)" "0"
 check "  stamped +dirty" "$(commit_of "$Z00")" "$HEAD7+dirty"
@@ -97,8 +97,8 @@ fresh
 check "a minor of 100 does not fit versionCode" "$(refused 'does not fit the versionCode' --version v1.100.0)" "1"
 
 echo "what the zips carry"
-fresh; rm -f "$R/module/lkm/nomount-android17-6.18.ko"
-check "seven engine modules is fatal" "$(refused 'carries 7 engine module(s), expected 8' --version v1.3.221)" "1"
+fresh; rm -f "$R/module/lkm/nomount-android17-6.18-6.ko"
+check "eight engine modules is fatal" "$(refused 'carries 8 engine module(s), expected 9' --version v1.3.221)" "1"
 fresh; for k in $KMIS; do rm -f "$R/module/lkm/nomount-$k.ko"; done
 check "none is fatal" "$(refused 'carries NO engine modules' --version v1.3.221)" "1"
 fresh

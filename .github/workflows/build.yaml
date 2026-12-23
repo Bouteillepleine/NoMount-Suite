@@ -271,12 +271,14 @@ jobs:
           # a single symbol, so ko-loader and ksud insmod cannot get past a wrong one.
           # versions: stock = rebuild modpost so __versions carries CRCs, which must match layout;
           # layout = keep the image's modpost and ship a __versions holding only module_layout, at
-          # this row's layout value. 6.12 is layout: its DDK CRCs (gendwarfksyms) differ from
-          # Google's for every KMI symbol, type-free ones included, so v1.3.218's could not load.
-          # The loaders bind every import as SHN_ABS, so module_layout is the only name the kernel
-          # looks up; an empty __versions loaded too, but logged "nomount: no symbol version for
-          # module_layout" whenever it was the boot's first module without one (OP15 6.12.69).
+          # this row's layout value: it loads on that one KMI generation only.
+          # 6.12 is empty: its DDK CRCs (gendwarfksyms) differ from Google's for every KMI symbol,
+          # and module_layout differs per generation (5: 0xe976b219, 6: 0x797f2b3e, 7: 0x81dc4d9e),
+          # so a layout row left 6.12.23-38 and 6.12.97 without an engine.
           # empty = the image's modpost and an empty __versions, which loads with that warning.
+          # gen: one row per KMI generation, for 6.18 only: generation 6 keeps `current` in another
+          # register than 5, and a module of the other one panics the kernel. Must match the
+          # tree's KMI_GENERATION; module/lkm-load.sh reads it from uname -r.
           # ship: false builds and gates the row but keeps it out of the zip.
           # ksrc: a kernel/common commit to build against instead of the image's own tree. 6.18's
           # image is built from android17-6.18-lts, whose layout is not the KMI's, so the row
@@ -284,6 +286,7 @@ jobs:
           # image's toolchain; versions stay empty, which is safe exactly because the tree is the
           # KMI's. Not layout: the stock kernel lkm-smoke builds from that commit refuses the
           # STG's module_layout, so which value a 6.18 device carries is unmeasured.
+          # The generation 5 commit is that of GKI build ab16881216, the OP16 stock kernel.
           # To move one, read the new digest off the registry rather than trusting a pull:
           #   TOKEN=$(curl -s 'https://ghcr.io/token?scope=repository%3Aylarod%2Fddk%3Apull&service=ghcr.io' | jq -r .token)
           #   curl -sI -H "Authorization: Bearer $TOKEN" \
@@ -295,8 +298,9 @@ jobs:
           - { kmi: android14-5.15, tag: '20251104', digest: 'sha256:9b4ba1f841d559552e37c6fed6a4e50b3b6ada00fd6ea1a8e554514b0b478349', versions: stock, layout: '0x4bcc9336', ship: true }
           - { kmi: android14-6.1,  tag: '20251104', digest: 'sha256:b71b1fbde7234a2784bb8f8cf367ecc2ed50c5e4544a924135fa3e9ef96cf3bd', versions: stock, layout: '0xea759d7f', ship: true }
           - { kmi: android15-6.6,  tag: '20251104', digest: 'sha256:e2a1c36aef4837865d0d269401f1403fdefda1b39affdb7a9eab66735f6defff', versions: stock, layout: '0x4e276f37', ship: true }
-          - { kmi: android16-6.12, tag: '20251104', digest: 'sha256:86216ff10dbe3e6d73477ac7fc3512414f394429b18b2f7be32182f34700ebd1', versions: layout, layout: '0x797f2b3e', ship: true }
-          - { kmi: android17-6.18, tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: empty, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
+          - { kmi: android16-6.12, tag: '20251104', digest: 'sha256:86216ff10dbe3e6d73477ac7fc3512414f394429b18b2f7be32182f34700ebd1', versions: empty, layout: '0x797f2b3e', ship: true }
+          - { kmi: android17-6.18, gen: '-5', tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: empty, ship: true, ksrc: '5489049a844229f181e7a839b9e707e23a78ef19' }
+          - { kmi: android17-6.18, gen: '-6', tag: '20261202', digest: 'sha256:d7748727899bdf28b9cdd92668ff7b5deba7485135f1d263a5610021b9308e93', versions: empty, layout: '0xee9c6aa0', ship: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7' }
     container:
       image: ghcr.io/ylarod/ddk:${{ matrix.kmi }}-${{ matrix.tag }}@${{ matrix.digest }}
     steps:
@@ -334,6 +338,9 @@ jobs:
               echo "::error::kernel/common fetch returned $(git --git-dir="$G" rev-parse FETCH_HEAD), not $KSHA"; exit 1; }
             git --git-dir="$G" archive FETCH_HEAD | tar -x -C "$KSRC"
             test -s "$KSRC/arch/arm64/configs/gki_defconfig" || { echo "::error::kernel/common $KSHA did not unpack"; exit 1; }
+            g="${{ matrix.gen }}"
+            grep -qx "KMI_GENERATION=${g#-}" "$KSRC/bazel/constants.scl" || {
+              echo "::error::row generation '${g#-}', tree $(grep KMI_GENERATION "$KSRC/bazel/constants.scl")"; exit 1; }
             make -C "$KSRC" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig > /dev/null
             "$KSRC/scripts/config" --file "$KSRC/.config" -d RUST -d EXTENDED_MODVERSIONS \
               -e CFI_ICALL_NORMALIZE_INTEGERS
@@ -345,7 +352,7 @@ jobs:
             # struct module carries BTF fields under this option, and its size is checked on load.
             grep -qx 'CONFIG_DEBUG_INFO_BTF_MODULES=y' "$KSRC/.config" || {
               echo "::error::DEBUG_INFO_BTF_MODULES is off: struct module would be smaller than the GKI's"; exit 1; }
-            # The KMI keeps its stack guard per task (tpidrro_el0). A clang that fails that probe
+            # The KMI keeps its stack guard per task (generation 6: tpidrro_el0). A clang that fails that probe
             # (r584948c did) builds against the global __stack_chk_guard, which a GKI built with
             # the KMI's own clang (bazel/constants.scl) has no symbol for: the module cannot load.
             grep -qx 'CONFIG_STACKPROTECTOR_PER_TASK=y' "$KSRC/.config" || {
@@ -400,8 +407,8 @@ jobs:
             ovl_src=""
           fi
           make -j"$(nproc)" -C "$KDIR" ARCH=arm64 CC=clang $modpost_warn \
-               M="$GITHUB_WORKSPACE/lkm" ${ovl_src:+NM_OVL_SRC=$ovl_src} modules
-          install -Dm644 lkm/nomount.ko "out/nomount-${{ matrix.kmi }}.ko"
+               M="$GITHUB_WORKSPACE/lkm" ${ovl_src:+NM_OVL_SRC=$ovl_src} NM_KMI_GEN="$(echo "${{ matrix.gen }}" | tr -d -)" modules
+          install -Dm644 lkm/nomount.ko "out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
           # -d leaves .BTF behind, and a module carrying BTF that does not match the
           # running kernel's base BTF is rejected on kernels built with
           # CONFIG_DEBUG_INFO_BTF_MODULES. Drop the section outright: nothing at
@@ -411,13 +418,13 @@ jobs:
           # being there -- and the module shipped WITH its .BTF, which is rejected at insmod
           # on kernels built with CONFIG_DEBUG_INFO_BTF_MODULES. The job stayed green and
           # the breakage surfaced on a user's device.
-          llvm-strip --strip-unneeded -R .BTF "out/nomount-${{ matrix.kmi }}.ko"
+          llvm-strip --strip-unneeded -R .BTF "out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
           # One struct modversion_info: the CRC as a little-endian u64, then the name in 56 bytes.
           if [ "${{ matrix.versions }}" = layout ]; then
             c=$(( ${{ matrix.layout }} ))
             { printf "$(printf '\\%03o' $((c & 255)) $((c >> 8 & 255)) $((c >> 16 & 255)) $((c >> 24 & 255)) 0 0 0 0)"
               printf module_layout; head -c 43 /dev/zero; } > "$RUNNER_TEMP/layout.bin"
-            llvm-objcopy --update-section __versions="$RUNNER_TEMP/layout.bin" "out/nomount-${{ matrix.kmi }}.ko"
+            llvm-objcopy --update-section __versions="$RUNNER_TEMP/layout.bin" "out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
           fi
           for _re in llvm-readelf readelf; do
             command -v "$_re" >/dev/null 2>&1 || continue
@@ -425,9 +432,9 @@ jobs:
             # which is a different section that `-R .BTF` does not remove and which the
             # 6.12 and 6.18 modules carry - so the first version of this assertion failed
             # those two KMIs for a section that was never the problem.
-            if "$_re" -S "out/nomount-${{ matrix.kmi }}.ko" \
+            if "$_re" -S "out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko" \
                  | grep -qE '[[:space:]]\.BTF([[:space:]]|$)'; then
-              echo "::error::.BTF is still in nomount-${{ matrix.kmi }}.ko after the strip"
+              echo "::error::.BTF is still in nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko after the strip"
               exit 1
             fi
             # A module's static per-cpu data comes out of the reserve every loaded module
@@ -446,11 +453,11 @@ jobs:
               psyms=$("$_re" -sW lkm/nomount.ko | awk -v n="$pidx" '$7 == n && $4 == "OBJECT" { print $8 }')
               own=$(printf '%s\n' "$psyms" | grep -vE '\._alloc_tag_cntr(\.[0-9]+)?$' | grep . | head -5 | tr '\n' ' ' || true)
               if [ -z "$psyms" ] || [ -n "$own" ]; then
-                echo "::error::nomount-${{ matrix.kmi }}.ko declares static per-cpu data (${own:-unnamed}): it fails to load wherever vendor modules have used the module reserve"
+                echo "::error::nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko declares static per-cpu data (${own:-unnamed}): it fails to load wherever vendor modules have used the module reserve"
                 exit 1
               fi
               if [ "$psz" -gt 2048 ]; then
-                echo "::error::nomount-${{ matrix.kmi }}.ko carries $psz bytes of allocation-profiling counters, over the 2048-byte budget"
+                echo "::error::nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko carries $psz bytes of allocation-profiling counters, over the 2048-byte budget"
                 exit 1
               fi
               echo "per-cpu: $psz bytes, allocation-profiling counters only"
@@ -460,7 +467,7 @@ jobs:
           # A non-empty __versions is not enough: v1.3.218's 6.12 module carried 155 CRCs, none of
           # them the KMI's, and no GKI kernel would load it. module_layout must equal the KMI's.
           if grep -qs '^CONFIG_MODVERSIONS=y' "$KDIR/.config" "$KDIR/include/config/auto.conf"; then
-            KO="out/nomount-${{ matrix.kmi }}.ko"
+            KO="out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
             for _re in llvm-readelf readelf; do command -v "$_re" >/dev/null 2>&1 && break; done
             vrow=$("$_re" -SW "$KO" \
                    | awk '{for (i = 1; i <= NF; i++) if ($i == "__versions") { print $(i + 3), $(i + 4); exit }}')
@@ -514,12 +521,12 @@ jobs:
             echo "::error::no CONFIG_MODVERSIONS=y in $KDIR/.config or auto.conf: every GKI KMI sets it, so the probe broke"
             exit 1
           fi
-          ls -l "out/nomount-${{ matrix.kmi }}.ko"
+          ls -l "out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
 
       - name: Is this module actually built for the KMI its name claims?
         run: |
           set -eu
-          KO="out/nomount-${{ matrix.kmi }}.ko"
+          KO="out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
           KMI="${{ matrix.kmi }}"
           # Until this step, the KMI in the filename was pure convention: the matrix row
           # picked a DDK image AND wrote the name, so a row pointing at the wrong image --
@@ -568,10 +575,27 @@ jobs:
           # and `package`'s eight-distinct-sha256, which catches two rows collapsing
           # onto one file. The android-release half of the label stays convention.
 
+      # Read by the loader itself: it refuses a 6.18 module whose generation it can't read.
+      - name: The loader reads this module's KMI generation
+        if: ${{ matrix.gen }}
+        env:
+          GEN: ${{ matrix.gen }}
+          KMI: ${{ matrix.kmi }}
+        run: |
+          set -eu
+          KO="out/nomount-$KMI$GEN.ko"
+          . module/lkm-load.sh
+          export NM_LKM_SAY="echo"
+          rel() { echo "${KMI##*-}.0-${KMI%%-*}-$1-g0-4k"; }
+          uname() { rel "${GEN#-}"; }
+          nm_lkm_gen_ok "$KO" || { echo "::error::module/lkm-load.sh would refuse $KO on its own generation"; exit 1; }
+          uname() { rel $((${GEN#-} + 1)); }
+          if nm_lkm_gen_ok "$KO"; then echo "::error::module/lkm-load.sh would load $KO on another generation"; exit 1; fi
+
       - name: Relocations the arm64 module loader cannot apply
         run: |
           set -eu
-          KO="out/nomount-${{ matrix.kmi }}.ko"
+          KO="out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko"
           for c in llvm-readelf readelf; do
             command -v "$c" >/dev/null 2>&1 && { RE="$c"; break; }
           done
@@ -615,8 +639,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ matrix.ship }}
         with:
-          name: ko-${{ matrix.kmi }}
-          path: out/nomount-${{ matrix.kmi }}.ko
+          name: ko-${{ matrix.kmi }}${{ matrix.gen }}
+          path: out/nomount-${{ matrix.kmi }}${{ matrix.gen }}.ko
           if-no-files-found: error
           retention-days: 1
 
@@ -657,23 +681,23 @@ jobs:
           find artifacts -path 'artifacts/ko-*/nomount-*.ko' -exec cp {} module/lkm/ \;
           n=$(find module/lkm -name 'nomount-*.ko' | wc -l)
           find module/lkm -name 'nomount-*.ko' -printf '  %f  %s bytes\n' | sort
-          [ "$n" -eq 8 ] || { echo "::error::expected 8 engine modules, one per kmi-modules row, got $n"; exit 1; }
-          # The count alone is satisfied by eight copies of one module. Each ko job now
+          [ "$n" -eq 9 ] || { echo "::error::expected 9 engine modules, one per kmi-modules row, got $n"; exit 1; }
+          # The count alone is satisfied by nine copies of one module. Each ko job now
           # asserts its own vermagic against its KMI, which catches a row built against
           # the wrong image; this catches the other half -- the artifact download or the
           # `cp` above collapsing two rows onto one file, where every name is right and
-          # one kernel silently gets another's module. Eight names, eight contents.
+          # one kernel silently gets another's module. Nine names, nine contents.
           d=$(find module/lkm -name 'nomount-*.ko' -exec sha256sum {} + \
               | awk '{print $1}' | sort -u | wc -l)
-          [ "$d" -eq 8 ] || {
-            echo "::error::8 engine modules but only $d distinct, so a KMI is shipping"
+          [ "$d" -eq 9 ] || {
+            echo "::error::9 engine modules but only $d distinct, so a KMI is shipping"
             echo "::error::another KMI's module under its own name"
             find module/lkm -name 'nomount-*.ko' -exec sha256sum {} + | sort
             exit 1; }
           # Said out loud, because a gate that prints nothing when it passes cannot be
           # told from one that did not run -- which is how CONFIG_OVERLAY_FS and the
           # -Werror #warning both hid for weeks. One line, and the log shows the check.
-          echo "8 engine modules, $d distinct"
+          echo "9 engine modules, $d distinct"
 
       - name: Setup zig
         env:
@@ -870,7 +894,7 @@ jobs:
           retention-days: 1
 
   lkm-smoke:
-    name: load ${{ matrix.kmi }} on stock GKI
+    name: load ${{ matrix.kmi }}${{ matrix.gen }} on stock GKI${{ matrix.on }}
     needs: [package, gki-src-kernel]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -893,8 +917,20 @@ jobs:
               kernel: 1b38f400616f07b0f5f69b7e5acc5ff99259fca762bc2c4bcaa1245fccece153, map: c8ad13a572a182a2cfa4f5c56788b4f8d7606676673280fe35be390a77fbb6b3 }
           - { kmi: android16-6.12, ver: '6.12', commit: 318576752b27af3d328e6deb5e6aa29b08f762c9, build: 15076761, cpu: 'max,pauth-impdef=on',
               kernel: 04a379153f2939f33ebbd5ef63dd4f24f9027130b7fb7bfeb6e2b85fde5355ea, map: c8e8e71c197222c117bb798156e69315dcba1a69f00d62d808e334c3128177c8 }
-          # No prebuilt yet: the kernel comes from gki-src-kernel, built from the module's commit.
-          - { kmi: android17-6.18, ver: '6.18', src: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7', cpu: 'max,pauth-impdef=on' }
+          # Built from the module's commit by gki-src-kernel, for the import lists and a debuggable tree.
+          - { kmi: android17-6.18, gen: '-6', ver: '6.18', src: true, ksrc: 'f2cb2a697d859f06dfce050650b418e904f98ff7', cpu: 'max,pauth-impdef=on' }
+          # cert: Google's certified boot images, one per other KMI generation (row name, sha256 of
+          # the zip on dl.google.com/android/gki). A module can load on one and not on the next.
+          - { kmi: android17-6.18, gen: '-5', on: ' 2026-06', ver: '6.18', cert: android17-6.18-2026-06_r1, cpu: 'max,pauth-impdef=on',
+              zip: fb2c206d464cd6c828878ff98223627bddeedff6f356bfa41ae31d7f6533fb5a }
+          - { kmi: android17-6.18, gen: '-5', on: ' 2026-06 no PAC', ver: '6.18', cert: android17-6.18-2026-06_r1, cpu: cortex-a76, extra: true,
+              zip: fb2c206d464cd6c828878ff98223627bddeedff6f356bfa41ae31d7f6533fb5a }
+          - { kmi: android17-6.18, gen: '-6', on: ' 2026-12', ver: '6.18', cert: android17-6.18-2026-12_r1, cpu: 'max,pauth-impdef=on', extra: true,
+              zip: 6a5d5511a445f873858af5f89fcf46b6ef31a9c9167182eba52aa8cb0694a84e }
+          - { kmi: android16-6.12, on: ' 2025-06', ver: '6.12', cert: android16-6.12-2025-06_r1, cpu: 'max,pauth-impdef=on', extra: true,
+              zip: b9506761648420f38add48dd1d45976e01ff21723726ed021b266cfa3bea33f2 }
+          - { kmi: android16-6.12, on: ' 2026-12', ver: '6.12', cert: android16-6.12-2026-12_r1, cpu: 'max,pauth-impdef=on', extra: true,
+              zip: 3805aedab4ec24297e13878fdfc33adf1e7d0e255e924d591d4d29d6fa9baddc }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -912,7 +948,7 @@ jobs:
       - name: Take the module, ko-loader and nm out of the zip
         env:
           KMI: ${{ matrix.kmi }}
-          ROWS: ${{ strategy.job-total }}
+          GEN: ${{ matrix.gen }}
         run: |
           set -eu
           set -- dist/00_NoMount-Module-*.zip
@@ -921,15 +957,9 @@ jobs:
           fi
           Z="$RUNNER_TEMP/z"; mkdir -p "$Z"
           unzip -qo "$1" 'lkm/*' loader bin/arm64-v8a/nm -d "$Z"
-          for f in "lkm/nomount-$KMI.ko" loader bin/arm64-v8a/nm; do
+          for f in "lkm/nomount-$KMI$GEN.ko" loader bin/arm64-v8a/nm; do
             [ -s "$Z/$f" ] || { echo "::error::$1 has no $f"; exit 1; }
           done
-          # One row per shipped module: rows are distinct KMIs and each found its own, so
-          # equal counts mean none ships untested.
-          n=$(find "$Z/lkm" -name 'nomount-*.ko' | wc -l)
-          [ "$n" = "$ROWS" ] || {
-            echo "::error::the zip ships $n engine modules and this job has $ROWS rows - add a row for the new KMI"
-            exit 1; }
 
       - name: Take the kernel built from source
         if: ${{ matrix.src }}
@@ -938,8 +968,34 @@ jobs:
           name: gki-src-${{ matrix.kmi }}
           path: ${{ runner.temp }}/gki
 
+      - name: Fetch the certified GKI boot image
+        if: ${{ matrix.cert }}
+        env:
+          VER: ${{ matrix.ver }}
+          CERT: ${{ matrix.cert }}
+          ZSHA: ${{ matrix.zip }}
+        run: |
+          set -euo pipefail
+          G="$RUNNER_TEMP/gki"; mkdir -p "$G"; cd "$G"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o b.zip "https://dl.google.com/android/gki/gki-certified-boot-$CERT.zip"
+          echo "$ZSHA  b.zip" | sha256sum -c -
+          unzip -qo b.zip "boot-$VER.img"
+          python3 -I - "boot-$VER.img" Image <<'EOF'
+          import struct, sys, zlib
+          d = open(sys.argv[1], "rb").read()
+          if d[:8] != b"ANDROID!" or struct.unpack("<I", d[40:44])[0] < 3:
+              sys.exit("not a v3 or v4 boot image")
+          k = d[4096:4096 + struct.unpack("<I", d[8:12])[0]]
+          if k[:2] == b"\x1f\x8b":
+              k = zlib.decompressobj(31).decompress(k)
+          if k[56:60] != b"ARMd":
+              sys.exit("the kernel in the boot image is not an arm64 Image")
+          open(sys.argv[2], "wb").write(k)
+          EOF
+          grep -aom1 'Linux version [0-9][^ ]*' Image
+
       - name: Fetch the pinned GKI kernel and System.map
-        if: ${{ !matrix.src }}
+        if: ${{ !matrix.src && !matrix.cert }}
         env:
           VER: ${{ matrix.ver }}
           COMMIT: ${{ matrix.commit }}
@@ -957,8 +1013,11 @@ jobs:
           grep -aom1 'Linux version [0-9][^ ]*' Image
 
       - name: Imports a stock GKI does not export are the reviewed list
+        # A certified image has no System.map. It is trimmed, so the load itself is the check there.
+        if: ${{ !matrix.cert }}
         env:
           KMI: ${{ matrix.kmi }}
+          GEN: ${{ matrix.gen }}
           SRC: ${{ matrix.src }}
           KSRC: ${{ matrix.ksrc }}
         run: |
@@ -972,32 +1031,37 @@ jobs:
             [ -s "$RUNNER_TEMP/gki/kmi-lists.txt" ] || { echo "::error::the $KMI kernel artifact has no kmi-lists.txt"; exit 1; }
             set -- --exports-from "$RUNNER_TEMP/gki/kmi-lists.txt"
           fi
-          python3 -I scripts/kmi-imports.py "$@" "$RUNNER_TEMP/z/lkm/nomount-$KMI.ko" "$RUNNER_TEMP/gki/System.map" "lkm/kmi-imports/$KMI.txt"
+          python3 -I scripts/kmi-imports.py "$@" "$RUNNER_TEMP/z/lkm/nomount-$KMI$GEN.ko" "$RUNNER_TEMP/gki/System.map" "lkm/kmi-imports/$KMI.txt"
 
       - name: Boot the GKI, load the module, run the checks
         env:
           KMI: ${{ matrix.kmi }}
+          GEN: ${{ matrix.gen }}
           CPU: ${{ matrix.cpu }}
+          CERT: ${{ matrix.cert }}
         run: |
           set -eu
           Z="$RUNNER_TEMP/z"
           python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
-            --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
-            --kmi "$KMI" --log "$RUNNER_TEMP/smoke-console.log"
+            --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI$GEN.ko" --loader "$Z/loader" \
+            --kmi "$KMI" --image "$CERT" --log "$RUNNER_TEMP/smoke-console.log"
 
       # A stock GKI inlines neither maps function, so the line rewrite the LKM uses where one
       # is inlined would never run here: force it, from each of the two places it can hook.
       - name: Boot again with the maps line rewrite forced
+        if: ${{ !matrix.extra }}
         env:
           KMI: ${{ matrix.kmi }}
+          GEN: ${{ matrix.gen }}
           CPU: ${{ matrix.cpu }}
+          CERT: ${{ matrix.cert }}
         run: |
           set -eu
           Z="$RUNNER_TEMP/z"
           for rw in 1 2; do
             python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
-              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
-              --kmi "$KMI" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
+              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI$GEN.ko" --loader "$Z/loader" \
+              --kmi "$KMI" --image "$CERT" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
           done
 
       # bl=2 lists what it would patch and bl=1 must patch all of it. Then the load users get,
@@ -1006,15 +1070,20 @@ jobs:
       - name: Boot again with branch-link redirects
         env:
           KMI: ${{ matrix.kmi }}
+          GEN: ${{ matrix.gen }}
           CPU: ${{ matrix.cpu }}
+          CERT: ${{ matrix.cert }}
+          EXTRA: ${{ matrix.extra }}
         run: |
           set -eu
           Z="$RUNNER_TEMP/z"; L="$RUNNER_TEMP/smoke-console"
           smoke() {
             python3 -I tests/qemu/smoke.py --mode lkm --cpu "$CPU" --kernel "$RUNNER_TEMP/gki/Image" \
-              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI.ko" --loader "$Z/loader" \
-              --kmi "$KMI" "$@"
+              --nm "$Z/bin/arm64-v8a/nm" --ko "$Z/lkm/nomount-$KMI$GEN.ko" --loader "$Z/loader" \
+              --kmi "$KMI" --image "$CERT" "$@"
           }
+          # An extra row repeats a module on another kernel: the load users get is enough.
+          if [ "$EXTRA" = true ]; then smoke --bl 1 --bl-hidden --log "$L-bl1-hidden.log"; exit 0; fi
           smoke --bl 2 --log "$L-bl2.log"
           smoke --bl 1 --bl-like "$L-bl2.log" --log "$L-bl1.log"
           smoke --bl 1 --bl-hidden --log "$L-bl1-hidden.log"
@@ -1024,7 +1093,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smoke-console-${{ matrix.kmi }}
+          name: smoke-console-${{ strategy.job-index }}-${{ matrix.kmi }}${{ matrix.gen }}
           path: ${{ runner.temp }}/smoke-console*.log
           if-no-files-found: ignore
 

@@ -38,7 +38,30 @@ nm_lkm_engine_source() {
 
 nm_lkm_kver() { uname -r | cut -d. -f1,2; }
 nm_lkm_akver() { uname -r | grep -oE 'android[0-9]+' | head -1; }
-nm_lkm_kmi() { _ka=$(nm_lkm_akver); [ -n "$_ka" ] && echo "$_ka-$(nm_lkm_kver)"; }
+# The KMI generation: the 5 of 6.18.21-android17-5-g...
+nm_lkm_gen() { uname -r | sed -n 's/^.*android[0-9]*-\([0-9]\{1,2\}\)\(-.*\)\{0,1\}$/\1/p'; }
+# 6.18 changed the register `current` lives in between generations 5 and 6, so its modules
+# ship per generation. The other KMIs' modules load on every generation.
+nm_lkm_kmi() {
+	_ka=$(nm_lkm_akver); [ -n "$_ka" ] || return 1
+	_kv=$(nm_lkm_kver); _kg=""
+	[ "$_kv" = 6.18 ] && _kg=$(nm_lkm_gen)
+	echo "$_ka-$_kv${_kg:+-$_kg}"
+}
+
+# A 6.18 module of another generation panics the kernel, and no loader checks it. One built
+# for this exact kernel needs no stamp.
+nm_lkm_gen_ok() {
+	[ "$(nm_lkm_kver)" = 6.18 ] || return 0
+	# Unanchored: the first .modinfo entry has no NUL before it.
+	_gi=$(tr -c ' -~' '\n' < "$1" 2>/dev/null | grep -E '(vermagic|nomount_gen)=')
+	[ "$(printf '%s\n' "$_gi" | sed -n 's/.*vermagic=\([^ ]*\).*/\1/p' | head -n 1)" = "$(uname -r)" ] && return 0
+	_gm=$(printf '%s\n' "$_gi" | sed -n 's/.*nomount_gen=\([0-9][0-9]*\)$/\1/p' | head -n 1)
+	_gk=$(nm_lkm_gen)
+	[ -n "$_gm" ] && [ "$_gm" = "$_gk" ] && return 0
+	$NM_LKM_SAY "    not loading it: built for KMI generation ${_gm:-unknown}, this kernel is ${_gk:-unknown}"
+	return 1
+}
 
 # ko-loader resolves the module's imports out of kallsyms. With kptr_restrict hiding the
 # addresses every one reads as 0, and the module's init calls through a null pointer.
@@ -67,7 +90,7 @@ nm_lkm_echo() {
 nm_lkm_kernel_reason() {
 	command -v dmesg >/dev/null 2>&1 || return 0
 	dmesg 2>/dev/null |
-		grep -E 'nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|module is already loaded)|module nomount: ' |
+		grep -E 'nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|module is already loaded|built for another KMI generation)|module nomount: ' |
 		tail -n 3 | sed 's/^\(\[[^]]*\] *\)*//'
 }
 
@@ -77,7 +100,7 @@ nm_lkm_guard_lines() {
 	command -v dmesg >/dev/null 2>&1 || return 0
 	dmesg -r 2>/dev/null | grep -E '^<[0-4]>' | sed 's/^<[0-9]*>\(\[[^]]*\] *\)*//' |
 		grep '^nomount: ' |
-		grep -vE '^nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|no symbol version|unknown parameter)'
+		grep -vE '^nomount: (disagrees about|Unknown symbol|Protected symbol|version magic|exports protected|no symbol version|unknown parameter|built for another KMI generation)'
 }
 
 # The engine build a module file carries (NM_MODULE_VERSION is its one bare x.y.z string).
@@ -105,8 +128,8 @@ nm_lkm_build_of() {
 # pre-resolves its undefined symbols out of /proc/kallsyms, writing each address
 # in as SHN_ABS. simplify_symbols() only version-checks SHN_UNDEF symbols, so a
 # pre-resolved one skips check_version() entirely. ksud insmod does the same two
-# things. What is left is the module's own module_layout CRC (the only row the
-# 6.12 module carries, absent from the 6.18 one) and, on 6.6+, the size of struct module.
+# things. What is left is the module's own module_layout CRC (absent from
+# the 6.12 and 6.18 ones) and, on 6.6+, the size of struct module.
 #
 # On a stock GKI kernel that is the ONLY way in: 7 to 51 of each module's imports
 # are outside the KMI symbol list (lkm/kmi-imports/), so plain insmod stops at
@@ -139,6 +162,7 @@ nm_lkm_insert() {
 	_ko="$1"
 	_strict="${2:-}"
 	[ -f "$_ko" ] || return 1
+	nm_lkm_gen_ok "$_ko" || return 1
 	_out=""
 	_params=$(nm_lkm_params "$_ko")
 
@@ -241,7 +265,7 @@ nm_lkm_load_best() {
 	fi
 	_kver=$(nm_lkm_kver)
 	_akver=$(nm_lkm_akver)
-	_exact="$_dir/nomount-${_akver}-${_kver}.ko"
+	_exact="$_dir/nomount-$(nm_lkm_kmi).ko"
 
 	# A kernel-supplied module outranks everything else. On a custom kernel the
 	# bundled per-KMI builds carry a stock GKI vermagic and cannot load at all,
@@ -315,7 +339,11 @@ nm_lkm_load_best() {
 	if [ ! -f "$_exact" ] && ! ls "$_dir"/nomount-*-"${_kver}".ko >/dev/null 2>&1; then
 		# shellcheck disable=SC2034  # read by lib.sh and customize.sh, which source this file
 		NM_LKM_NOMATCH=1
-		if [ -f "$_dir/.pruned" ]; then
+		if ls "$_dir"/nomount-*-"${_kver}"-[0-9]*.ko >/dev/null 2>&1; then
+			# shellcheck disable=SC2034
+			NM_LKM_NOMATCH=generation
+			$NM_LKM_SAY "  this zip has no ${_akver:+$_akver-}${_kver} engine module for KMI generation $(nm_lkm_gen | grep . || echo unknown)"
+		elif [ -f "$_dir/.pruned" ]; then
 			# shellcheck disable=SC2034
 			NM_LKM_NOMATCH=pruned
 			$NM_LKM_SAY "  no engine module for ${_akver:-this kernel}-${_kver} left: the zip's other modules were removed once one loaded on an earlier kernel"
@@ -324,7 +352,7 @@ nm_lkm_load_best() {
 		fi
 	fi
 	if [ -n "$_akver" ] && [ -f "$_exact" ]; then
-		$NM_LKM_SAY "  trying ${_akver}-${_kver} (exact KMI match)"
+		$NM_LKM_SAY "  trying $(nm_lkm_kmi) (exact KMI match)"
 		nm_lkm_insert "$_exact"; _rc=$?
 		if [ "$_rc" != 1 ]; then
 			nm_lkm_keep "$_exact" "$_dir"
@@ -392,5 +420,9 @@ nm_lkm_prune() {
 	case "$NM_LKM_SOURCE" in device|previous) return 0 ;; esac
 	# Marked, so a later kernel's boot says why its module is missing.
 	ls "$1"/nomount-*.ko >/dev/null 2>&1 && : > "$1/.pruned" 2>/dev/null
-	rm -f "$1"/nomount-*.ko 2>/dev/null
+	# An OTA can move 6.18 to the next generation, so its other generations stay.
+	for _pf in "$1"/nomount-*.ko; do
+		case "$_pf" in *-"$(nm_lkm_kver)"-[0-9]*.ko) continue ;; esac
+		rm -f "$_pf" 2>/dev/null
+	done
 }

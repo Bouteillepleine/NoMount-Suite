@@ -273,6 +273,10 @@ if [ -x "$_nm" ]; then
             ui_print "! Another NoMount engine is built into this kernel, the"
             ui_print "! Suite's engine can't load beside it. Use a kernel"
             ui_print "! built without it."
+        elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
+            ui_print "! This zip has no engine module for this kernel's KMI"
+            ui_print "! generation, and another one's could crash it. Update"
+            ui_print "! the Suite, or use a kernel with NoMount built in."
         elif [ "${NM_LKM_NOMATCH:-}" = 1 ]; then
             ui_print "! This zip carries no engine module for this kernel's"
             ui_print "! KMI. Use a kernel with NoMount built in."

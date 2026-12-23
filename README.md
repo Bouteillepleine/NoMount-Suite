@@ -100,8 +100,8 @@ is android13-5.15.
 | android14-5.15 | `5.15.x-android14-…` | Google's GKI build |
 | android14-6.1 | `6.1.x-android14-…` | Google's GKI build |
 | android15-6.6 | `6.6.x-android15-…` | Google's GKI build |
-| android16-6.12 | `6.12.x-android16-…` | Google's GKI build |
-| android17-6.18 | `6.18.x-android17-…` | a source build (no GKI release yet) |
+| android16-6.12 | `6.12.x-android16-…` | Google's GKI builds of generations 5, 6 and 7 |
+| android17-6.18 | `6.18.x-android17-5-…`, `6.18.x-android17-6-…` | Google's GKI builds of both generations |
 
 The [`hookless/`](hookless/) patches that build the engine into a kernel cover 4.9
 to 6.18.
@@ -250,7 +250,7 @@ cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 
 That builds a zip without the engine modules, for a kernel with NoMount built in,
 labelled with the next patch version; `Cargo.toml`, `Cargo.lock` and `module.prop`
-are put back afterwards. Without `--lite`, `package.sh` stops unless the eight
+are put back afterwards. Without `--lite`, `package.sh` stops unless the nine
 `module/lkm/nomount-*.ko` from CI's `build.yaml` are there; a release build
 (`--version vX.Y.Z`) also needs `module/bin/ko-loader-arm64`.
 

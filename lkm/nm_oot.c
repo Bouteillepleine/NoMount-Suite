@@ -84,7 +84,8 @@ static unsigned long nm_oot_callable(const char *name)
         u32 insn = *(u32 *)fn;
 
         if (insn != 0xd503245f && insn != 0xd50324df &&
-            insn != 0xd503233f && insn != 0xd503237f)
+            insn != 0xd503233f && insn != 0xd503237f &&
+            insn != 0xf800865e)
             fn = 0;
     }
 #endif

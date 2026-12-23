@@ -138,12 +138,35 @@ static int nm_lkm_bufs_init(void)
 	return rc;
 }
 
+/* 6.18 moved `current` from sp_el0 (KMI generation 5) to tpidrro_el0 (6), and the stack
+ * guard with it, so nothing stack-protected may run before this. */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0) && defined(CONFIG_ARM64)
+#define NM_NO_SSP __attribute__((no_stack_protector))
+static noinline __init NM_NO_SSP bool nm_current_sane(void)
+{
+	unsigned long t = (unsigned long)current, stk = 0;
+	unsigned long sp = (unsigned long)__builtin_frame_address(0);
+
+	return t >= PAGE_OFFSET && !(t & 7) &&
+	       !get_kernel_nofault(stk, (unsigned long *)(t + offsetof(struct task_struct, stack))) &&
+	       sp - stk < THREAD_SIZE;
+}
+#else
+#define NM_NO_SSP
+static inline bool nm_current_sane(void) { return true; }
+#endif
+
 #undef fs_initcall
 #define fs_initcall(fn)							\
-	static int __init nm_lkm_init(void)				\
+	static int __init NM_NO_SSP nm_lkm_init(void)			\
 	{								\
-		int rc = nm_lkm_bufs_init();				\
+		int rc;							\
 									\
+		if (!nm_current_sane()) {				\
+			pr_err("nomount: built for another KMI generation\n"); \
+			return -ENOEXEC;				\
+		}							\
+		rc = nm_lkm_bufs_init();				\
 		if (rc)							\
 			return rc;					\
 		nm_oot_quiet_init();					\
@@ -212,6 +235,9 @@ static const int nm_lkm_teardown_check __maybe_unused = nm_lkm_teardown_built;
 
 MODULE_DESCRIPTION("NoMount Prism VFS engine (out-of-tree module build)");
 MODULE_INFO(nomount_variant, "lkm");
+#ifdef NM_KMI_GEN
+MODULE_INFO(nomount_gen, __stringify(NM_KMI_GEN));
+#endif
 
 #ifdef MODULE_IMPORT_NS
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)

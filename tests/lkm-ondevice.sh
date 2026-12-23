@@ -89,10 +89,12 @@ echo "== does it name itself in the ring buffer? =="
 # line is a per-guard line whatever it ends with.
 # The per-probe warnings (a surface one guard cannot reach) are deliberate too: they are what
 # lkm-guards keeps for check. Same patterns as tests/qemu/smoke.py's PROBE_OFF.
+# So is the kernel's own line for the empty __versions of the 6.12 and 6.18 modules.
 # Anchored like smoke.py's PROBE_OFF: SELinux relabel lines end in ".../meta-nomount:".
 k=$(dmesg 2>/dev/null | grep -E '(^|\] ?)nomount:' \
 	| grep -vE 'nomount: guard [a-z_]+ |[0-9]+ of [0-9]+ guards armed' \
 	| grep -vE 'nomount: .*(cannot (probe|redirect)|staying visible|is inlined into|not inside nm_rd_call)' \
+	| grep -v 'nomount: no symbol version for module_layout' \
 	| grep -c .)
 if [ -e /data/adb/nomount/kmsg ]; then
 	note "kmsg opt-in marker present, so $k line(s) is expected"

@@ -77,8 +77,8 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 | android14-5.15 | `5.15.x-android14-…` | Google 官方 GKI 构建 |
 | android14-6.1 | `6.1.x-android14-…` | Google 官方 GKI 构建 |
 | android15-6.6 | `6.6.x-android15-…` | Google 官方 GKI 构建 |
-| android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建 |
-| android17-6.18 | `6.18.x-android17-…` | 源码构建（尚无 GKI 发布） |
+| android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建（第 5、6、7 代） |
+| android17-6.18 | `6.18.x-android17-5-…`、`6.18.x-android17-6-…` | 两代的 Google 官方 GKI 构建 |
 
 将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
 
@@ -170,7 +170,7 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 ```
 
-这会构建不含引擎模块的 ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 要求 CI `build.yaml` 产出的八个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
+这会构建不含引擎模块的 ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 要求 CI `build.yaml` 产出的九个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
 
 ## 许可与致谢
 

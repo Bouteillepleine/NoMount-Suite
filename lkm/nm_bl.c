@@ -244,7 +244,7 @@ static bool nm_bl_fn_start(unsigned long addr)
  * next indirect call's CFI check. */
 static bool nm_bl_cfi_word(unsigned long pc)
 {
-#if defined(CONFIG_CFI_CLANG) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+#if (defined(CONFIG_CFI_CLANG) || defined(CONFIG_CFI)) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 	unsigned long a;
 
 	for (a = pc + 4; a <= pc + 12 && a + 4 <= nm_bl_etext; a += 4) {
@@ -318,7 +318,10 @@ static bool nm_bl_loops_to(unsigned long fn, unsigned long size, unsigned long a
 static bool nm_bl_landing_ok(unsigned long fn)
 {
 #ifdef CONFIG_ARM64_BTI_KERNEL
-	return nm_bl_is_pad(le32_to_cpu(*(const __le32 *)fn));
+	u32 insn = le32_to_cpu(*(const __le32 *)fn);
+
+	/* str x30, [x18], #8: what paciasp is patched to on a CPU without PAC */
+	return nm_bl_is_pad(insn) || insn == 0xf800865e;
 #else
 	return true;
 #endif
