@@ -85,8 +85,6 @@ static inline void nm_wunlock(void)
     atomic_inc(&nm_tree_seq);
     mutex_unlock(&nomount_write_mutex);
 }
-static struct kmem_cache *nm_dir_cachep __read_mostly, *nm_inode_cachep __read_mostly;
-static struct kmem_cache *nm_iop_cachep __read_mostly, *nm_fop_cachep __read_mostly;
 static const struct cred *nm_root_cred;
 
 static void nm_dir_node_put(struct nomount_dir_node *dir_node);
@@ -101,6 +99,8 @@ static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
                                      const struct file_operations *orig_fop);
 static bool nm_hijacked_erofs_size(struct nomount_dir_node *d, unsigned int bs, loff_t *out);
 static void nm_rlist_free(struct nm_rlist *rl);
+static void nm_mlist_put(struct nm_mlist *m);
+static bool nm_dir_deltas(struct nomount_dir_node *d, int *nlink_d, s32 *size_d);
 static DEFINE_STATIC_KEY_FALSE(nomount_active_uids);
 
 static int nm_read_secctx(struct inode *in, char *dst, u16 *dlen)
@@ -454,6 +454,7 @@ static __always_inline bool nomount_get_rule_info(struct nomount_dir_node *dir_n
                 rule_info->v_ctx_len = rule->v_ctx_len;
                 if (rule->v_ctx_len) memcpy(rule_info->v_ctx, rule->v_ctx, rule->v_ctx_len + 1);
                 rule_info->this_dir = smp_load_acquire(&rule->this_dir);
+                rule_info->dir_id = rule_info->this_dir;
                 if (rule_info->this_dir && !atomic_inc_not_zero(&rule_info->this_dir->refcount))
                     rule_info->this_dir = NULL;
                 if (get_path && rule->r_path.dentry) {
@@ -720,7 +721,7 @@ static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, st
     inode = new_inode(virtual_sb);
     if (unlikely(!inode)) return NULL;
 
-    info = kmem_cache_alloc(nm_inode_cachep, GFP_KERNEL | __GFP_ZERO);
+    info = kzalloc(sizeof(*info), GFP_KERNEL);
     if (unlikely(!info)) {
         iput(inode);
         return NULL;
@@ -1047,7 +1048,7 @@ out:
 
 static void nm_inode_info_rcu_free(struct rcu_head *head)
 {
-    kmem_cache_free(nm_inode_cachep, container_of(head, struct nm_inode_info, rcu));
+    kfree(container_of(head, struct nm_inode_info, rcu));
 }
 
 static void nomount_hijacked_destroy_inode(struct inode *inode);
@@ -1087,12 +1088,12 @@ static const struct super_operations *nm_orig_sop(struct super_block *sb)
 
 static void nm_iop_rcu_free(struct rcu_head *head)
 {
-    kmem_cache_free(nm_iop_cachep, container_of(head, struct nm_iop, rcu));
+    kfree(container_of(head, struct nm_iop, rcu));
 }
 
 static void nm_fop_rcu_free(struct rcu_head *head)
 {
-    kmem_cache_free(nm_fop_cachep, container_of(head, struct nm_fop, rcu));
+    kfree(container_of(head, struct nm_fop, rcu));
 }
 
 static void nomount_hijacked_destroy_inode(struct inode *inode)
@@ -2141,6 +2142,47 @@ static inline loff_t nm_epack_end(const struct nm_epack *p)
     return p->full + p->used;
 }
 
+/* Up to 5.15 erofs moves ctx->pos once per block, so every entry of a block reports the
+ * block's start (or where the read resumed in it); from 6.1 each reports its own offset.
+ * A guess until nm_rlist_build has read a stock directory. */
+static bool nm_erofs_blkpos __read_mostly = LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0);
+
+struct nm_eemit {
+    loff_t start;   /* where this read resumed */
+    loff_t blk;     /* block of the last entry emitted, -1 before the first */
+    loff_t rep;     /* the position entries of that block report */
+};
+
+/* One entry of an erofs-shaped listing. Refused, f_pos is the entry's own offset. */
+static bool nm_erofs_emit(struct dir_context *ctx, struct nm_eemit *em, unsigned int bs,
+                          loff_t off, const char *name, int len, u64 ino, unsigned int dt)
+{
+    u32 in;
+    loff_t blk;
+
+    ctx->pos = off;
+    if (!READ_ONCE(nm_erofs_blkpos) || !bs)
+        return dir_emit(ctx, name, len, ino, dt);
+
+    div_u64_rem(off, bs, &in);
+    blk = off - in;
+    if (em->blk < 0) {
+        em->rep = em->start;
+        if (em->start < blk) {      /* resumed among the names of the block before */
+            div_u64_rem(em->start, bs, &in);
+            em->rep += roundup(in, NM_EROFS_DIRENT_SZ) - in;
+        }
+    } else if (em->blk != blk) {
+        em->rep = blk;
+    }
+    em->blk = blk;
+    ctx->pos = em->rep;
+    if (dir_emit(ctx, name, len, ino, dt))
+        return true;
+    ctx->pos = off;
+    return false;
+}
+
 /* ---- erofs-shaped listings ----------------------------------------------------------
  *
  * Every valid erofs directory is strictly byte-sorted (lookup binary-searches it), its
@@ -2250,6 +2292,7 @@ static void nm_emit_lents(struct dir_context *ctx, const struct nm_lent *e, unsi
 {
     struct nm_epack pk = { .blocksize = blocksize, .full = 0, .used = 0, .slot = 0 };
     loff_t start = ctx->pos < 0 ? 0 : ctx->pos;
+    struct nm_eemit em = { .start = start, .blk = -1 };
     bool emitting = false, full = false;
     unsigned int i;
 
@@ -2260,8 +2303,7 @@ static void nm_emit_lents(struct dir_context *ctx, const struct nm_lent *e, unsi
             if (off < start) continue;
             emitting = true;
         }
-        ctx->pos = off;
-        if (!dir_emit(ctx, e[i].name, e[i].len, e[i].ino, e[i].dt)) {
+        if (!nm_erofs_emit(ctx, &em, blocksize, off, e[i].name, e[i].len, e[i].ino, e[i].dt)) {
             full = true;
             break;
         }
@@ -2452,17 +2494,22 @@ static struct nm_rlist *nm_rlist_build(struct file *file, const struct file_oper
         return NULL;
     }
     rl->ok = !w.overflow && rl->n == c.n;
-    /* Only where nm_epack reproduces this image exactly -- every real offset and the
-     * terminal -- so a caller shown no injected entry still gets a byte-identical listing
-     * from the merged path. Otherwise the append path serves it, as before. */
+    /* Only where nm_epack reproduces this image exactly -- every real offset, in either of
+     * erofs's two shapes, and the terminal -- so a caller shown no injected entry still gets
+     * a byte-identical listing from the merged path. Otherwise the append path serves it. */
     if (rl->ok) {
         struct nm_epack pk = { .blocksize = file_inode(file)->i_sb->s_blocksize,
                                .full = 0, .used = 0, .slot = 0 };
+        bool own = true, blk = true;
         unsigned int i;
 
-        for (i = 0; i < rl->n && rl->ok; i++)
-            if (nm_epack_step(&pk, rl->ent[i].len) != rl->ent[i].roff)
-                rl->ok = false;
+        for (i = 0; i < rl->n && (own || blk); i++) {
+            own &= nm_epack_step(&pk, rl->ent[i].len) == rl->ent[i].roff;
+            blk &= pk.full == rl->ent[i].roff;
+        }
+        rl->ok = own || blk;
+        if (rl->ok && READ_ONCE(nm_erofs_blkpos) != blk)
+            WRITE_ONCE(nm_erofs_blkpos, blk);
         if (rl->ok && nm_epack_end(&pk) != i_size_read(file_inode(file)))
             rl->ok = false;
         for (i = 1; i < rl->n && rl->ok; i++) {
@@ -2599,62 +2646,144 @@ static bool nm_mwalk_next(struct nm_mwalk *w, struct nm_lent *out)
     return false;
 }
 
+/* The merged listing one caller class gets, with every entry's offset: stock erofs reaches
+ * any position in the same time, and packing from entry 0 on each read does not. */
+struct nm_mlist {
+    atomic_t refcount;
+    u32 seq;
+    unsigned int n;
+    loff_t end;
+    struct nm_ltail t;      /* owns the injected names; stock ones belong to the rlist */
+    struct nm_lent *e;
+    loff_t *off;
+};
+
+static void nm_mlist_put(struct nm_mlist *m)
+{
+    if (!m || !atomic_dec_and_test(&m->refcount))
+        return;
+    nm_ltail_free(&m->t);
+    kvfree(m->e);
+    kvfree(m->off);
+    kfree(m);
+}
+
+static struct nm_mlist *nm_mlist_build(struct nomount_dir_node *d, const struct nm_rlist *rl,
+                                       unsigned int bs)
+{
+    struct nm_epack pk = { .blocksize = bs, .full = 0, .used = 0, .slot = 0 };
+    struct nm_mlist *m = kzalloc(sizeof(*m), GFP_KERNEL | __GFP_NOWARN);
+    struct nm_mwalk w;
+    unsigned int cap;
+
+    if (!m)
+        return NULL;
+    atomic_set(&m->refcount, 1);
+    if (nm_ltail_collect(d, true, 0, &m->t))
+        goto fail;
+    sort(m->t.e, m->t.n, sizeof(*m->t.e), nm_lent_cmp, NULL);
+    cap = rl->n + m->t.n;
+    m->e = kvmalloc_array(cap, sizeof(*m->e), GFP_KERNEL | __GFP_NOWARN);
+    m->off = kvmalloc_array(cap, sizeof(*m->off), GFP_KERNEL | __GFP_NOWARN);
+    if (!m->e || !m->off)
+        goto fail;
+    w = (struct nm_mwalk){ .rl = rl, .t = &m->t, .d = d, .i = 0, .j = 0 };
+    while (m->n < cap && nm_mwalk_next(&w, &m->e[m->n])) {
+        m->off[m->n] = nm_epack_step(&pk, m->e[m->n].len);
+        m->n++;
+    }
+    m->end = nm_epack_end(&pk);
+    kvfree(m->t.e);
+    m->t.e = NULL;
+    return m;
+fail:
+    nm_mlist_put(m);
+    return NULL;
+}
+
+/* Kept per caller class until a rule changes, like the sizes in hsz. A directory with a
+ * uid-scoped child answers per caller and is never kept. */
+static struct nm_mlist *nm_mlist_get(struct nomount_dir_node *d, const struct nm_rlist *rl,
+                                     unsigned int bs)
+{
+    bool blocked = nomount_is_uid_blocked(current_uid().val);
+    u32 seq = (u32)atomic_read_acquire(&nm_tree_seq);
+    struct nm_mlist *m = NULL, *old;
+    int nld;
+    s32 szd;
+
+    if (!(seq & 1)) {
+        read_seqlock_excl(&d->hsz_lock);
+        if (d->mlist[blocked] && d->mlist[blocked]->seq == seq) {
+            m = d->mlist[blocked];
+            atomic_inc(&m->refcount);
+        }
+        read_sequnlock_excl(&d->hsz_lock);
+        if (m)
+            return m;
+    }
+    m = nm_mlist_build(d, rl, bs);
+    if (!m || (seq & 1) || nm_dir_deltas(d, &nld, &szd) ||
+        nomount_is_uid_blocked(current_uid().val) != blocked)
+        return m;
+    smp_rmb();
+    if ((u32)atomic_read(&nm_tree_seq) != seq)
+        return m;
+    m->seq = seq;
+    atomic_inc(&m->refcount);
+    read_seqlock_excl(&d->hsz_lock);
+    old = d->mlist[blocked];
+    d->mlist[blocked] = m;
+    read_sequnlock_excl(&d->hsz_lock);
+    nm_mlist_put(old);
+    return m;
+}
+
 static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
                                      struct nomount_dir_node *pdir,
                                      const struct file_operations *orig_fop)
 {
     unsigned int bs = file_inode(file)->i_sb->s_blocksize;
-    struct nm_epack pk = { .blocksize = bs, .full = 0, .used = 0, .slot = 0 };
     /* Built lazily only at the start of a listing, so one listing never changes path
      * halfway through: the two paths number positions differently. */
     struct nm_rlist *rl = nm_rlist_get(pdir, ctx->pos == 0 ? file : NULL, orig_fop);
     loff_t start = ctx->pos < 0 ? 0 : ctx->pos;
-    bool emitting = false, full = false;
-    struct nm_mwalk w;
-    struct nm_ltail t;
-    struct nm_lent e;
+    struct nm_eemit em = { .start = start, .blk = -1 };
+    unsigned int i, hi;
+    struct nm_mlist *m;
 
     if (!rl)
         return 1;
-    if (nm_ltail_collect(pdir, true, 0, &t))
+    m = nm_mlist_get(pdir, rl, bs);
+    if (!m)
         return -ENOMEM;
-    sort(t.e, t.n, sizeof(*t.e), nm_lent_cmp, NULL);
-    w = (struct nm_mwalk){ .rl = rl, .t = &t, .d = pdir, .i = 0, .j = 0 };
-    while (nm_mwalk_next(&w, &e)) {
-        loff_t off = nm_epack_step(&pk, e.len);
+    for (i = 0, hi = m->n; i < hi; ) {
+        unsigned int mid = i + (hi - i) / 2;
 
-        if (!emitting) {
-            if (off < start) continue;
-            emitting = true;
-        }
-        ctx->pos = off;
-        if (!dir_emit(ctx, e.name, e.len, e.ino, e.dt)) {
-            full = true;
-            break;
-        }
+        if (m->off[mid] < start)
+            i = mid + 1;
+        else
+            hi = mid;
     }
-    if (!full && start < nm_epack_end(&pk))
-        ctx->pos = nm_epack_end(&pk);
-    nm_ltail_free(&t);
+    for (; i < m->n; i++)
+        if (!nm_erofs_emit(ctx, &em, bs, m->off[i], m->e[i].name, m->e[i].len,
+                           m->e[i].ino, m->e[i].dt))
+            break;
+    if (i == m->n && start < m->end)
+        ctx->pos = m->end;
+    nm_mlist_put(m);
     return 0;
 }
 
 static bool nm_hijacked_erofs_size(struct nomount_dir_node *d, unsigned int bs, loff_t *out)
 {
-    struct nm_epack pk = { .blocksize = bs, .full = 0, .used = 0, .slot = 0 };
     struct nm_rlist *rl = nm_rlist_get(d, NULL, NULL);
-    struct nm_mwalk w;
-    struct nm_ltail t;
-    struct nm_lent e;
+    struct nm_mlist *m = rl ? nm_mlist_get(d, rl, bs) : NULL;
 
-    if (!rl || nm_ltail_collect(d, true, 0, &t))
+    if (!m)
         return false;
-    sort(t.e, t.n, sizeof(*t.e), nm_lent_cmp, NULL);
-    w = (struct nm_mwalk){ .rl = rl, .t = &t, .d = d, .i = 0, .j = 0 };
-    while (nm_mwalk_next(&w, &e))
-        nm_epack_step(&pk, e.len);
-    *out = nm_epack_end(&pk);
-    nm_ltail_free(&t);
+    *out = m->end;
+    nm_mlist_put(m);
     return true;
 }
 
@@ -2908,11 +3037,10 @@ static int nm_dsnap_iterate(struct file *file, struct dir_context *ctx,
                             unsigned int blocksize)
 {
     struct nm_epack pk = { .blocksize = blocksize, .full = 0, .used = 0, .slot = 0 };
-    loff_t start = ctx->pos;
+    loff_t start = ctx->pos < 0 ? 0 : ctx->pos;
+    struct nm_eemit em = { .start = start, .blk = -1 };
     bool emitting = false, full = false;
     int k;
-
-    if (start < 0) start = 0;
 
     for (k = 0; ; k++) {
         const char *name;
@@ -2933,14 +3061,13 @@ static int nm_dsnap_iterate(struct file *file, struct dir_context *ctx,
             nlen = s->ent[i].len;
             dt = s->ent[i].d_type;
         }
-        eino = nm_dirent_ino(info, name, nlen);
         off = nm_epack_step(&pk, (unsigned int)nlen);
         if (!emitting) {
             if (off < start) continue;
             emitting = true;
         }
-        ctx->pos = off;
-        if (!dir_emit(ctx, name, nlen, eino, dt)) { full = true; break; }
+        eino = nm_dirent_ino(info, name, nlen);
+        if (!nm_erofs_emit(ctx, &em, blocksize, off, name, nlen, eino, dt)) { full = true; break; }
     }
     /* At or past the end erofs leaves f_pos where it was. */
     if (!full && start < nm_epack_end(&pk))
@@ -4121,6 +4248,7 @@ static bool nm_reval_info_agrees(struct dentry *dentry, const struct nm_rule_inf
            info->v_dev == ri->v_dev &&
            info->v_dino == ri->v_dino &&
            info->v_pdino == ri->v_pdino &&
+           info->dir_node == ri->dir_id &&
            nm_scope_copy_eq(&info->v_scope, &ri->v_scope);
 }
 
@@ -5497,7 +5625,7 @@ static inline int nomount_hijack_virtual_parent(struct nomount_dir_node *dir_nod
 #endif
         )) return 0;
 
-    nm_fop = kmem_cache_zalloc(nm_fop_cachep, GFP_KERNEL);
+    nm_fop = kzalloc(sizeof(*nm_fop), GFP_KERNEL);
     if (unlikely(!nm_fop))
         return -ENOMEM;
 
@@ -5535,7 +5663,7 @@ static inline int nomount_hijack_dir_inode(struct nomount_dir_node *dir_node, st
     }
     if (unlikely(!inode->i_op->lookup)) return 0;
 
-    nm_iop = kmem_cache_zalloc(nm_iop_cachep, GFP_KERNEL);
+    nm_iop = kzalloc(sizeof(*nm_iop), GFP_KERNEL);
     if (unlikely(!nm_iop))
         return -ENOMEM;
 
@@ -5560,8 +5688,10 @@ static void nm_dir_node_rcu_free(struct rcu_head *head)
     idr_for_each_entry(&dir_node->children_idr, child, id)
         kfree(child);
     idr_destroy(&dir_node->children_idr);
+    nm_mlist_put(dir_node->mlist[0]);
+    nm_mlist_put(dir_node->mlist[1]);
     nm_rlist_free(dir_node->rlist);
-    kmem_cache_free(nm_dir_cachep, dir_node);
+    kfree(dir_node);
 }
 
 static void nm_dir_node_put(struct nomount_dir_node *dir_node)
@@ -5610,8 +5740,7 @@ static void nomount_restore_dir_node(struct nomount_dir_node *dir_node)
  * So those pointers outlive every rule, and shrink_dcache_sb() only reclaims UNUSED
  * dentries: a directory that is some process's cwd or has an open fd keeps its
  * inode, and its i_op keeps pointing into this module's text. Unloading then leaves
- * the next lookup on it jumping into freed text, and kmem_cache_destroy() on the
- * vfs_iops cache runs with objects still installed.
+ * the next lookup on it jumping into freed text.
  *
  * Refusing the unload is the honest answer: rmmod returns -EBUSY instead. The pin is
  * never dropped, including across `nomount clear`, because clearing rules does not
@@ -5672,12 +5801,12 @@ static void nomount_restore_superblocks(void)
 
 static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode) 
 {
-    struct nomount_dir_node *dir_node = kmem_cache_alloc(nm_dir_cachep, GFP_KERNEL);
+    struct nomount_dir_node *dir_node = kmalloc(sizeof(*dir_node), GFP_KERNEL);
     if (unlikely(!dir_node)) return NULL;
     if (inode) {
         dir_node->dir_inode = igrab(inode);
         if (unlikely(!dir_node->dir_inode)) {
-            kmem_cache_free(nm_dir_cachep, dir_node);
+            kfree(dir_node);
             return NULL;
         }
     } else {
@@ -5698,6 +5827,7 @@ static struct nomount_dir_node *__nomount_alloc_dir_node(struct inode *inode)
     dir_node->has_public = false;
     seqlock_init(&dir_node->hsz_lock);
     memset(dir_node->hsz, 0, sizeof(dir_node->hsz));
+    memset(dir_node->mlist, 0, sizeof(dir_node->mlist));
     atomic_set(&dir_node->refcount, 1);
     return dir_node;
 }
@@ -9078,31 +9208,12 @@ static int __init nomount_init(void)
     nm_root_cred = cred;
 
     hash_init(nomount_rules_ht);
-    nm_dir_cachep = kmem_cache_create("vfs_dnode", sizeof(struct nomount_dir_node), 0, SLAB_HWCACHE_ALIGN, NULL);
-    nm_inode_cachep = kmem_cache_create("vfs_ninfo", sizeof(struct nm_inode_info), 0, SLAB_HWCACHE_ALIGN, NULL);
-    nm_iop_cachep = kmem_cache_create("vfs_iops", sizeof(struct nm_iop), 0, SLAB_HWCACHE_ALIGN, NULL);
-    nm_fop_cachep = kmem_cache_create("vfs_fops", sizeof(struct nm_fop), 0, SLAB_HWCACHE_ALIGN, NULL);
-
-    if (!nm_dir_cachep || !nm_inode_cachep || !nm_iop_cachep || !nm_fop_cachep) {
-        nm_err("Failed to allocate memory slab caches\n");
-        if (nm_dir_cachep) kmem_cache_destroy(nm_dir_cachep);
-        if (nm_inode_cachep) kmem_cache_destroy(nm_inode_cachep);
-        if (nm_iop_cachep) kmem_cache_destroy(nm_iop_cachep);
-        if (nm_fop_cachep) kmem_cache_destroy(nm_fop_cachep);
-        put_cred(nm_root_cred);
-        return -ENOMEM;
-    }
-
     {
         struct netlink_kernel_cfg cfg = { .input = nm_nl_rcv, };
         nm_nl_sk = netlink_kernel_create(&init_net, NOMOUNT_NL_PROTO, &cfg);
     }
     if (!nm_nl_sk) {
         nm_err("Failed to create netlink socket (proto %d)\n", NOMOUNT_NL_PROTO);
-        kmem_cache_destroy(nm_dir_cachep);
-        kmem_cache_destroy(nm_inode_cachep);
-        kmem_cache_destroy(nm_iop_cachep);
-        kmem_cache_destroy(nm_fop_cachep);
         put_cred(nm_root_cred);
         return -ENOMEM;
     }
@@ -9249,6 +9360,9 @@ loff_t nm_fioqsize_bytes(struct file *filp, struct inode *inode)
 
     if (unlikely(!filp || !inode))
         return inode ? inode_get_bytes(inode) : 0;
+    /* overlayfs never sets i_blocks, so stock answers 0 there whatever stat says. */
+    if (nm_victim_is_overlay(inode->i_sb))
+        return inode_get_bytes(inode);
     return nm_stat_for_raw_reader(filp, &st) ? (loff_t)st.blocks << 9 : inode_get_bytes(inode);
 }
 #endif
@@ -9323,10 +9437,6 @@ static void __exit nomount_exit(void)
             kfree(nm_dev_ino_tab[i].seed);
         }
     }
-    kmem_cache_destroy(nm_dir_cachep);
-    kmem_cache_destroy(nm_inode_cachep);
-    kmem_cache_destroy(nm_iop_cachep);
-    kmem_cache_destroy(nm_fop_cachep);
     put_cred(nm_root_cred);
 
     nm_info("Unloaded successfully\n");

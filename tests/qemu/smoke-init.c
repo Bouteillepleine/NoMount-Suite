@@ -633,6 +633,104 @@ static void seek_end_check(const char *dir, const char *name)
 	close(fd);
 }
 
+/* A listing read from `at` with this buffer, as text: name, type and d_off of each entry, then
+ * where the read ended. -errno if it fails. */
+static long list_text(const char *dir, size_t bufsz, off_t at, char *out, size_t outsz)
+{
+	static char buf[32768];
+	struct stat st;
+	size_t n = 0;
+	int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	long r = -errno, o;
+
+	if (fd < 0)
+		return r;
+	if (fstat(fd, &st) || lseek(fd, at, SEEK_SET) != at) {
+		r = -errno;
+		close(fd);
+		return r;
+	}
+	while ((r = syscall(SYS_getdents64, fd, buf, bufsz)) > 0) {
+		for (o = 0; o < r && n < outsz;) {
+			struct d64 *d = (struct d64 *)(buf + o);
+
+			n += snprintf(out + n, outsz - n, "%s %d %lld\n", d->name, d->type, (long long)d->off);
+			o += d->reclen;
+		}
+		if (n < outsz)
+			n += snprintf(out + n, outsz - n, "--\n");
+	}
+	if (r < 0)
+		r = -errno;
+	else if (n < outsz)
+		r = snprintf(out + n, outsz - n, "end %lld size %lld blocks %lld\n",
+			     (long long)lseek(fd, 0, SEEK_CUR), (long long)st.st_size, (long long)st.st_blocks);
+	close(fd);
+	return r;
+}
+
+/* What the engine lists must be what erofs lists for a folder that has the same names. */
+static void list_twin_check(const char *name, const char *made, const char *stock)
+{
+	static const size_t bufs[] = { 120, 1000, 32768 };
+	static const off_t at[] = { 0, 1, 12, 30, 4000, 4096, 4100, 5000, 1 << 20 };
+	static char a[65536], b[65536];
+	size_t i, j, k, l;
+
+	for (i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++)
+		for (j = 0; j < sizeof(at) / sizeof(at[0]); j++) {
+			long ra, rb;
+
+			ra = list_text(made, bufs[i], at[j], a, sizeof(a));
+			rb = list_text(stock, bufs[i], at[j], b, sizeof(b));
+			if (ra > 0 && rb > 0 && !strcmp(a, b))
+				continue;
+			for (k = l = 0; ra > 0 && rb > 0 && a[k] && a[k] == b[k]; k++)
+				if (a[k] == '\n')
+					l = k + 1;
+			if (ra > 0)
+				a[l + strcspn(a + l, "\n")] = 0;
+			if (rb > 0)
+				b[l + strcspn(b + l, "\n")] = 0;
+			check(name, 0, "buffer %zu from %lld: rc %ld \"%.60s\", stock rc %ld \"%.60s\"", bufs[i],
+			      (long long)at[j], ra, ra > 0 ? a + l : "", rb, rb > 0 ? b + l : "");
+			return;
+		}
+	check(name, 1, "-");
+}
+
+static void list_shape_checks(void)
+{
+	static const char *const slabs[] = { "vfs_dnode", "vfs_ninfo", "vfs_iops", "vfs_fops" };
+	char p[64], seen[64] = "", buf[16];
+	int rc, hits = 0;
+	long got;
+	size_t i;
+
+	nm("add", "/v/grow/file120x.apk", "/m/v/inner.txt");
+	list_twin_check("list_shape_erofs", "/v/grow", "/v/twin");
+	nm("add", "/v/made/in1", "/m/v/moved/in1");
+	nm("add", "/v/made/in2", "/m/v/moved/in2");
+	list_twin_check("list_shape_made", "/v/made", "/v/pair");
+	nm("add", "/v/moved", "/m/v/moved");
+	list_twin_check("list_shape_moved", "/v/moved", "/v/pair");
+
+	/* The folder's inode is made before the folder's rule has anything below it. */
+	rc = nm("add", "/v/nest", "/m/v/nest");
+	count_entries("/v/nest", "orig.txt", &hits);
+	rc |= nm("add", "/v/nest/inner.txt", "/m/v/inner.txt");
+	count_entries("/v/nest", "inner.txt", &hits);
+	got = slurp("/v/nest/inner.txt", buf, sizeof(buf));
+	check("nested_rule", !rc && hits == 1 && got == 2, "rc %d, listed %d times, read %ld", rc, hits, got);
+
+	for (i = 0; i < sizeof(slabs) / sizeof(slabs[0]); i++) {
+		snprintf(p, sizeof(p), "/sys/kernel/slab/%s", slabs[i]);
+		if (!access(p, F_OK))
+			snprintf(seen, sizeof(seen), "%s", p);
+	}
+	check("slab_names", !seen[0], "%s names the engine", seen);
+}
+
 /* The size a SEEK_END lock measures from: the largest k for which l_start = -k still lands at
  * or after offset 0. */
 static long long lock_size(int fd)
@@ -2420,6 +2518,7 @@ int main(void)
 	victim_checks("/v", "erofs", n);
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
+	list_shape_checks();
 	inotify_added_check();
 	hidden_checks(builtin);
 	if (!builtin)

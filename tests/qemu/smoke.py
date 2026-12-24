@@ -38,7 +38,8 @@ COMMON = [
     "injected_bytes_ext4", "maps_devino_ext4", "smaps_devino_ext4",
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
-    "seek_end_erofs",
+    "seek_end_erofs", "list_shape_erofs", "list_shape_made", "list_shape_moved", "nested_rule",
+    "slab_names",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
     "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
@@ -115,6 +116,9 @@ def sh(*cmd, **kw):
     subprocess.run(cmd, check=True, **kw)
 
 
+TWIN_NAMES = ["file%03d%s.apk" % (i, "-long" * (i % 7)) for i in range(240)] + ["file120x.apk"]
+
+
 def victim_tree(root):
     # The two lower layers of the overlay ovl_maps_check and overlay_checks mount on /o.
     for name in ("ovl/stock.bin", "ovl2/other.bin", "ovl/repl.bin", "ovl/wo.bin",
@@ -122,6 +126,14 @@ def victim_tree(root):
         os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
         with open(os.path.join(root, name), "wb") as f:
             f.write(b"o" * 6000)
+    # Pairs for list_shape_*: stock has in twin/ and pair/ what the engine makes of grow/ and
+    # of two folders that are not there. twin/ spans blocks.
+    for d, names in (("twin", TWIN_NAMES), ("grow", [n for n in TWIN_NAMES if n != "file120x.apk"]),
+                     ("pair", ("in1", "in2"))):
+        os.makedirs(os.path.join(root, d))
+        for n in names:
+            with open(os.path.join(root, d, n), "w") as f:
+                f.write("t\n")
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
     os.makedirs(os.path.join(etc, "wo"))
@@ -170,7 +182,7 @@ def initramfs(args, work):
     init = build_init(args.cc, work)
     c = Cpio()
     for d in ("dev", "proc", "sys", "v", "x", "o", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
-              "m/x/etc", "m/x/etc/sub", "m/o"):
+              "m/x/etc", "m/x/etc/sub", "m/o", "m/v/moved", "m/v/nest"):
         c.dir(d)
     c.chardev("dev/console", 5, 1)
     c.chardev("dev/ttyAMA0", 204, 64)
@@ -189,6 +201,8 @@ def initramfs(args, work):
     c.file("m/o/Mod.apk", b"m" * 5000)
     c.file("m/v/etc/cold.conf", b"cold\n")
     c.file("m/v/etc/warm.conf", b"warm\n")
+    for n in ("moved/in1", "moved/in2", "nest/orig.txt", "inner.txt"):
+        c.file("m/v/" + n, b"t\n")
     c.file("init", read(init), 0o755)
     c.file("bin/nm", read(args.nm), 0o755)
     c.file("victim.erofs", read(erofs))

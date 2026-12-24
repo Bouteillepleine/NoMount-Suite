@@ -45,6 +45,8 @@ static int  ph_nrules;
  */
 static DEFINE_SPINLOCK(ph_lock);
 
+/* A rule starting with '/' matches from the start of the path only: an app could plant it
+ * further in, in a file of its own, and see its own mapping vanish. */
 static bool ph_match_str(const char *path)
 {
 	unsigned long flags;
@@ -53,7 +55,8 @@ static bool ph_match_str(const char *path)
 
 	spin_lock_irqsave(&ph_lock, flags);
 	for (i = 0; i < ph_nrules; i++) {
-		if (strstr(path, ph_rules[i])) {
+		if (ph_rules[i][0] == '/' ? str_has_prefix(path, ph_rules[i]) :
+		    strstr(path, ph_rules[i]) != NULL) {
 			hit = true;
 			break;
 		}
