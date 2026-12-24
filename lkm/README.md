@@ -12,7 +12,8 @@ Against the in-tree build, in short:
 - It is a discrete kernel object, and removes itself from `/proc/modules`,
   `/sys/module` and `/proc/kallsyms` by default (point 1).
 - The maps cloak misses `VmSize`/`statm` totals, `map_files/` entries,
-  `smaps_rollup` and `PROCMAP_QUERY` (point 3).
+  `smaps_rollup` and `PROCMAP_QUERY` (point 3). In both, `mmap()` still shows that
+  the address range is in use.
 - It needs kprobes and kallsyms.
 - It compiles on ten kernel versions; the module ships for the eight GKI KMIs, with
   two builds on 6.18, each load-tested in CI.
