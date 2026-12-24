@@ -484,7 +484,7 @@ static void ovl_maps_check(void)
 	unsigned long sino = 0, iino = 0, jino = 0;
 	void *sa = MAP_FAILED, *ia = MAP_FAILED;
 	struct stat st, od;
-	int sfd, ifd, rc, e = 0, live, pre68;
+	int sfd, ifd, rc, e = 0, live, pre68, smaps;
 	char uts[64];
 	long got = slurp("/proc/sys/kernel/osrelease", uts, sizeof(uts));
 
@@ -512,8 +512,10 @@ static void ovl_maps_check(void)
 		/* Before 6.8 the stock line must name another dev than the overlay's, or the
 		 * spoof had nothing to change and a pass would prove nothing. */
 		live = sm != major(od.st_dev) || sn != minor(od.st_dev);
-		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino && jm == im &&
-		      jn == in && jino == iino && (live || !pre68),
+		/* The rewrite forced on show_map() alone leaves smaps to the kernel. */
+		smaps = !pre68 || strcmp(maps_rw, "maps_rw_map=1");
+		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino &&
+		      (!smaps || (jm == im && jn == in && jino == iino)) && (live || !pre68),
 		      "injected maps %x:%x %lu, smaps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
 		      im, in, iino, jm, jn, jino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
 		      minor(od.st_dev), live ? "" : pre68 ? " (nothing to change: no proof)" : " (6.8+)");
