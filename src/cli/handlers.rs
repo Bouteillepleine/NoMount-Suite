@@ -418,7 +418,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     // on the mirror alone missed what it lacks: an exact entry unblocked while a glob still
     // covers it (both share the package's key), or a glob that came in by `config import`.
     let early_pool = if early { blocklist::installed_packages() } else { None };
-    let mut can_retire =
+    let can_retire =
         may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known;
     if !early && !installed_known {
         rep.failed += 1;
@@ -450,10 +450,11 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     let mut desired: BTreeMap<String, u32> = BTreeMap::new();
     let mut unresolved = 0u32;
 
+    let mut denylist_unread = false;
     // The early pass cannot resolve packages, so it leans on the cache for these too.
     if follows_denylist(follow_ksu, early) {
         if !crate::ksu::available() {
-            can_retire = false;
+            denylist_unread = true;
             eprintln!(
                 "nomount: the hide list is set to follow KernelSU's DenyList, but no KernelSU \
                  driver answered - the apps it covers are left exactly as they are. Turn it off \
@@ -463,7 +464,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             match blocklist::ksu_denylist(&installed) {
                 Some(hits) => desired.extend(hits),
                 None => {
-                    can_retire = false;
+                    denylist_unread = true;
                     rep.failed += 1;
                     eprintln!(
                         "nomount: KernelSU answered for some apps and then stopped - the \
@@ -596,6 +597,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     }
 
     if can_retire {
+        let mut kept: BTreeMap<String, u32> = BTreeMap::new();
         for (key, old) in &cache {
             if desired.contains_key(key) {
                 continue;
@@ -603,8 +605,16 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             if desired.values().any(|v| *v == *old) {
                 continue;
             }
+            // Unread is not empty: what the DenyList covered stays hidden and stays recorded.
+            if denylist_unread
+                && cache.iter().any(|(k, v)| *v == *old && blocklist::ksu_pkg(k).is_some())
+            {
+                kept.insert(key.clone(), *old);
+                continue;
+            }
             retire_appid(nm, &mut live, &mut rep, *old);
         }
+        desired.extend(kept);
         if rep.failed == 0 {
             blocklist::cache_replace(&desired);
         } else {
@@ -1263,8 +1273,8 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                     );
                 }
             }
-            blocklist::set_follow_ksu_denylist(on)?;
             let _pass = pass_guard();
+            blocklist::set_follow_ksu_denylist(on)?;
             let rep = reapply_blocklist(&nm, false);
             println!(
                 "ok: KernelSU DenyList {} · now hiding {}, retired {}{}",

@@ -124,6 +124,7 @@ fn state_of(applied: Option<bool>, live: Option<(bool, bool)>) -> &'static str {
 
 pub fn run_edit(paths: &[String], add: bool) -> Result<()> {
     let paths = parse_all(paths)?;
+    let _pass = crate::mount::edit_lock()?;
     let (body, n) = edited(&read_raw()?, &paths, add);
     if n == 0 {
         println!("ok: nothing to change");

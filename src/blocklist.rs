@@ -432,7 +432,7 @@ fn check_entry(e: &str) -> Result<()> {
 }
 
 pub fn add_many(entries: &[String]) -> Result<usize> {
-    let _pass = crate::mount::pass_lock();
+    let _pass = crate::mount::edit_lock()?;
     let mut list = read()?;
     let mut added = 0;
     for e in entries {
@@ -455,7 +455,7 @@ pub fn cache_replace(map: &BTreeMap<String, u32>) {
 }
 
 pub fn add(entry: &str) -> Result<bool> {
-    let _pass = crate::mount::pass_lock();
+    let _pass = crate::mount::edit_lock()?;
     let e = entry.trim().to_string();
     check_entry(&e)?;
     let mut list = read()?;
@@ -468,7 +468,7 @@ pub fn add(entry: &str) -> Result<bool> {
 }
 
 pub fn remove(entry: &str) -> Result<bool> {
-    let _pass = crate::mount::pass_lock();
+    let _pass = crate::mount::edit_lock()?;
     let e = entry.trim();
     let mut list = read()?;
     let before = list.len();

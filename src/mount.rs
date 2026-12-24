@@ -103,37 +103,41 @@ pub fn engine_down_hint() -> &'static str {
     }
 }
 
-pub(crate) fn pass_lock() -> Option<PassLock> {
+fn take_pass_lock() -> Result<PassLock> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
-    let f = match fs::OpenOptions::new()
+    let f = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .mode(0o600)
         .open(PASS_LOCK)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!(
-                "nomount: cannot open {PASS_LOCK} ({e}); continuing unserialised rather than \
-                 stalling the boot -- a concurrent pass can observe the engine empty across \
-                 `nm clear`"
-            );
-            return None;
-        }
-    };
+        .with_context(|| format!("cannot open {PASS_LOCK}"))?;
     for _ in 0..(PASS_LOCK_WAIT * 10) {
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Some(PassLock(f));
+            return Ok(PassLock(f));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    eprintln!(
-        "nomount: another pass still holds {PASS_LOCK} after {PASS_LOCK_WAIT}s; \
-         continuing unserialised rather than stalling the boot"
-    );
-    None
+    anyhow::bail!("another NoMount pass still holds {PASS_LOCK} after {PASS_LOCK_WAIT}s")
+}
+
+/// For a person's edit of a settings file: refused without the lock, since two edits at once
+/// lose one.
+pub(crate) fn edit_lock() -> Result<PassLock> {
+    take_pass_lock().context("nothing was changed, try again in a moment")
+}
+
+/// For a pass: goes on without the lock rather than stalling the boot.
+pub(crate) fn pass_lock() -> Option<PassLock> {
+    take_pass_lock()
+        .map_err(|e| {
+            eprintln!(
+                "nomount: {e:#}; continuing unserialised rather than stalling the boot -- a \
+                 concurrent pass can observe the engine empty across `nm clear`"
+            )
+        })
+        .ok()
 }
 
 impl Drop for PassLock {
