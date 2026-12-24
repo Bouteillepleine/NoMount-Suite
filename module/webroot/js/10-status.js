@@ -245,6 +245,7 @@
     } catch (e) {  }
     if (gen !== STATUS_GEN) return d.rules;
     if (ships === 0) {
+      PENDING_MY = 0;
       $("substate").textContent = planned > 0
         ? "nothing to inject: this device's module content is served by real binds"
         : "nothing to inject: no module provides files";

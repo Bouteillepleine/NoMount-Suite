@@ -38,7 +38,7 @@
   // Package names the engine hides now, or null when that could not be read.
   async function liveHides() {
     const r = await nm("uid list");
-    if (r.errno !== 0) return null;
+    if (r.errno !== 0 || /engine unreadable/.test(r.stdout || "")) return null;
     const out = new Set();
     (r.stdout || "").split("\n").forEach(function (l) {
       const c = l.split("\t");
@@ -252,8 +252,10 @@
     const r = await nm("uid apply");
     done();
     const n = ((r.stdout || "").match(/\bhidden (\d+)/) || [])[1];
-    toast(r.errno === 0 ? (n ? "Hidden from " + n + " app(s)" : "Applied") : failText(r),
-          r.errno === 0 ? "ok" : "bad");
+    const refused = /knob refused/.test(r.stdout || "");
+    toast(r.errno === 0
+      ? (n ? "Hidden from " + n + " app(s)" + (refused ? ", but this kernel refused the isolated-app setting" : "") : "Applied")
+      : failText(r), r.errno === 0 && !refused ? "ok" : "bad");
     refreshBlocked();
     if (r.errno === 0) offerRestartNew(before);
   }

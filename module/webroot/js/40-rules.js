@@ -33,7 +33,7 @@
     if (!out) { box.innerHTML = '<div class="empty">No modules installed.</div>'; $("modcount").textContent = "0"; $("mMod").textContent = "0"; return; }
     const byModule = await planByModule();
     // Ids on the module skip list: "yours" can be taken off it, "built in" cannot.
-    const skipBy = {};
+    const skipBy = Object.create(null);
     ((await nm("module list")).stdout || "").split("\n").forEach(function (l) {
       const m = /^([A-Za-z0-9._-]+)\t(yours|built in)\b/.exec(l);
       if (m) skipBy[m[1]] = m[2];
@@ -48,7 +48,7 @@
     const isLive = function (id) { return dump.ok && (liveBy[id] || 0) > 0; };
     // The check already works out which modules ship files nobody serves
     // and names the owner. Say it on the row, not only in the count.
-    const unservedBy = {};
+    const unservedBy = Object.create(null);
     ((CHECK && CHECK.checks) || []).forEach(function (c) {
       if (c.name === "module content not served" && c.owner) unservedBy[c.owner] = c;
     });
@@ -139,7 +139,7 @@
     const r = await nm("module unskip " + shq(id));
     const rl = r.errno === 0 ? await nm("reload") : null;
     const ok = !!rl && rl.errno === 0;
-    toast(ok ? "Served again" : rl ? "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim()) : failText(r),
+    toast(ok ? "Reloaded. If it has my_* files, reboot to serve them" : rl ? "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim()) : failText(r),
           ok ? "ok" : "bad");
     done();
     await refreshAll();

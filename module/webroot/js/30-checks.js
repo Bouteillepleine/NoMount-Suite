@@ -217,7 +217,7 @@
     if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
     else CHECK_RUNNING = checkLoop(checkPass);
     paintHeroDot();
-    try { await CHECK_RUNNING; } finally { done(); paintHeroDot(); }
+    try { await CHECK_RUNNING; } finally { done(); renderCheck(CHECK); paintHeroDot(); }
   }
   async function checkLoop(pass) {
     try {
@@ -623,7 +623,7 @@
   function engineLine() {
     if (CHECK.engine === null || CHECK.engine === undefined) return "engine: not responding";
     const ev = VERSIONS && VERSIONS.ev;
-    return "engine: v" + CHECK.engine + (ev && ev.build ? " (" + ev.build + ")" : "") + ", " +
+    return "engine: v" + (ev ? ev.proto : CHECK.engine) + (ev && ev.build ? " (" + ev.build + ")" : "") + ", " +
       (ENGINE_SRC === "builtin" ? "in kernel" : ENGINE_SRC === "module" ? "as a module" : "source unknown");
   }
   function rootLine(v) {
