@@ -1681,11 +1681,27 @@ pub fn run_reload() -> Result<()> {
         &last_served,
         &kept_identity,
     );
+    // reload never re-adds an absorbed rule, so a public.txt edit on one waits for the boot pass.
+    let absorbed = crate::absorb::absorbed_pairs();
+    let waiting: Vec<PathBuf> = absorbed
+        .iter()
+        .map(|(t, _)| t)
+        .filter(|t| crate::pmcache::public_changed(applied_public.as_ref(), t))
+        .filter(|t| !plan.iter().any(|e| e.target == **t))
+        .cloned()
+        .collect();
+    if !waiting.is_empty() {
+        println!(
+            "nomount: {} public.txt change(s) on absorbed paths apply at the next boot",
+            waiting.len()
+        );
+    }
+    kept_identity.extend(waiting);
     crate::pmcache::record_applied_public(applied_public.as_ref(), &kept_identity);
 
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
-        &crate::absorb::absorbed_pairs(),
+        &crate::absorb::live_pairs(&nm, &absorbed),
     ));
     crate::pmcache::add_pending(&pm);
 
@@ -2002,7 +2018,10 @@ pub fn run_mount() -> Result<()> {
     crate::rulestate::write(&injected_pairs(&plan, &applied_apks));
     crate::pmcache::record_applied_public(None, &[]);
 
-    let pm = crate::pmcache::sync(&served_apks_applied(&applied_apks, &recorded));
+    let pm = crate::pmcache::sync(&served_apks_applied(
+        &applied_apks,
+        &crate::absorb::live_pairs(&nm, &recorded),
+    ));
     crate::pmcache::clear_pending();
 
     let modules = served.len();

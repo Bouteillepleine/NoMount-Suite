@@ -144,7 +144,7 @@ pub(crate) fn is_skipped(src: &Path, target: &Path, skips: &[String]) -> bool {
         if k.starts_with('/') {
             t.starts_with(k.as_str())
         } else {
-            s.contains(&format!("/modules/{k}/"))
+            s.contains(&format!("/modules/{k}/")) || payload_id(src) == Some(k.as_str())
         }
     })
 }
@@ -322,6 +322,10 @@ fn add_rule(nm: &Nm, target: &Path, source: &Path) -> bool {
     // The engine's reason ("needs 36, has 34") was dropped here, leaving only "not served".
     if let Err(e) = &r {
         eprintln!("nomount: absorb: could not serve {}: {e:#}", target.display());
+    } else if is_app_apk(target) {
+        if let Ok(deny) = apk_scope_cached() {
+            note_scope(target, deny);
+        }
     }
     r.is_ok()
 }
@@ -857,6 +861,12 @@ pub fn absorbed_pairs() -> Vec<(PathBuf, PathBuf)> {
     read_absorbed_pairs().unwrap_or_default()
 }
 
+/// How many recorded binds came from this module.
+pub(crate) fn absorbed_from(id: &str) -> usize {
+    let on = |i: &str| i == id;
+    absorbed_pairs().iter().filter(|(_, s)| serving_module(s, on).as_deref() == Some(id)).count()
+}
+
 pub fn read_absorbed_pairs() -> std::io::Result<Vec<(PathBuf, PathBuf)>> {
     match fs::read_to_string(ABSORBED_LIST) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -885,6 +895,20 @@ fn owning_module(src: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The id a payload outside the modules tree is named after: rvb keeps its APK at
+/// /data/adb/rvhc/<module id>.apk.
+fn payload_id(src: &Path) -> Option<&str> {
+    if !src.starts_with("/data/adb") || owning_module(src).is_some() {
+        return None;
+    }
+    src.file_stem()?.to_str()
+}
+
+/// The module whose disable switch covers this source.
+fn serving_module(src: &Path, installed: impl Fn(&str) -> bool) -> Option<String> {
+    owning_module(src).or_else(|| payload_id(src).filter(|id| installed(id)).map(str::to_string))
 }
 
 fn prune_absorbed_pairs(
@@ -920,15 +944,27 @@ fn prune_absorbed_record(early: bool) {
     let (kept, gone) = prune_absorbed_pairs(all, module_on_disk, |p| early || p.exists());
     let (skips, _, _) = skip_list();
     let mut released: Vec<String> = Vec::new();
+    let mut held: Vec<String> = Vec::new();
+    let nm = Nm::new();
+    let planned = crate::rulestate::read();
+    let before = kept.len();
     let kept: Vec<(PathBuf, PathBuf)> = kept
         .into_iter()
         .filter(|(t, src)| {
             if !is_skipped(src, t, &skips) {
                 return true;
             }
+            // The module's own files serve it now: that rule is not absorb's to delete.
+            if planned.contains_key(t) {
+                return false;
+            }
+            if !early && !runtime_droppable(t, &[]) && rule_may_be_live(&nm, t) {
+                held.push(t.display().to_string());
+                return true;
+            }
             // Keep the row unless the rule is really gone. The boot pass does not re-serve an
             // opted-out row, so finding nothing live here is the usual case.
-            if !release_rule(&Nm::new(), t) {
+            if !release_rule(&nm, t) {
                 eprintln!(
                     "nomount: could not release {} - it stays live and recorded",
                     t.display()
@@ -946,6 +982,14 @@ fn prune_absorbed_record(early: bool) {
             released.join(", ")
         );
     }
+    if !held.is_empty() {
+        println!(
+            "held {} absorbed rule(s) now on the opt-out list: they are on a my_* partition and \
+             the next boot releases them: {}",
+            held.len(),
+            held.join(", ")
+        );
+    }
     if !gone.is_empty() {
         println!(
             "dropped {} stale recorded row(s) (uninstalled module, or a source that no longer \
@@ -954,9 +998,14 @@ fn prune_absorbed_record(early: bool) {
             gone.join(", ")
         );
     }
-    if !released.is_empty() || !gone.is_empty() {
+    if kept.len() != before || !gone.is_empty() {
         set_absorbed_pairs(&kept);
     }
+}
+
+/// Is a rule live at `t`? An unreadable list answers yes.
+fn rule_may_be_live(nm: &Nm, t: &Path) -> bool {
+    nm.list().map_or(true, |l| crate::nm::parse_list(&l).iter().any(|r| r.target == t))
 }
 
 /// Deleted, or nothing was live there to delete. del_any, because an absorbed APK rule is
@@ -965,7 +1014,7 @@ fn release_rule(nm: &Nm, t: &Path) -> bool {
     if nm.del_any(t).is_ok() {
         return true;
     }
-    nm.list().is_ok_and(|l| !crate::nm::parse_list(&l).iter().any(|r| r.target == t))
+    !rule_may_be_live(nm, t)
 }
 
 /// When each recorded bind was last seen, kept apart from absorbed.list so an older Suite
@@ -978,6 +1027,8 @@ struct Seen {
     misses: u32,
     /// Boot id of the last late pass that counted a miss, so a boot counts once.
     counted: String,
+    /// The exclusion set absorb last served this APK with. None: not recorded.
+    deny: Option<Vec<u32>>,
 }
 
 /// Late passes a recorded bind may go unseen before its rule and row are dropped.
@@ -992,7 +1043,8 @@ fn parse_seen(body: &str) -> HashMap<PathBuf, Seen> {
             let boot = f.next().unwrap_or_default().to_string();
             let misses = f.next().and_then(|m| m.parse().ok()).unwrap_or(0);
             let counted = f.next().unwrap_or_default().to_string();
-            Some((PathBuf::from(t), Seen { boot, misses, counted }))
+            let deny = f.next().map(|d| d.split(',').filter_map(|n| n.parse().ok()).collect());
+            Some((PathBuf::from(t), Seen { boot, misses, counted, deny }))
         })
         .collect()
 }
@@ -1001,10 +1053,15 @@ fn seen_body(seen: &HashMap<PathBuf, Seen>) -> String {
     let mut rows: Vec<_> = seen.iter().collect();
     rows.sort_by(|a, b| a.0.cmp(b.0));
     let mut body = String::from(
-        "# <target>\\t<boot id its bind was last seen>\\t<late passes since>\\t<last boot counted>\n",
+        "# <target>\\t<boot id its bind was last seen>\\t<late passes since>\\t<last boot counted>\\t<appids excluded, - for none>\n",
     );
     for (t, s) in rows {
-        body.push_str(&format!("{}\t{}\t{}\t{}\n", t.display(), s.boot, s.misses, s.counted));
+        body.push_str(&format!("{}\t{}\t{}\t{}", t.display(), s.boot, s.misses, s.counted));
+        if let Some(d) = &s.deny {
+            let list = d.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            body.push_str(&format!("\t{}", if d.is_empty() { "-" } else { &list }));
+        }
+        body.push('\n');
     }
     body
 }
@@ -1030,9 +1087,42 @@ fn note_seen(targets: &[PathBuf]) {
     }
     let (Some(boot), Ok(mut seen)) = (boot_id(), read_seen()) else { return };
     for t in targets {
-        seen.insert(t.clone(), Seen { boot: boot.clone(), ..Seen::default() });
+        let deny = seen.remove(t).and_then(|s| s.deny);
+        seen.insert(t.clone(), Seen { boot: boot.clone(), deny, ..Seen::default() });
     }
     write_seen(&seen);
+}
+
+/// Remember the exclusion set absorb served `t` with, so a rule another writer put on the
+/// same path can be told from absorb's own.
+fn note_scope(t: &Path, deny: &[u32]) {
+    let Ok(mut seen) = read_seen() else { return };
+    let s = seen.entry(t.to_path_buf()).or_default();
+    if s.deny.as_deref() != Some(deny) {
+        s.deny = Some(deny.to_vec());
+        write_seen(&seen);
+    }
+}
+
+/// Did absorb write the live rule with this exclusion set? Morphe serves the same APK from
+/// the same source with a scope of its own. `wrote` is what absorb recorded, `want` the
+/// current apkscope, None when it cannot be read.
+fn scope_is_ours(live_deny: &[u32], wrote: Option<&[u32]>, want: Option<&[u32]>) -> bool {
+    match (wrote, want) {
+        (_, Some(w)) if w == live_deny => true,
+        (Some(w), _) => w == live_deny,
+        (None, None) => true,
+        (None, Some(_)) => live_deny.is_empty(),
+    }
+}
+
+fn scope_ours_at(t: &Path, seen: &HashMap<PathBuf, Seen>, live_deny: &[u32]) -> bool {
+    !is_app_apk(t)
+        || scope_is_ours(
+            live_deny,
+            seen.get(t).and_then(|s| s.deny.as_deref()),
+            apk_scope_cached().as_deref().ok(),
+        )
 }
 
 /// Count this boot against every recorded bind it did not see, and return the targets
@@ -1048,7 +1138,7 @@ fn judge_seen(
     for (t, _) in record {
         let s = seen.entry(t.clone()).or_default();
         if s.boot.is_empty() {
-            *s = Seen { boot: boot.to_string(), ..Seen::default() };
+            *s = Seen { boot: boot.to_string(), deny: s.deny.take(), ..Seen::default() };
         }
         if s.boot == boot {
             s.misses = 0;
@@ -1091,6 +1181,7 @@ fn expire_unseen(nm: &Nm) {
             }
         },
     };
+    let planned = crate::rulestate::read();
     let (mut released, mut foreign, mut held) = (Vec::new(), Vec::new(), Vec::new());
     for t in &expired {
         if !runtime_droppable(t, &[]) {
@@ -1100,7 +1191,12 @@ fn expire_unseen(nm: &Nm) {
         let Some(src) = record.iter().find(|(r, _)| r == t).map(|(_, s)| s.clone()) else {
             continue;
         };
-        match release_plan(&live, t, &src) {
+        // The module ships the file itself now, so the mount pass owns this rule.
+        let plan = match planned.contains_key(t) {
+            true => Release::Foreign,
+            false => release_plan(&live, t, &src, |d| scope_ours_at(t, &seen, d)),
+        };
+        match plan {
             Release::Foreign => foreign.push(t.display().to_string()),
             Release::Nothing => released.push(t.display().to_string()),
             Release::Ours(rules) => {
@@ -1156,12 +1252,21 @@ enum Release<'a> {
     Foreign,
 }
 
-fn release_plan<'a>(live: &'a [crate::nm::LiveRule], t: &Path, src: &Path) -> Release<'a> {
+fn release_plan<'a>(
+    live: &'a [crate::nm::LiveRule],
+    t: &Path,
+    src: &Path,
+    ours_scope: impl Fn(&[u32]) -> bool,
+) -> Release<'a> {
     let here: Vec<&crate::nm::LiveRule> = live.iter().filter(|r| r.target == t).collect();
     let ours: Vec<&crate::nm::LiveRule> = here
         .iter()
         .copied()
-        .filter(|r| r.kind == crate::nm::LiveKind::Inject && r.source.as_deref() == Some(src))
+        .filter(|r| {
+            r.kind == crate::nm::LiveKind::Inject
+                && r.source.as_deref() == Some(src)
+                && ours_scope(&r.deny)
+        })
         .collect();
     match (ours.is_empty(), here.is_empty()) {
         (false, _) => Release::Ours(ours),
@@ -1365,6 +1470,8 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
     }
     let (mut n, mut failed) = (0u32, 0u32);
     let mut seen: Vec<PathBuf> = Vec::new();
+    let mut foreign: Vec<&Path> = Vec::new();
+    let scopes = read_seen().unwrap_or_default();
     for (target, source) in pairs {
         if !source.exists() || !target.exists() {
             continue;
@@ -1379,7 +1486,7 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
             );
             continue;
         }
-        if let Some(id) = owning_module(source) {
+        if let Some(id) = serving_module(source, module_on_disk) {
             if !crate::mount::module_enabled(&Path::new("/data/adb/modules").join(&id)) {
                 continue;
             }
@@ -1400,6 +1507,15 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                      leaving that writer's rule alone",
                     target.display()
                 );
+                continue;
+            }
+            if !scope_ours_at(target, &scopes, live_deny) {
+                eprintln!(
+                    "nomount: {} is served by another writer's rule with its own exclusions - \
+                     leaving it and dropping the absorbed row",
+                    target.display()
+                );
+                foreign.push(target);
                 continue;
             }
             if apk_scope_current(target, live_deny) {
@@ -1507,7 +1623,24 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
         }
     }
     note_seen(&seen);
+    if !foreign.is_empty() {
+        if let Ok(mut record) = read_absorbed_pairs() {
+            record.retain(|(t, _)| !foreign.contains(&t.as_path()));
+            set_absorbed_pairs(&record);
+        }
+    }
     (n, failed)
+}
+
+/// The recorded pairs whose rule is live, or all of them when the rules cannot be listed.
+pub(crate) fn live_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(l) = nm.list() else { return pairs.to_vec() };
+    let live = crate::nm::parse_list(&l);
+    pairs
+        .iter()
+        .filter(|(t, s)| live.iter().any(|r| r.target == *t && r.source.as_deref() == Some(s)))
+        .cloned()
+        .collect()
 }
 
 /// How many mounts to pop at `target` to serve `source` there instead, or why not.
@@ -1729,6 +1862,16 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
             if cur.as_path() == source
                 && already_serving(target, source)
                 && apk_scope_current(target, scopes.get(target).map_or(&[][..], |d| d)) =>
+        {
+            true
+        }
+        Some(cur)
+            if cur.as_path() == source
+                && !scope_ours_at(
+                    target,
+                    &read_seen().unwrap_or_default(),
+                    scopes.get(target).map_or(&[][..], |d| d),
+                ) =>
         {
             true
         }
@@ -4615,11 +4758,12 @@ mod tests {
         let t = PathBuf::from("/system/etc/foo");
         let record = vec![(t.clone(), PathBuf::from("/data/adb/x/foo"))];
         let mut seen: HashMap<PathBuf, Seen> = HashMap::from([
-            (t.clone(), Seen { boot: "b3".into(), misses: 1, counted: "b2".into() }),
+            (t.clone(), Seen { boot: "b3".into(), misses: 1, counted: "b2".into(), deny: Some(vec![7]) }),
             (PathBuf::from("/system/gone"), Seen::default()),
         ]);
         assert!(judge_seen(&record, &mut seen, "b3").is_empty());
         assert_eq!(seen[&t].misses, 0);
+        assert_eq!(seen[&t].deny, Some(vec![7]), "a sighting keeps the recorded scope");
         assert_eq!(seen.len(), 1);
     }
 
@@ -4630,7 +4774,7 @@ mod tests {
              /system/etc/b -> /data/adb/modules/Y/b\n\
              /system/etc/c (whiteout) [UID: 10123]\n",
         );
-        let plan = |t: &str, s: &str| release_plan(&live, Path::new(t), Path::new(s));
+        let plan = |t: &str, s: &str| release_plan(&live, Path::new(t), Path::new(s), |_| true);
         assert!(matches!(plan("/system/etc/a", "/data/adb/modules/X/a"), Release::Ours(r) if r.len() == 1));
         assert!(
             matches!(plan("/system/etc/b", "/data/adb/modules/X/b"), Release::Foreign),
@@ -4645,7 +4789,7 @@ mod tests {
 
     #[test]
     fn an_expired_my_partition_row_is_held_for_the_boot_pass() {
-        let row = |misses| Seen { boot: "b1".into(), misses, counted: "b3".into() };
+        let row = |misses| Seen { boot: "b1".into(), misses, counted: "b3".into(), deny: None };
         let seen = HashMap::from([
             (PathBuf::from("/my_product/etc/f"), row(2)),
             (PathBuf::from("/my_product/etc/g"), row(1)),
@@ -4659,12 +4803,39 @@ mod tests {
 
     #[test]
     fn the_seen_record_round_trips() {
-        let seen: HashMap<PathBuf, Seen> = HashMap::from([(
-            PathBuf::from("/data/app/~~a==/p-b==/base.apk"),
-            Seen { boot: "1f-2e".into(), misses: 1, counted: "3d".into() },
-        )]);
-        assert_eq!(parse_seen(&seen_body(&seen)), seen);
+        for deny in [None, Some(vec![]), Some(vec![1000, 10123])] {
+            let seen: HashMap<PathBuf, Seen> = HashMap::from([(
+                PathBuf::from("/data/app/~~a==/p-b==/base.apk"),
+                Seen { boot: "1f-2e".into(), misses: 1, counted: "3d".into(), deny },
+            )]);
+            assert_eq!(parse_seen(&seen_body(&seen)), seen);
+        }
         assert_eq!(parse_seen("/system/x\n")[Path::new("/system/x")], Seen::default());
+    }
+
+    #[test]
+    fn a_rule_scoped_by_another_writer_is_not_absorbs() {
+        let ours = scope_is_ours;
+        assert!(!ours(&[1000], None, Some(&[])), "Morphe's scope, row from an older Suite");
+        assert!(!ours(&[1000], Some(&[]), Some(&[])), "Morphe's scope");
+        assert!(ours(&[], None, Some(&[10123])), "unscoped before an apkscope edit");
+        assert!(ours(&[10123], Some(&[10123]), Some(&[10456])), "apkscope edited since");
+        assert!(ours(&[10456], Some(&[10123]), Some(&[10456])));
+        assert!(ours(&[1000], None, None), "apkscope unreadable: leave it alone");
+    }
+
+    #[test]
+    fn a_payload_named_after_its_module_belongs_to_it() {
+        let has = |i: &str| i == "yt-rvb";
+        let m = |p: &str| serving_module(Path::new(p), has);
+        assert_eq!(m("/data/adb/rvhc/yt-rvb.apk").as_deref(), Some("yt-rvb"));
+        assert_eq!(m("/data/adb/rvhc/other.apk"), None);
+        assert_eq!(m("/data/local/tmp/yt-rvb.apk"), None);
+        assert_eq!(m("/data/adb/modules/a/yt-rvb.apk").as_deref(), Some("a"));
+        let skips = vec!["yt-rvb".to_string()];
+        let t = Path::new("/data/app/~~a==/p-b==/base.apk");
+        assert!(is_skipped(Path::new("/data/adb/rvhc/yt-rvb.apk"), t, &skips));
+        assert!(!is_skipped(Path::new("/data/adb/rvhc/other.apk"), t, &skips));
     }
 
     #[test]
