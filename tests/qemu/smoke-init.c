@@ -43,6 +43,7 @@
 #define HIDDEN_UID 10123
 #define CONCEALED_UID 10777
 #define IDLE_UID 10778 /* no task ever runs as it */
+#define OTHER_UID 10555 /* an app nothing conceals */
 
 static char mode[32] = "builtin";
 static char xfails[256];
@@ -407,11 +408,12 @@ static int getflags_errno(const char *p, unsigned long cmd)
 	return e;
 }
 
-/* The dev:ino /proc/self/maps shows for the mapping that starts at `at`; 0 when found. */
-static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned long *ino)
+/* The dev:ino `from` (maps or smaps) shows for the mapping that starts at `at`; 0 when found. */
+static int maps_devino_in(const char *from, void *at, unsigned int *mjr, unsigned int *mnr,
+			  unsigned long *ino)
 {
 	char line[512];
-	FILE *f = fopen("/proc/self/maps", "re");
+	FILE *f = fopen(from, "re");
 	int rc = -1;
 
 	if (!f)
@@ -429,9 +431,14 @@ static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned 
 	return rc;
 }
 
+static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned long *ino)
+{
+	return maps_devino_in("/proc/self/maps", at, mjr, mnr, ino);
+}
+
 /* Mapped, each path shows in maps the dev:ino stat gives it: the task_mmu.c hunk, or the
  * LKM's maps probes or line rewrite. Apps read their own maps, so a mismatch is a tell. */
-static void maps_check(const char *name, const char *const *paths, int n)
+static void maps_check(const char *name, const char *from, const char *const *paths, int n)
 {
 	char why[512] = "";
 	size_t o = 0;
@@ -448,7 +455,7 @@ static void maps_check(const char *name, const char *const *paths, int n)
 			e = errno;
 		else if ((at = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0)) == MAP_FAILED)
 			e = errno;
-		if (e || maps_devino(at, &mjr, &mnr, &ino)) {
+		if (e || maps_devino_in(from, at, &mjr, &mnr, &ino)) {
 			ok = 0;
 			o += snprintf(why + o, sizeof(why) - o, "%s: not mapped (errno %d); ", paths[i], e);
 		} else {
@@ -473,8 +480,8 @@ static void maps_check(const char *name, const char *const *paths, int n)
  * sibling's and its ino the one stat gives. From 6.8 maps shows the overlay for both. */
 static void ovl_maps_check(void)
 {
-	unsigned int sm = 0, sn = 0, im = 0, in = 0, rel_a = 0, rel_b = 0;
-	unsigned long sino = 0, iino = 0;
+	unsigned int sm = 0, sn = 0, im = 0, in = 0, jm = 0, jn = 0, rel_a = 0, rel_b = 0;
+	unsigned long sino = 0, iino = 0, jino = 0;
 	void *sa = MAP_FAILED, *ia = MAP_FAILED;
 	struct stat st, od;
 	int sfd, ifd, rc, e = 0, live, pre68;
@@ -497,16 +504,18 @@ static void ovl_maps_check(void)
 	if (sfd < 0 || ifd < 0 || sa == MAP_FAILED || ia == MAP_FAILED || stat("/o/inj.bin", &st) ||
 	    stat("/o", &od))
 		e = errno;
-	if (rc || e || maps_devino(sa, &sm, &sn, &sino) || maps_devino(ia, &im, &in, &iino)) {
+	if (rc || e || maps_devino(sa, &sm, &sn, &sino) || maps_devino(ia, &im, &in, &iino) ||
+	    maps_devino_in("/proc/self/smaps", ia, &jm, &jn, &jino)) {
 		check("maps_devino_ovl", 0, "nm add rc %d, stock fd %d, injected fd %d, errno %d", rc, sfd,
 		      ifd, e);
 	} else {
 		/* Before 6.8 the stock line must name another dev than the overlay's, or the
 		 * spoof had nothing to change and a pass would prove nothing. */
 		live = sm != major(od.st_dev) || sn != minor(od.st_dev);
-		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino && (live || !pre68),
-		      "injected maps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
-		      im, in, iino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
+		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino && jm == im &&
+		      jn == in && jino == iino && (live || !pre68),
+		      "injected maps %x:%x %lu, smaps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
+		      im, in, iino, jm, jn, jino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
 		      minor(od.st_dev), live ? "" : pre68 ? " (nothing to change: no proof)" : " (6.8+)");
 	}
 	if (sa != MAP_FAILED)
@@ -564,7 +573,9 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 		const char *const mapped[] = { vh, vi };
 
 		snprintf(name, sizeof(name), "maps_devino_%s", fs);
-		maps_check(name, mapped, 2);
+		maps_check(name, "/proc/self/maps", mapped, 2);
+		snprintf(name, sizeof(name), "smaps_devino_%s", fs);
+		maps_check(name, "/proc/self/smaps", mapped, 2);
 	}
 
 	/* Past EOF at an odd offset ext4 answers 0 before it checks alignment; erofs refuses. */
@@ -931,6 +942,136 @@ static void ghost_rows_check(void)
 	}
 	say("%s ghost_rows_hidden %zu rows, %d differ (hidden/never errno):%s", bad ? "bad" : "ok",
 	    sizeof(row) / sizeof(row[0]) + 4, bad, got);
+}
+
+static int g_creat(const char *x) { return g_open(x, O_WRONLY | O_CREAT); }
+static int g_opath(const char *x) { return g_open(x, O_PATH); }
+static int g_rdonly(const char *x) { return g_open(x, O_RDONLY); }
+
+static int g_stat(const char *x)
+{
+	struct stat s;
+
+	return stat(x, &s);
+}
+
+static int g_status(const char *x)
+{
+	char b[64];
+
+	snprintf(b, sizeof(b), "%s/status", x);
+	return g_open(b, O_RDONLY);
+}
+
+static int g_creat_slash(const char *x)
+{
+	char b[64];
+
+	snprintf(b, sizeof(b), "%s/", x);
+	return g_open(b, O_RDONLY | O_CREAT);
+}
+
+struct g_row {
+	const char *what;
+	int (*fn)(const char *);
+};
+
+/* How many rows answer a and b differently; which ones is appended to got. */
+static int rows_differ(const struct g_row *row, size_t n, const char *a, const char *b, char *got,
+		       size_t len)
+{
+	size_t i, o = strlen(got);
+	int bad = 0;
+
+	for (i = 0; i < n; i++) {
+		int x = row[i].fn(a) ? errno : 0;
+		int y = row[i].fn(b) ? errno : 0;
+
+		if (x == y)
+			continue;
+		bad++;
+		if (o < len)
+			o += snprintf(got + o, len - o, " %s(%s) %d/%d", row[i].what, a, x, y);
+	}
+	return bad;
+}
+
+static pid_t concealed_pid = -1, other_pid = -1;
+
+/* /tmp/p is a /proc with hidepid=2, as Android mounts it: a concealed uid's pid there answers
+ * what any other app's does. "<pid>/" under O_CREAT is EISDIR before anything is looked up. */
+static void proc_pid_check(void)
+{
+	static const struct g_row row[] = {
+		{ "stat", g_stat }, { "access", g_access }, { "open", g_rdonly },
+		{ "O_PATH", g_opath }, { "O_CREAT", g_creat }, { "O_EXCL", g_excl },
+		{ "O_CREAT/", g_creat_slash }, { "mkdir", g_mkdir }, { "rmdir", g_rmdir },
+		{ "unlink", g_unlink }, { "rename", g_rename }, { "link", g_link },
+		{ "readlink", g_readlink }, { "status", g_status },
+	};
+	static const struct g_row slash[] = { { "O_CREAT/", g_creat_slash } };
+	char a[64], b[64], got[512] = "";
+	int bad;
+
+	if (concealed_pid <= 0 || other_pid <= 0) {
+		say("bad proc_pid_hidden no sleepers: %d %d", concealed_pid, other_pid);
+		return;
+	}
+	snprintf(a, sizeof(a), "/tmp/p/%d", concealed_pid);
+	snprintf(b, sizeof(b), "/tmp/p/%d", other_pid);
+	if (g_stat("/tmp/p/self") || !g_stat(b)) {
+		say("bad proc_pid_hidden /tmp/p is not a hidepid=2 /proc");
+		return;
+	}
+	bad = rows_differ(row, sizeof(row) / sizeof(row[0]), a, b, got, sizeof(got));
+	snprintf(a, sizeof(a), "/proc/%d", concealed_pid);
+	bad += rows_differ(slash, 1, a, "/proc/4000000", got, sizeof(got));
+	bad += rows_differ(slash, 1, "/tmp/own", "/tmp/never", got, sizeof(got));
+	bad += rows_differ(slash, 1, "/tmp/g/x", "/tmp/g/n", got, sizeof(got));
+	say("%s proc_pid_hidden %d differ (concealed/other or absent errno):%s", bad ? "bad" : "ok",
+	    bad, got);
+}
+
+static int g_rename_onto(const char *from, const char *to, unsigned int flags)
+{
+	return (int)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, flags);
+}
+
+static int g_noreplace(const char *x) { return g_rename_onto("/tmp/g/src", x, 1); }
+static int g_exchange(const char *x) { return g_rename_onto("/tmp/g/src", x, 2); }
+static int g_noreplace_dir(const char *x) { return g_rename_onto("/tmp/g/sd", x, 1); }
+static int g_exchange_dir(const char *x) { return g_rename_onto("/tmp/g/sd", x, 2); }
+static int g_noreplace_none(const char *x) { return g_rename_onto("/tmp/g/n2", x, 1); }
+static int g_exchange_none(const char *x) { return g_rename_onto("/tmp/g/n2", x, 2); }
+static int g_noreplace_ro(const char *x) { return g_rename_onto("/x/etc/hosts", x, 1); }
+
+/* renameat2() onto a hidden name, and removing one spelled with a trailing slash. */
+static void rename_onto_check(void)
+{
+	static const struct g_row onto[] = {
+		{ "noreplace", g_noreplace }, { "exchange", g_exchange },
+		{ "noreplace-dir", g_noreplace_dir }, { "exchange-dir", g_exchange_dir },
+		{ "noreplace-none", g_noreplace_none }, { "exchange-none", g_exchange_none },
+	};
+	static const struct g_row ro[] = { { "noreplace-ro", g_noreplace_ro } };
+	static const struct g_row gone[] = {
+		{ "unlink", g_unlink }, { "rmdir", g_rmdir }, { "rename", g_rename },
+	};
+	char got[512] = "";
+	int bad;
+
+	bad = rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/g/x", "/tmp/g/n", got, sizeof(got));
+	bad += rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/g/x/", "/tmp/g/n/", got, sizeof(got));
+	bad += rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/own", "/tmp/never", got, sizeof(got));
+	bad += rows_differ(ro, 1, "/x/etc/fstab.stub", "/x/etc/zz_never", got, sizeof(got));
+	say("%s rename_onto_hidden %d differ (hidden/never errno):%s", bad ? "bad" : "ok", bad, got);
+
+	got[0] = 0;
+	bad = rows_differ(gone, 3, "/x/etc/fstab.stub/", "/x/etc/zz_never/", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/x/etc/fstab.stub", "/x/etc/zz_never", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/tmp/g/x/", "/tmp/g/n/", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/tmp/own/", "/tmp/never/", got, sizeof(got));
+	say("%s remove_slash_hidden %d differ (hidden/never errno):%s", bad ? "bad" : "ok", bad, got);
 }
 
 /* access() of a hidden path while more threads than a kretprobe pool holds walk paths. */
@@ -1322,6 +1463,8 @@ static void hidden_ghost_checks(void)
 	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
 	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
 	ghost_rows_check();
+	proc_pid_check();
+	rename_onto_check();
 	flood_check();
 	mountinfo_check();
 	statmount_check();
@@ -1683,7 +1826,7 @@ static long sysret(long r)
 }
 
 /* A task of CONCEALED_UID's for the priority syscalls to find; returns once it runs as that uid. */
-static pid_t conceal_sleeper(void)
+static pid_t sleeper_as(uid_t uid)
 {
 	pid_t pid;
 	int p[2];
@@ -1694,8 +1837,7 @@ static pid_t conceal_sleeper(void)
 	pid = fork();
 	if (pid == 0) {
 		close(p[0]);
-		if (!setresgid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) &&
-		    !setresuid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) && write(p[1], "s", 1) == 1)
+		if (!setresgid(uid, uid, uid) && !setresuid(uid, uid, uid) && write(p[1], "s", 1) == 1)
 			for (;;)
 				pause();
 		_exit(1);
@@ -1831,6 +1973,13 @@ static void hidden_checks(int builtin)
 		mkdir("/tmp/gl", 0755);
 		if (symlink("/tmp/g/x", "/tmp/gl/lh") || symlink("/tmp/g/n", "/tmp/gl/ln"))
 			say("NMSMOKE INFO symlink in /tmp/gl: %s", strerror(errno));
+		fd = open("/tmp/g/src", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
+		mkdir("/tmp/g/sd", 0755);
+		mkdir("/tmp/p", 0755);
+		if (mount("proc", "/tmp/p", "proc", 0, "hidepid=2"))
+			say("NMSMOKE INFO mount /tmp/p: %s", strerror(errno));
 		mkdir("/tmp/own", 0755);
 		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
 			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
@@ -1861,7 +2010,8 @@ static void hidden_checks(int builtin)
 		if (sock_g < 0 || sock_c < 0)
 			say("NMSMOKE INFO abstract listen: ghost %d, control %d: %s", sock_g, sock_c,
 			    strerror(errno));
-		sleeper = conceal_sleeper();
+		concealed_pid = sleeper = sleeper_as(CONCEALED_UID);
+		other_pid = sleeper_as(OTHER_UID);
 		root_prio = sysret(syscall(SYS_getpriority, PRIO_USER, CONCEALED_UID));
 		root_ioprio = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, CONCEALED_UID));
 	}
@@ -1871,6 +2021,10 @@ static void hidden_checks(int builtin)
 		if (sleeper > 0) {
 			kill(sleeper, SIGKILL);
 			waitpid(sleeper, NULL, 0);
+		}
+		if (other_pid > 0) {
+			kill(other_pid, SIGKILL);
+			waitpid(other_pid, NULL, 0);
 		}
 		return;
 	}
@@ -2023,6 +2177,10 @@ static void hidden_checks(int builtin)
 		kill(sleeper, SIGKILL);
 		waitpid(sleeper, NULL, 0);
 	}
+	if (other_pid > 0) {
+		kill(other_pid, SIGKILL);
+		waitpid(other_pid, NULL, 0);
+	}
 	if (sock_g >= 0)
 		close(sock_g);
 	if (sock_c >= 0)
@@ -2041,6 +2199,9 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "owner_errno_hidden",
 					builtin ? NULL : "ghost_unsearchable_hidden",
 					builtin ? NULL : "ghost_rows_hidden",
+					builtin ? NULL : "proc_pid_hidden",
+					builtin ? NULL : "rename_onto_hidden",
+					builtin ? NULL : "remove_slash_hidden",
 					builtin ? NULL : "flood_hidden",
 					builtin ? NULL : "mountinfo_hidden",
 					builtin ? NULL : "statmount_hidden",

@@ -1,7 +1,7 @@
 
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -25,6 +25,8 @@ pub struct Summary {
     /// alone rather than replaced with a set we could not build. Stale, still hiding.
     pub extra_unreadable: bool,
     pub conceal_unreadable: bool,
+    /// ghostpaths entries whose name an app still reads in a listing of the folder.
+    pub still_listed: Vec<String>,
 }
 
 impl Summary {
@@ -189,6 +191,10 @@ fn expand_ghost_uids(appids: &[u32], users: &[u32]) -> Vec<u32> {
 /// value. Hand-maintained, one absolute path per line, `#` comments. These are
 /// pushed as-is: the absence probe judges injected paths, and a path the Suite
 /// does not serve has nothing to probe.
+///
+/// The cloak answers calls that name the path. A listing of the folder it sits in still
+/// shows the name (`still_listed`), and for an `@name` socket `bind()` still answers that
+/// the name is taken.
 pub const EXTRA_PATHS: &str = "/data/adb/nomount/ghostpaths";
 
 /// A cloak list from disk, or `None` when the file is there and could not be read.
@@ -214,6 +220,32 @@ fn extra_paths() -> Option<Vec<String>> {
             .filter(|p| p.starts_with('/') || p.starts_with('@'))
             .collect(),
     )
+}
+
+/// Of `paths` (none of them served by a rule), the ones that exist in a folder apps can
+/// list: world-readable, or shared storage, which apps read through a group.
+pub(crate) fn still_listed<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+    mode: impl Fn(&Path) -> Option<u32>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        // `/dir/` hides what is inside, and that is what a listing of /dir shows.
+        let dir = if s.ends_with('/') { Some(p) } else { p.parent() };
+        let Some(dir) = dir.filter(|_| s.starts_with('/')) else { continue };
+        let shared = ["/sdcard", "/storage"].iter().any(|r| dir.starts_with(r));
+        if mode(p).is_some() && mode(dir).is_some_and(|m| shared || m & 0o004 != 0) {
+            out.push(s.into_owned());
+        }
+    }
+    out
+}
+
+pub(crate) fn path_mode(p: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    // The folder may be a symlink (/sdcard); the entry itself only has to exist.
+    std::fs::metadata(p).or_else(|_| std::fs::symlink_metadata(p)).ok().map(|m| m.mode())
 }
 
 pub const CONCEAL_PATH: &str = "/data/adb/nomount/uidconceal";
@@ -784,6 +816,10 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
     } else {
         match extra_paths() {
             Some(extra) => {
+                out.still_listed = still_listed(
+                    extra.iter().map(Path::new).filter(|p| !cands.iter().any(|c| c == p)),
+                    path_mode,
+                );
                 let mut paths = ghostable;
                 for e in extra {
                     if !paths.contains(&e) {
@@ -835,6 +871,15 @@ pub fn run_sync(verbose: bool) -> Result<()> {
                     s.paths, s.uids
                 );
             } else if verbose {
+                if !s.still_listed.is_empty() {
+                    println!(
+                        "nomount ghost: \u{26a0} {} ghostpaths entr{} still named in a folder \
+                         listing that apps can read: {}",
+                        s.still_listed.len(),
+                        if s.still_listed.len() == 1 { "y is" } else { "ies are" },
+                        s.still_listed.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                    );
+                }
                 println!(
                     "nomount ghost: {} of {} rule target(s) ghosted, {} uid(s)",
                     s.paths, s.candidates, s.uids
@@ -1119,6 +1164,29 @@ mod tests {
         assert!(all.len() > GHOST_MAX_UIDS, "the expansion is not pre-trimmed");
         assert_eq!(all[0], 10000, "primary-user appids lead");
         assert!(all.iter().take(many.len()).all(|u| many.contains(u)));
+    }
+
+    #[test]
+    fn still_listed_names_only_entries_in_a_folder_apps_can_list() {
+        let mode = |p: &Path| match p.to_str().unwrap() {
+            "/dev/socket" | "/data/open" | "/data/open/" => Some(0o40755),
+            "/data/local/tmp" => Some(0o40771),
+            "/sdcard" => Some(0o40770),
+            "/dev/socket/adbd" | "/data/local/tmp/su" | "/sdcard/TWRP" => Some(0o100600),
+            _ => None,
+        };
+        let paths = [
+            "/dev/socket/adbd",
+            "/dev/socket/gone",
+            "/data/local/tmp/su",
+            "/sdcard/TWRP",
+            "/data/open/",
+            "@abstract",
+        ];
+        assert_eq!(
+            still_listed(paths.iter().map(Path::new), mode),
+            ["/dev/socket/adbd", "/sdcard/TWRP", "/data/open/"]
+        );
     }
 
     #[test]

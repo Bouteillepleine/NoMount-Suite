@@ -33,9 +33,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMMON = [
     "engine_answers",
     "rules_added_erofs", "served_bytes_erofs", "served_stat_erofs", "injected_listed_erofs",
-    "injected_bytes_erofs", "maps_devino_erofs",
+    "injected_bytes_erofs", "maps_devino_erofs", "smaps_devino_erofs",
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
-    "injected_bytes_ext4", "maps_devino_ext4",
+    "injected_bytes_ext4", "maps_devino_ext4", "smaps_devino_ext4",
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
     "seek_end_erofs",
@@ -56,6 +56,7 @@ EXPECTED = {
             "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
+            "proc_pid_hidden", "rename_onto_hidden", "remove_slash_hidden",
             "flood_hidden", "mountinfo_hidden", "statmount_hidden", "open_guard_no_trunc", "map_files_hidden",
             "map_files_root_exempt", "abstract_sock_hidden"] + COMMON,
 }

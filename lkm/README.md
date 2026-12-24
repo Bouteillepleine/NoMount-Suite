@@ -226,6 +226,19 @@ even where the module copy is smaller. A directory the engine creates keeps its 
 last gave a served caller, and from the stock `i_size` for a hidden one; two served
 callers whose rules are scoped differently share that one value.
 
+**5. What the hidden-path guards leave open.** They answer the calls that name a path.
+A listing of the folder it sits in still shows the name, so a `ghostpaths` entry in a
+folder apps can list (`/dev/socket`, shared storage) reads as listed but absent;
+`nomount ghost sync` and the doctor name such entries. For an `@name` socket,
+`connect()` answers that nobody is there while `bind()` still answers that the name is
+taken. In a folder the caller can write, creating a hidden name is refused, where an
+absent one would be created. Where `inode_get_bytes()` is inlined (GKI
+6.18.32), FIOQSIZE tells a hidden caller the module file's size; the SELinux rules for
+apps refuse that ioctl.
+
+On `/proc`, the pids of a concealed app are left to `hidepid=2` where it is mounted, as
+Android does, since any other answer would single them out.
+
 ## When it is the right choice
 
 - A kernel you cannot rebuild, where in-tree is not on the table at all.
