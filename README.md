@@ -57,7 +57,8 @@ that phone, not the Suite alone.</sub>
    NoMount) and reboot. Only one can run, and the installer stops beside another.
 2. Download `00_NoMount-Module` from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest).
    It works on any kernel. It uses the engine built into a [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases)
-   OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/).
+   OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/), which
+   lacks the cloaks the builders add.
    On any other kernel it loads the engine as a module at boot (android12-5.10 to
    android17-6.18), which needs kprobes and kallsyms. Stock GKI kernels have both; some
    custom kernels drop them. Flashing a kernel with NoMount built in later needs no
@@ -111,7 +112,7 @@ to 6.18.
 | Needs | a kernel built with `CONFIG_NOMOUNT=y` | kprobes and kallsyms |
 | Engine updates | flash a rebuilt kernel | come with the Suite update, after a reboot |
 | Listed as a kernel module | no | no: it leaves `/proc/modules`, `/sys/module` and kallsyms once loaded |
-| Maps cloak misses | - | `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+| Maps cloak misses | nothing in the builders' kernels; a `hookless/` build has no cloaks | `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
 
 [`lkm/README.md`](lkm/README.md) has the details.
 

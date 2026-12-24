@@ -24,6 +24,12 @@ struct Facts {
     absorbed_from: Option<PathBuf>,
     boot_only: bool,
     app: Option<AppView>,
+    // The path asked for, when `path` is what it resolves to.
+    asked: Option<PathBuf>,
+    // Modules that ship the path and are not served, with why.
+    unserved: Vec<(String, &'static str)>,
+    // Why the guard parked the Suite, when it did.
+    parked: Option<String>,
 }
 
 struct AppView {
@@ -32,6 +38,8 @@ struct AppView {
     uid: Result<Option<u32>, String>,
     // None: the engine's hide list could not be read.
     hidden: Option<bool>,
+    // On the saved hide list.
+    saved: bool,
     // The live rules at this path. None: the engine could not be read.
     rules: Option<Vec<crate::nm::LiveRule>>,
 }
@@ -44,9 +52,52 @@ fn kind_word(k: &PlanKind) -> &'static str {
     }
 }
 
-fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
+/// Rules name the real path, so /etc/x is explained as /system/etc/x.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?);
+    (real != path).then_some(real)
+}
+
+/// Modules under `root` that ship `path` and that no pass serves.
+fn unserved_owners(
+    root: &Path,
+    path: &Path,
+    listed: &std::collections::HashSet<String>,
+) -> Vec<(String, &'static str)> {
+    let Ok(rel) = path.strip_prefix("/") else { return Vec::new() };
+    let mut out: Vec<(String, &'static str)> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let id = e.file_name().into_string().ok()?;
+            let dir = e.path();
+            let why = if dir.join("remove").exists() {
+                "it is being removed"
+            } else if dir.join("disable").exists() {
+                "the module is disabled"
+            } else if dir.join("skip_mount").exists() {
+                "the module has a skip_mount file"
+            } else if listed.contains(&id) {
+                "it is on the module skip list"
+            } else {
+                return None;
+            };
+            let ships = [dir.join(rel), dir.join("system").join(rel)]
+                .iter()
+                .any(|p| std::fs::symlink_metadata(p).is_ok());
+            ships.then_some((id, why))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn gather(asked: &Path, as_pkg: Option<&str>) -> Result<Facts> {
     let (plan, _skipped, refused) = crate::mount::collect_plan()?;
-    let (plan, collisions) = crate::mount::dedupe_by_target(plan);
+    let (plan, collisions) = crate::mount::served_plan(plan);
+    let real = if plan.iter().any(|e| e.target == asked) { None } else { real_path(asked) };
+    let path = real.as_deref().unwrap_or(asked);
     let planned = plan
         .iter()
         .find(|e: &&PlanEntry| e.target == path)
@@ -123,7 +174,14 @@ fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
         let rules = rules
             .as_ref()
             .map(|rs| rs.iter().filter(|r| r.target == path).cloned().collect());
-        AppView { name: pkg.to_string(), uid, hidden, rules }
+        let saved = crate::blocklist::read_for_report().is_ok_and(|v| {
+            v.iter().any(|e| {
+                e == pkg
+                    || matches!((crate::blocklist::resolve(e), &uid),
+                        (Ok(crate::blocklist::Resolved::Uid(a)), Ok(Some(u))) if a == crate::blocklist::appid(*u))
+            })
+        });
+        AppView { name: pkg.to_string(), uid, hidden, saved, rules }
     });
 
     Ok(Facts {
@@ -138,20 +196,38 @@ fn gather(path: &Path, as_pkg: Option<&str>) -> Result<Facts> {
         absorbed_from,
         boot_only: crate::mount::deferred_to_boot(path),
         app,
+        asked: real.is_some().then(|| asked.to_path_buf()),
+        unserved: unserved_owners(
+            Path::new("/data/adb/modules"),
+            path,
+            &crate::mount::load_blocklist(),
+        ),
+        parked: crate::mount::guard_tripped()
+            .then(|| crate::guard::park_reason(crate::guard::read_incident().as_deref())),
     })
 }
 
 fn lines(f: &Facts) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
+    if let Some(why) = &f.parked {
+        out.push(("parked", format!("the bootloop guard stopped the Suite, so nothing is served: {why}")));
+    }
+    if let Some(a) = &f.asked {
+        out.push(("path", format!("{} is {}", a.display(), f.path.display())));
+    }
     out.push((
         "plan",
         match &f.plan {
             Some((m, k, _)) if *k == "whiteout" => format!("hidden by module {m}"),
             Some((m, k, s)) => format!("{k} from {} (module {m})", s.display()),
             None if !f.refused.is_empty() => "refused".to_string(),
+            None if !f.unserved.is_empty() => "no active module ships it".to_string(),
             None => "no module ships it".to_string(),
         },
     ));
+    for (m, why) in &f.unserved {
+        out.push(("not served", format!("module {m} ships it, but {why}")));
+    }
     for (m, why) in &f.refused {
         out.push(("refused", format!("{m}: {why}")));
     }
@@ -212,7 +288,11 @@ fn app_line(
     let (Some(hidden), Some(rules)) = (a.hidden, &a.rules) else {
         return format!("{n} (uid {u}): the engine's rules or hide list could not be read");
     };
-    let who = if hidden { "is on the hide list" } else { "is not hidden" };
+    let who = match (hidden, a.saved) {
+        (true, _) => "is on the hide list",
+        (false, true) => "is on your hide list but not applied (run `nomount uid apply`)",
+        (false, false) => "is not hidden",
+    };
     let rules: Vec<&crate::nm::LiveRule> =
         rules.iter().filter(|r| r.kind != LiveKind::VirtualDir).collect();
     let Some(r) = rules.iter().find(|r| r.serves(u)) else {
@@ -309,7 +389,35 @@ mod tests {
             absorbed_from: None,
             boot_only: false,
             app: None,
+            asked: None,
+            unserved: Vec::new(),
+            parked: None,
         }
+    }
+
+    #[test]
+    fn a_module_that_ships_it_but_is_not_served_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        for (m, flag) in [("off", Some("disable")), ("skip", Some("skip_mount")), ("listed", None), ("on", None)] {
+            let dir = d.path().join(m).join("system/product/etc");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("p.conf"), "x").unwrap();
+            if let Some(f) = flag {
+                std::fs::write(d.path().join(m).join(f), "").unwrap();
+            }
+        }
+        let listed = std::iter::once("listed".to_string()).collect();
+        let got = unserved_owners(d.path(), Path::new("/product/etc/p.conf"), &listed);
+        assert_eq!(got.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["listed", "off", "skip"]);
+        assert!(unserved_owners(d.path(), Path::new("/product/etc/other"), &listed).is_empty());
+
+        let mut f = facts();
+        f.unserved = got;
+        let l = lines(&f);
+        assert_eq!(l[0].1, "no active module ships it");
+        assert!(l[2].1.contains("off") && l[2].1.contains("disabled"), "{}", l[2].1);
+        f.parked = Some("3 failed boots".into());
+        assert_eq!(lines(&f)[0].0, "parked");
     }
 
     #[test]
@@ -323,6 +431,7 @@ mod tests {
             name: "com.b".into(),
             uid: Ok(Some(10123)),
             hidden: Some(true),
+            saved: false,
             rules: None,
         });
         let l = lines(&f);
@@ -338,6 +447,7 @@ mod tests {
             name: "com.b".into(),
             uid: Ok(Some(10123)),
             hidden: Some(hidden),
+            saved: false,
             rules: Some(crate::nm::parse_list(rule)),
         };
         let line = |rule: &str, hidden: bool| app_line(&view(rule, hidden), &[], &Ok(None));
@@ -366,6 +476,7 @@ mod tests {
             name: "com.b".into(),
             uid: Ok(Some(10123)),
             hidden: Some(hidden),
+            saved: false,
             rules: Some(Vec::new()),
         };
         let all = crate::nm::parse_list("/system/etc (whiteout)\n");

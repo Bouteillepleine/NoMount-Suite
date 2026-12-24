@@ -185,6 +185,7 @@ if [ -x "$_nm" ]; then
             (umask 077; { cat /proc/sys/kernel/random/boot_id 2>/dev/null; nm_lkm_guard_lines; } \
                 > /data/adb/nomount/lkm-guards 2>/dev/null)
             cat /proc/sys/kernel/random/boot_id > /data/adb/nomount/.lkm.boot 2>/dev/null
+            echo "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $_zeng" > /data/adb/nomount/.lkm.build 2>/dev/null
             _evl=$("$_nm" v 2>/dev/null | head -n 1)
             _ev=$(printf '%s' "${_evl%% *}" | tr -dc '0-9')
         fi

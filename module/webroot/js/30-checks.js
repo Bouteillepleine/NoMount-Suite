@@ -711,7 +711,7 @@
     // A newer CLI exits 2 on drift; an older one exits 0 and only says so.
     const drift = /DRIFT|\b[1-9]\d* field\(s\) drifted/.test(txt);
     const incomplete = /^verify: incomplete/m.test(txt);
-    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete))) || !txt.trim()) toast("Verify did not run", "bad");
+    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete || /no snapshot yet/.test(txt)))) || !txt.trim()) toast("Verify did not run", "bad");
     else if (drift) toast("Drift from snapshot · see output", "bad");
     else if (incomplete) toast("Not every field was compared · see output", "");
     else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Take a snapshot first", "");
@@ -763,19 +763,24 @@
 
   // The commands a row may offer. A report from another build must not run anything else.
   const FIX_VERBS = ["public add", "module serve", "module skip"];
+  const FIX_PLAIN = ["uid apply", "guard rearm", "reload"];
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
     const verb = f && Array.isArray(f.args) ? f.args.slice(0, 2).join(" ") : "";
     const rest = verb ? f.args.slice(2) : [];
-    if (FIX_VERBS.indexOf(verb) < 0 || !rest.length) {
+    const plain = FIX_PLAIN.indexOf(verb) >= 0 && !rest.length;
+    if (!plain && (FIX_VERBS.indexOf(verb) < 0 || !rest.length)) {
       toast("This fix is no longer offered. Run the check again.", "bad");
       return;
     }
     if (f.confirm && !(await confirmAction(f.label + "?", f.confirm, f.label))) return;
     const done = busy(btn);
     markDirty();
-    const r = verb === "public add"
+    const r = plain
+      ? (verb === "uid apply" ? await nm("uid apply")
+        : verb === "guard rearm" ? await nm("guard rearm") : await nm("reload"))
+      : verb === "public add"
       ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
       : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
       : await nm("module skip " + shq(rest[0]));

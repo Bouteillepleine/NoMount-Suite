@@ -1443,13 +1443,53 @@ pub(crate) fn maps_pathname(rest: &str) -> Option<&str> {
 
 /// The `dev` and `inode` columns of a /proc/<pid>/maps row, which
 /// `maps_pathname` skips over.
-fn maps_ino(rest: &str) -> Option<u64> {
+fn maps_dev_ino(rest: &str) -> Option<(&str, u64)> {
     let mut it = rest.split_whitespace();
     it.next()?; // address range
     it.next()?; // perms
     it.next()?; // offset
-    it.next()?; // dev
-    it.next()?.parse::<u64>().ok()
+    let dev = it.next()?;
+    Some((dev, it.next()?.parse::<u64>().ok()?))
+}
+
+/// A device number the way /proc/<pid>/maps prints it.
+fn dev_text(dev: u64) -> String {
+    format!("{:02x}:{:02x}", libc::major(dev), libc::minor(dev))
+}
+
+/// The device this process's own maps shows for `path` once mapped.
+fn mapped_dev(path: &Path) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(path).ok()?;
+    let len = 4096;
+    let p = unsafe {
+        libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0)
+    };
+    if p == libc::MAP_FAILED {
+        return None;
+    }
+    let start = format!("{:x}-", p as usize);
+    let dev = fs::read_to_string("/proc/self/maps").ok().and_then(|m| {
+        let row = m.lines().find(|l| l.trim_start_matches('0').starts_with(&start))?;
+        Some(maps_dev_ino(row)?.0.to_string())
+    });
+    unsafe { libc::munmap(p, len) };
+    dev
+}
+
+/// Does a stock file beside `path`, on the same mount, map with another device than stat()
+/// gives it? False when there is none to compare with.
+fn stock_sibling_maps_elsewhere(path: &Path, ours: &HashSet<&Path>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Some(dir), Ok(me)) = (path.parent(), fs::metadata(path)) else { return false };
+    let Ok(rd) = fs::read_dir(dir) else { return false };
+    rd.filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| !ours.contains(p.as_path()))
+        .filter_map(|p| fs::symlink_metadata(&p).ok().map(|m| (p, m)))
+        .filter(|(_, m)| m.is_file() && m.len() > 0 && m.dev() == me.dev())
+        .take(4)
+        .any(|(p, m)| mapped_dev(&p).is_some_and(|d| d != dev_text(m.dev())))
 }
 
 /// `root_served`: the targets root itself is served (uid-0 rules). A uid-scoped rule is
@@ -1472,6 +1512,7 @@ fn check_maps_not_deleted(targets: &[PathBuf], root_served: &[PathBuf]) -> Check
     // another that merely extends it, which downgraded a real FAIL to "reboot to finish".
     let mut hit_paths: Vec<String> = Vec::new();
     let mut ino_leaks: Vec<String> = Vec::new();
+    let mut own_dev: Vec<String> = Vec::new();
     let mut scanned = 0u32;
     let mut unread = 0u32;
     let mut mappers = 0u32;
@@ -1504,14 +1545,15 @@ fn check_maps_not_deleted(targets: &[PathBuf], root_served: &[PathBuf]) -> Check
                 hit_paths.push(path.to_string());
                 hits.push(format!("{path} (pid {pid})"));
             }
-            // The engine rewrites the dev/ino a mapping reports, from the kernel patch
-            // hunk into show_map_vma(). If that hunk is missing from a build, maps keeps
-            // the backing file's real inode while stat() answers with the engine's - and
-            // an app reads its OWN maps with no permission at all. A `(deleted)` row is
-            // the pending-reboot case handled below, so it is left out of this compare.
+            // An app reads its OWN maps with no permission at all, so the dev:ino there has to
+            // be what a stock file shows. A `(deleted)` row is the pending-reboot case handled
+            // below, so it is left out of this compare.
             if !deleted && root_view.contains(Path::new(path)) {
-                if let (Some(mino), Ok(md)) = (maps_ino(rest), fs::metadata(path)) {
+                if let (Some((mdev, mino)), Ok(md)) = (maps_dev_ino(rest), fs::metadata(path)) {
                     use std::os::unix::fs::MetadataExt;
+                    if mdev == dev_text(md.dev()) && !own_dev.iter().any(|p| p == path) {
+                        own_dev.push(path.to_string());
+                    }
                     if mino != 0
                         && mino != md.ino()
                         && !ino_leaks.iter().any(|h| h.starts_with(path))
@@ -1541,10 +1583,35 @@ fn check_maps_not_deleted(targets: &[PathBuf], root_served: &[PathBuf]) -> Check
              the same path - no permission needed",
         )
         .meaning(
-            "A mapping still reports the module file's inode while stat() reports the \
-             engine's. On a built-in engine the kernel was built without the show_map_vma() \
-             hunk of the integration patch: rebuild it with the patch applied. On the LKM the \
-             maps spoof had no free note for it; the module logs that table pressure once.",
+            "A mapping reports another inode than stat() does for the same path. On the engine \
+             module the maps spoof had no free note for it; it logs that table pressure once.",
+        )
+        .owner("the kernel engine");
+    }
+    // Before 6.8 a stock file on overlayfs maps with its lower filesystem's device, and
+    // stat() answers with the overlay's. The show_map_vma() hunk gives a served file the same
+    // split; without it the served file shows the overlay's device in both.
+    let wrong_dev: Vec<&str> = own_dev
+        .iter()
+        .map(String::as_str)
+        .filter(|p| stock_sibling_maps_elsewhere(Path::new(p), &want))
+        .take(4)
+        .collect();
+    if !wrong_dev.is_empty() {
+        return fail(
+            N_MAPS_DELETED,
+            format!(
+                "mapped injected file(s) show the overlay's own device in /proc/<pid>/maps, \
+                 where a stock file beside them does not: {}",
+                wrong_dev.join(", ")
+            ),
+            "an app compares the device in its own /proc/self/maps with stat() of the same path, \
+             and with a stock file in the same directory - no permission needed",
+        )
+        .meaning(
+            "On a built-in engine the kernel was built without the show_map_vma() hunk of the \
+             integration patch: rebuild it with the patch applied. On the engine module the \
+             maps guard is off or had no free note.",
         )
         .owner("the kernel engine");
     }
@@ -1617,10 +1684,10 @@ fn check_maps_not_deleted(targets: &[PathBuf], root_served: &[PathBuf]) -> Check
             );
         }
     };
-    if !pending.is_empty()
-        && hit_paths
-            .iter()
-            .all(|h| pending.iter().any(|p| p.to_string_lossy() == h.as_str()))
+    let remapped = crate::pmcache::remapped();
+    if hit_paths
+        .iter()
+        .all(|h| remapped.contains(h) || pending.iter().any(|p| p.to_string_lossy() == h.as_str()))
     {
         return reboot(
             N_MAPS_DELETED,
@@ -1642,7 +1709,8 @@ fn check_maps_not_deleted(targets: &[PathBuf], root_served: &[PathBuf]) -> Check
         )
         .meaning(format!(
             "{} injected file(s) show as deleted in a running app's own memory map. Any app can \
-             read that about itself, and it names which files were swapped.",
+             read that about itself, and it names which files were swapped. Reboot; if it comes \
+             back with no rule changed since, it is an engine fault.",
             hits.len()
         ))
         .owner("the kernel engine")
@@ -1654,6 +1722,16 @@ fn hidden_uid_label(appid: u32, redact: bool) -> String {
         "a hidden app".to_string()
     } else {
         format!("uid {appid} (hidden)")
+    }
+}
+
+fn no_hidden_app() -> &'static str {
+    if crate::blocklist::read_for_report().is_ok_and(|v| !v.is_empty()) {
+        "Your hide list has apps on it, but the engine is hiding none of them, so there is \
+         nothing to test here."
+    } else {
+        "You have not hidden any apps yet, so there is nothing to test here. Hide one and this \
+         check starts running."
     }
 }
 
@@ -1730,7 +1808,7 @@ fn check_pm_apks_open_when_hidden(
         .collect();
     let Some(&appid) = blocked.first() else {
         return na(NAME, format!("{} PM-published file rule(s), but no app is hidden", apks.len()))
-            .meaning("You have not hidden any apps yet, so there is nothing to test here. Hide one and this check starts running.");
+            .meaning(no_hidden_app());
     };
     // Read the rule's SOURCE, not root's view of the target.
     //
@@ -1933,7 +2011,12 @@ fn check_engine() -> Vec<Check> {
     let version = Nm::new().version_full();
     let module = crate::mount::engine_module_loaded();
     let build_row = version.as_ref().ok().and_then(|(_, build)| {
-        engine_build_row(module, build.as_deref(), crate::mount::suite_engine_build().as_deref())
+        engine_build_row(
+            module,
+            build.as_deref(),
+            crate::mount::suite_engine_build().as_deref(),
+            crate::mount::module_loaded_for().as_deref(),
+        )
     });
     let mut rows = vec![check_engine_live(version, module)];
     rows.extend(build_row);
@@ -1952,7 +2035,14 @@ fn build_older(a: &str, b: &str) -> Option<bool> {
 
 /// A boot loads this Suite's module unless none fits the kernel or the user placed their own,
 /// so an older one is a finding as much as an older kernel engine. `None` when the builds cannot be compared, which is not a finding.
-fn engine_build_row(module: bool, build: Option<&str>, want: Option<&str>) -> Option<Check> {
+///
+/// `loaded_for` is the engine build of the Suite that loaded the module this boot.
+fn engine_build_row(
+    module: bool,
+    build: Option<&str>,
+    want: Option<&str>,
+    loaded_for: Option<&str>,
+) -> Option<Check> {
     const NAME: &str = N_ENGINE_BUILD;
     let want = want?;
     // An engine that sends no build predates the build number.
@@ -1967,6 +2057,16 @@ fn engine_build_row(module: bool, build: Option<&str>, want: Option<&str>) -> Op
     );
     if !older {
         return Some(pass(NAME, evidence));
+    }
+    if module && loaded_for != Some(want) {
+        return Some(
+            chk(NAME, Verdict::Warn, evidence)
+                .meaning(format!(
+                    "The engine module running now (build {have}) was loaded before the Suite was \
+                     updated, and a soft reboot keeps it. Do a full reboot to load build {want}."
+                ))
+                .owner("the engine module"),
+        );
     }
     if module {
         return Some(
@@ -2058,10 +2158,7 @@ fn check_xattr_agrees_when_hidden(
         .filter(|u| crate::blocklist::appid(*u) >= crate::blocklist::FIRST_APP_APPID)
         .collect();
     let Some(&appid) = blocked.first() else {
-        return na(NAME, "no app is hidden".into()).meaning(
-            "You have not hidden any apps yet, so there is nothing to test here. Hide one and \
-             this check starts running.",
-        );
+        return na(NAME, "no app is hidden".into()).meaning(no_hidden_app());
     };
     // Root's view of each target: an app that reads the same bytes on a non-public rule is
     // being served the module's file, so hiding is not reaching it.
@@ -2193,7 +2290,8 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
     } else {
         format!(" ({})", same.join(", "))
     };
-    if denied == 0 {
+    // One such file can be an unedited hosts file; more than one is worth a look.
+    if denied == 0 && served_ours < 2 {
         return unmeasured(
             NAME,
             format!(
@@ -2573,16 +2671,16 @@ mod tests {
     #[test]
     fn the_maps_inode_is_read_from_the_column_pathname_skips() {
         let plain = "7f8a00000-7f8a01000 r--p 00000000 fe:29 1234    /product/app/Foo/Foo.apk";
-        assert_eq!(maps_ino(plain), Some(1234));
+        assert_eq!(maps_dev_ino(plain).map(|x| x.1), Some(1234));
 
         // a space in the pathname must not shift the inode column
         let spaced = "7f8a00000-7f8a01000 r--p 00000000 fe:29 99  /product/app/My App/My App.apk";
-        assert_eq!(maps_ino(spaced), Some(99));
+        assert_eq!(maps_dev_ino(spaced).map(|x| x.1), Some(99));
         assert_eq!(maps_pathname(spaced), Some("/product/app/My App/My App.apk"));
 
         // an anonymous mapping reports inode 0, which the check must not compare
-        assert_eq!(maps_ino("7f8a00000-7f8a01000 rw-p 00000000 00:00 0 "), Some(0));
-        assert_eq!(maps_ino("short line"), None);
+        assert_eq!(maps_dev_ino("7f8a00000-7f8a01000 rw-p 00000000 00:00 0 "), Some(("00:00", 0)));
+        assert_eq!(maps_dev_ino("short line"), None);
     }
 
     #[test]
@@ -2632,8 +2730,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mapping_shows_the_device_maps_prints() {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(dev_text(libc::makedev(7, 1)), "07:01");
+        assert_eq!(dev_text(libc::makedev(0, 16)), "00:10");
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "x").unwrap();
+        let st = std::fs::metadata(&a).unwrap().dev();
+        assert!(mapped_dev(&a).is_some());
+        let ours: HashSet<&Path> = [a.as_path()].into();
+        assert_eq!(stock_sibling_maps_elsewhere(&a, &ours), mapped_dev(&b).unwrap() != dev_text(st));
+        let both: HashSet<&Path> = [a.as_path(), b.as_path()].into();
+        assert!(!stock_sibling_maps_elsewhere(&a, &both), "no stock file to compare with");
+    }
+
+    #[test]
     fn a_built_in_engine_older_than_the_suite_is_named() {
-        let row = |module, build, want| engine_build_row(module, build, want);
+        let row = |module, build, want| engine_build_row(module, build, want, want);
         let old = row(false, Some("1.36.14"), Some("1.36.15")).unwrap();
         assert_eq!(old.verdict, Verdict::Warn);
         assert!(old.oracle.is_none(), "no app can see this");
@@ -2642,6 +2757,10 @@ mod tests {
         let kept = row(true, Some("1.36.14"), Some("1.36.15")).unwrap();
         assert_eq!(kept.verdict, Verdict::Warn, "a module kept from before the update");
         assert!(!kept.meaning.contains("Flash a kernel"), "another kernel is not the fix");
+        for loaded_for in [None, Some("1.36.14")] {
+            let soft = engine_build_row(true, Some("1.36.14"), Some("1.36.15"), loaded_for).unwrap();
+            assert!(soft.meaning.contains("full reboot"), "{}", soft.meaning);
+        }
         for (module, build) in [(false, "1.36.15"), (false, "1.37"), (true, "1.36.15")] {
             assert_eq!(row(module, Some(build), Some("1.36.15")).unwrap().verdict, Verdict::Pass);
         }
@@ -3080,6 +3199,7 @@ mod tests {
         assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
         assert!(c.evidence.contains("2 failed to open"), "{}", c.evidence);
         assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], &[]).verdict.tag(), "UNMEASURED");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 2], &[]).verdict.tag(), "WARN");
     }
 
     #[test]

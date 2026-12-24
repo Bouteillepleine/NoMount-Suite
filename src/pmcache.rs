@@ -107,11 +107,16 @@ fn public_given(
     rom_dir_in(target, ZYGOTE_DIRS) && stock() == Some(true)
 }
 
+/// A stock font or framework file: public by default from engine 1.36.15 on.
+pub fn in_zygote_dir(target: &Path) -> bool {
+    rom_dir_in(target, ZYGOTE_DIRS)
+}
+
 const APPLIED: &str = "/data/adb/nomount/public.applied";
 
 /// public.txt as the last mount or reload pass applied it. The engine drops the flag on a
-/// rule that replaces a stock file outside the PackageManager dirs, and `nm list` cannot
-/// say which rules do, so reload compares the declaration rather than the live flag.
+/// rule that replaces a stock file outside the PackageManager dirs, so reload compares the
+/// declaration rather than the live flag.
 pub fn applied_public() -> Option<HashSet<String>> {
     fs::read_to_string(APPLIED).ok().map(|b| parse_declared(&b))
 }
@@ -391,8 +396,32 @@ pub fn pending() -> std::io::Result<Vec<PathBuf>> {
     pending_result()
 }
 
+/// Files whose rule a reload changed. A process that mapped one before then shows it as
+/// deleted until the reboot. Apart from PENDING, which the WebUI counts as system APKs.
+const REMAPPED: &str = "/data/adb/nomount/map-reboot.list";
+
+pub fn add_remapped(targets: &[PathBuf]) {
+    if targets.is_empty() {
+        return;
+    }
+    let mut all = remapped();
+    all.extend(targets.iter().filter_map(|t| t.to_str()).map(str::to_owned));
+    let mut rows: Vec<String> = all.into_iter().collect();
+    rows.sort();
+    if let Err(e) = crate::statefile::write_atomic(REMAPPED, rows.join("\n")) {
+        eprintln!("nomount: could not write {REMAPPED}: {e:#}");
+    }
+}
+
+pub fn remapped() -> HashSet<String> {
+    fs::read_to_string(REMAPPED)
+        .map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 pub fn clear_pending() {
     let _ = fs::remove_file(PENDING);
+    let _ = fs::remove_file(REMAPPED);
 }
 
 #[cfg(test)]
