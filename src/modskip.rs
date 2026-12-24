@@ -80,6 +80,13 @@ pub fn run_skip(id: &str) -> Result<()> {
                 "ok: {id} skipped - nothing from it is served after the next Reload or boot; \
                  it stays enabled and its scripts still run"
             );
+            let n = crate::absorb::absorbed_from(id);
+            if n > 0 {
+                println!(
+                    "{n} file(s) its own script mounts stay served. Disable the module to stop \
+                     them, or add {id} to absorb-skip.txt to leave its mounts alone"
+                );
+            }
         }
     }
     Ok(())

@@ -42,6 +42,38 @@ fi
 _armed=1
 nm_guard_armed || _armed=0
 
+# Before boot_completed, where Morphe's own script starts looking for nm.
+# Integrators that drive NoMount do not look here. Morphe, for one, probes
+# exactly /data/adb/modules/nomount/bin/nm, /data/adb/ksu/bin/nm and
+# /data/adb/ap/bin/nm, and gives up if none is executable -- which is why
+# "NoMount only" reported NoMount unavailable on a device that was running it.
+#
+# A symlink refreshed at every boot rather than a copy dropped at install: those
+# directories belong to the root manager and are rewritten when it updates, so a
+# copy goes quiet the first time the manager is upgraded. Never create the
+# directory (its absence means that manager is not installed) and never replace
+# a real file, which would be somebody else's nm.
+# nomount goes alongside, because the WebUI and README tell people to run it from su.
+# A link that points somewhere other than this module is another tool's and stays.
+for _nmd in /data/adb/ksu/bin /data/adb/ap/bin; do
+    [ -d "$_nmd" ] || continue
+    for _nml in "nm:$NM_BIN" "nomount:$BIN"; do
+        _nmn=${_nml%%:*}; _nmt=${_nml#*:}
+        [ -e "$_nmd/$_nmn" ] && [ ! -L "$_nmd/$_nmn" ] && continue
+        _nmcur=$(readlink "$_nmd/$_nmn" 2>/dev/null)
+        [ "$_nmcur" = "$_nmt" ] && continue
+        case "$_nmcur" in
+            ""|/data/adb/modules/meta-nomount/*|/data/adb/modules_update/meta-nomount/*) ;;
+            *) [ -e "$_nmd/$_nmn" ] && continue ;;
+        esac
+        rm -f "$_nmd/$_nmn" 2>/dev/null
+        if ln -s "$_nmt" "$_nmd/$_nmn" 2>/dev/null; then
+            nmlog "linked $_nmd/$_nmn -> $_nmt"
+        fi
+    done
+done
+unset _nmd _nml _nmn _nmt _nmcur
+
 # Only a boot that injected under an armed guard can own a crash loop before boot_completed.
 _soft=0
 [ "$_hookran" = 1 ] && [ "$_armed" = 1 ] && [ ! -e "$NMDIR/disabled" ] && _soft=1
@@ -87,37 +119,6 @@ if [ ! -e "$NMDIR/disabled" ]; then
     nm_fix_shell_tmp
     nm_delink_ksud service
 fi
-
-# Integrators that drive NoMount do not look here. Morphe, for one, probes
-# exactly /data/adb/modules/nomount/bin/nm, /data/adb/ksu/bin/nm and
-# /data/adb/ap/bin/nm, and gives up if none is executable -- which is why
-# "NoMount only" reported NoMount unavailable on a device that was running it.
-#
-# A symlink refreshed at every boot rather than a copy dropped at install: those
-# directories belong to the root manager and are rewritten when it updates, so a
-# copy goes quiet the first time the manager is upgraded. Never create the
-# directory (its absence means that manager is not installed) and never replace
-# a real file, which would be somebody else's nm.
-# nomount goes alongside, because the WebUI and README tell people to run it from su.
-# A link that points somewhere other than this module is another tool's and stays.
-for _nmd in /data/adb/ksu/bin /data/adb/ap/bin; do
-    [ -d "$_nmd" ] || continue
-    for _nml in "nm:$NM_BIN" "nomount:$BIN"; do
-        _nmn=${_nml%%:*}; _nmt=${_nml#*:}
-        [ -e "$_nmd/$_nmn" ] && [ ! -L "$_nmd/$_nmn" ] && continue
-        _nmcur=$(readlink "$_nmd/$_nmn" 2>/dev/null)
-        [ "$_nmcur" = "$_nmt" ] && continue
-        case "$_nmcur" in
-            ""|/data/adb/modules/meta-nomount/*|/data/adb/modules_update/meta-nomount/*) ;;
-            *) [ -e "$_nmd/$_nmn" ] && continue ;;
-        esac
-        rm -f "$_nmd/$_nmn" 2>/dev/null
-        if ln -s "$_nmt" "$_nmd/$_nmn" 2>/dev/null; then
-            nmlog "linked $_nmd/$_nmn -> $_nmt"
-        fi
-    done
-done
-unset _nmd _nml _nmn _nmt _nmcur
 
 _bh_dir=/data/adb/bindhosts
 _bh_ovr="$_bh_dir/mode_override.sh"
@@ -308,6 +309,23 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     fi
     _guard_count=$(cat "$NMDIR/bootcount" 2>/dev/null)
     rm -f "$NMDIR/.guard_fg"
+    # rvb-style modules bind once shared storage is up, which waits for the first unlock.
+    _unlocked=0
+    [ -d /sdcard/Android ] && _unlocked=1
+    _late_absorb() {
+        _abw=$1; shift
+        _ab2_all=$(nmto 90 "$BIN" absorb "$@" 2>&1)
+        _ab2_rc=$?
+        nmlog_absorb_notes "$_ab2_all"
+        _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)
+        if [ "$_ab2_rc" -eq 124 ]; then
+            nmlog "$_abw absorb pass timed out after 90s"
+        elif [ "$_ab2_rc" -ne 0 ]; then
+            nmlog "⚠ $_abw absorb pass FAILED (exit $_ab2_rc): $_ab2"
+        else
+            nmlog "$_abw absorb pass: $_ab2"
+        fi
+    }
     (
         sleep 45
         nm_guard_late_hold "$_guard_count" "$$"
@@ -335,17 +353,8 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         else
             nmlog "late reload pass: $(_rl_summary "$_rl2_all")"
         fi
-        _ab2_all=$(nmto 90 "$BIN" absorb --late 2>&1)
-        _ab2_rc=$?
-        nmlog_absorb_notes "$_ab2_all"
-        _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)
-        if [ "$_ab2_rc" -eq 124 ]; then
-            nmlog "late absorb pass timed out after 90s"
-        elif [ "$_ab2_rc" -ne 0 ]; then
-            nmlog "⚠ late absorb pass FAILED (exit $_ab2_rc): $_ab2"
-        else
-            nmlog "late absorb pass: $_ab2"
-        fi
+        # --late counts a bind it does not see as gone, so not before the unlock.
+        if [ "$_unlocked" = 1 ]; then _late_absorb late --late; else _late_absorb late; fi
         _late_reset
         # After the foreground's card, so this one, from the late reload's answer, is the one
         # left standing.
@@ -356,6 +365,13 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         done
         _rl_rc=$_rl2_rc
         nm_svc_card "after the late passes"
+        [ "$_unlocked" = 1 ] && exit 0
+        while [ ! -d /sdcard/Android ]; do sleep 10; done
+        for _uw in 15 45; do
+            sleep "$_uw"
+            [ -e "$NMDIR/disabled" ] && exit 0
+            if [ "$_uw" = 45 ]; then _late_absorb after-unlock --late; else _late_absorb after-unlock; fi
+        done
     ) &
     _late_owns_reset=1
 fi
