@@ -71,7 +71,7 @@ unsigned long nm_oot_lookup(const char *name)
     return addr;
 }
 
-#ifdef FMODE_FSNOTIFY_MASK
+#if defined(FMODE_FSNOTIFY_MASK) && !defined(__FMODE_NONOTIFY)
 static unsigned long nm_dont_fn, nm_alloc_fn, nm_vopen_fn;
 
 /* Not exported, so no indirect caller is promised: take a target only with a landing pad

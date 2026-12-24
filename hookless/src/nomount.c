@@ -1235,7 +1235,8 @@ static const struct file_operations *nm_nodio_fops(const struct file_operations 
  * directory counts a close (6.6+: an open too) that no syscall made (engine-tells-r2-1). */
 static struct file *nm_open_quiet(const struct path *p, int flags, const struct cred *cred)
 {
-#ifdef FMODE_FSNOTIFY_MASK
+/* 6.12.122 has the mask and still takes the open flag. */
+#if defined(FMODE_FSNOTIFY_MASK) && !defined(__FMODE_NONOTIFY)
 #ifdef NM_OOT_COMPANION_STUBS
     return nm_oot_open_quiet(p, flags, cred);
 #else
