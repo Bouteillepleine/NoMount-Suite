@@ -23,6 +23,8 @@ pub struct Fingerprint {
     blocked: String,
     consistency: String,
     served_matches_rule: String,
+    /// Which apps are hidden, as a salted hash. None before the first snapshot.
+    hidden_set: Option<String>,
     guard: String,
     mounts_foreign: Option<usize>,
     manager_umount: String,
@@ -47,6 +49,7 @@ impl Fingerprint {
             ("manager_umount", self.manager_umount.clone()),
         ]
         .into_iter()
+        .chain(self.hidden_set.clone().map(|h| ("hidden_set", h)))
         .map(|(k, v)| (k.to_string(), v))
         .collect()
     }
@@ -252,6 +255,21 @@ impl Fingerprint {
                 "There are more comparable rules than this check compares in one pass, so it \
                  stopped early. Nothing was found wrong - it did not finish looking.",
             ),
+            s if s.starts_with("replaced:") => {
+                let mut c = mk("served bytes match the rule", Verdict::Fail, s.to_string())
+                    .meaning(
+                        "The module's file was replaced after the last pass, and the engine still \
+                         serves the old one. Reload to serve the new file.",
+                    )
+                    .owner("a module updated since the last pass");
+                c.fixes.push(crate::check::Fix {
+                    label: "Reload",
+                    args: vec!["reload".into()],
+                    confirm: String::new(),
+                    reload: false,
+                });
+                c
+            }
             other => mk("served bytes match the rule", Verdict::Fail, other.to_string())
                 .meaning(
                     "A path serves content its own rule does not name. Either two rules hit one \
@@ -280,12 +298,22 @@ impl Fingerprint {
                 )
                 .owner("the state directory")
         } else {
-            mk("boot guard armed", Verdict::Fail, self.guard.clone())
-                .meaning(
-                    "The boot guard has tripped, so nothing is being injected. Delete \
-                     /data/adb/nomount/disabled once you know why, and reboot.",
-                )
-                .owner("a previous boot")
+            let mut c = mk("boot guard armed", Verdict::Fail, self.guard.clone())
+                .meaning(format!(
+                    "The boot guard has tripped, so nothing is being injected. Why: {}. Once you \
+                     know the cause, run `nomount guard rearm` and reboot.",
+                    crate::guard::park_reason(crate::guard::read_incident().as_deref())
+                ))
+                .owner("a previous boot");
+            c.fixes.push(crate::check::Fix {
+                label: "Re-arm",
+                args: vec!["guard".into(), "rearm".into()],
+                confirm: "Nothing is served until you reboot. If that boot fails, the guard parks \
+                          the Suite again."
+                    .into(),
+                reload: false,
+            });
+            c
         });
 
         out
@@ -650,6 +678,7 @@ fn drift_probe(rules: &[crate::nm::LiveRule]) -> String {
     let mut checked = 0;
     let mut bytes_checked = 0;
     let mut unreadable = 0;
+    let served = crate::rulestate::read();
     for rule in rules.iter().filter(|r| r.uid == 0 && r.source.is_some()).take(CAP) {
         let Some(source) = rule.source.as_deref() else { continue };
         let target = rule.target.as_path();
@@ -667,8 +696,12 @@ fn drift_probe(rules: &[crate::nm::LiveRule]) -> String {
         if !tm.is_file() {
             continue;
         }
+        let replaced = crate::rulestate::is_stale(&served, target, source);
         let (target, source) = (target.display(), source.display());
         checked += 1;
+        if replaced {
+            return format!("replaced:{target}(rule={source})");
+        }
         if tm.len() != sm.len() {
             return format!("drift:{target}(rule={source} size {} vs {})", tm.len(), sm.len());
         }
@@ -765,6 +798,7 @@ pub fn gather() -> Fingerprint {
         } else {
             drift_probe(&live_rules)
         },
+        hidden_set: hidden_set(&live),
         guard: guard.to_string(),
         manager_umount: match crate::manager::kernel_umount_enabled() {
             Some(true) => "on".to_string(),
@@ -774,11 +808,50 @@ pub fn gather() -> Fingerprint {
     }
 }
 
+const SALT: &str = "/data/adb/nomount/snapshot.salt";
+
+/// Appids are few enough to guess from a plain hash, and an exported report carries this one.
+fn hidden_set(live: &Result<Vec<u32>>) -> Option<String> {
+    let salt = fs::read(SALT).ok()?;
+    let Ok(live) = live else { return Some("unknown".into()) };
+    Some(hash_appids(&salt, live))
+}
+
+fn hash_appids(salt: &[u8], uids: &[u32]) -> String {
+    let mut ids: Vec<u32> = uids.iter().map(|u| crate::blocklist::appid(*u)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let bytes = salt.iter().copied().chain(ids.iter().flat_map(|i| i.to_le_bytes()));
+    // FNV-1a
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{h:016x}")
+}
+
+fn make_salt() -> std::io::Result<()> {
+    use std::io::Read;
+    if Path::new(SALT).exists() {
+        return Ok(());
+    }
+    let mut b = [0u8; 32];
+    fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    crate::statefile::write_atomic(SALT, b).map_err(std::io::Error::other)
+}
+
 pub fn run_snapshot() -> Result<()> {
+    if let Err(e) = make_salt() {
+        eprintln!("nomount: {SALT}: {e} - verify will compare only how many apps are hidden");
+    }
     let body = fingerprint_text()?;
     crate::statefile::write_atomic(SNAPSHOT, &body).context("write snapshot.txt")?;
     print!("{body}");
     println!("snapshot saved to {SNAPSHOT}");
+    let has = |l: &str| body.lines().any(|x| x == l);
+    if !has("guard=armed") || has("engine=down") {
+        println!(
+            "note: the Suite was not serving normally when this was taken, so it is not a good \
+             baseline. Take it again after a clean boot"
+        );
+    }
     for l in body.lines().filter(|l| l.split_once('=').is_some_and(|(_, v)| v == "unknown" || v.starts_with("unchecked"))) {
         println!("note: {l} was not measured here, so verify cannot compare it against this snapshot");
     }
@@ -800,7 +873,7 @@ pub fn run_verify() -> Result<()> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             println!("no snapshot yet - run `nomount snapshot` on a known-good boot first");
-            return Ok(());
+            return Err(Incomplete.into());
         }
         // A snapshot that exists but will not open is not the same as not having one. Saying
         // "no snapshot yet" invited the user to take a fresh one, which overwrites the good
@@ -1758,6 +1831,16 @@ rules=3
     }
 
     #[test]
+    fn swapping_one_hidden_app_for_another_is_drift() {
+        let h = |ids: &[u32]| hash_appids(b"salt", ids);
+        assert_eq!(h(&[10123, 10456]), h(&[10456, 10123, 1010123]), "order and users do not count");
+        assert_ne!(h(&[10123]), h(&[10456]));
+        assert_ne!(h(&[10123]), hash_appids(b"pepper", &[10123]));
+        let d = drift_lines("blocked=1\nhidden_set=aa\n", "blocked=1\nhidden_set=bb\n");
+        assert_eq!(d.len(), 1, "{d:?}");
+    }
+
+    #[test]
     fn drift_says_nothing_about_the_users_own_update() {
         let saved = "version=1.3.163\nengine=v30\nrules=257\nguard=armed\nts=1\n";
         let live = "version=1.3.173\nengine=v31\nrules=257\nguard=armed\nts=2\n";
@@ -1803,6 +1886,7 @@ rules=3
             blocked: "0".into(),
             consistency: "unchecked".into(),
             served_matches_rule: "unchecked".into(),
+            hidden_set: None,
             guard: "armed".into(),
             mounts_foreign: Some(0),
             manager_umount: "off".into(),

@@ -85,15 +85,41 @@ pub fn run_list() -> Result<()> {
         return Ok(());
     }
     let applied = crate::pmcache::applied_public();
+    let live = live_flags();
     for p in list {
-        let state = match &applied {
-            Some(a) if a.contains(&p) => "applied",
-            Some(_) => "not applied yet - Reload",
-            None => "saved",
-        };
+        let state = state_of(
+            applied.as_ref().map(|a| a.contains(&p)),
+            live.as_ref().and_then(|l| l.get(Path::new(&p)).copied()),
+        );
         println!("{p}\t{state}");
     }
     Ok(())
+}
+
+/// (public, replaces a stock file) for each live rule. None when the engine cannot say.
+fn live_flags() -> Option<std::collections::HashMap<std::path::PathBuf, (bool, bool)>> {
+    let nm = crate::nm::Nm::new();
+    let stock = nm.stock_rules()?;
+    let rules = crate::nm::parse_list(&nm.list_retry().ok()?);
+    Some(
+        rules
+            .into_iter()
+            .filter(|r| r.uid == 0 && r.kind == crate::nm::LiveKind::Inject)
+            .filter_map(|r| Some((r.public, *stock.get(&r.target)?, r.target)))
+            .map(|(p, s, t)| (t, (p, s)))
+            .collect(),
+    )
+}
+
+/// `applied`: a pass has seen this entry. `live`: (public, replaces stock) of its rule.
+fn state_of(applied: Option<bool>, live: Option<(bool, bool)>) -> &'static str {
+    match (applied, live) {
+        (_, Some((false, true))) => "stays hidden: it replaces a stock file",
+        (Some(true), Some((false, false))) => "not applied yet - reboot",
+        (Some(true), _) => "applied",
+        (Some(false), _) => "not applied yet - Reload",
+        (None, _) => "saved",
+    }
 }
 
 pub fn run_edit(paths: &[String], add: bool) -> Result<()> {
@@ -109,6 +135,13 @@ pub fn run_edit(paths: &[String], add: bool) -> Result<()> {
          they restart.",
         if add { "added" } else { "removed" }
     );
+    if add {
+        if let Some(live) = live_flags() {
+            for p in paths.iter().filter(|p| live.get(Path::new(p)) == Some(&(false, true))) {
+                println!("{p} replaces a stock file, so hidden apps keep getting the stock one");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -123,6 +156,15 @@ mod tests {
         for bad in ["", "/", "system/a", "/system/../a", "/a#b", " /a", "/a\n/b", "/a\t"] {
             assert_eq!(normalise(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_entry_the_engine_keeps_hidden_is_not_called_applied() {
+        assert_eq!(state_of(Some(true), Some((true, false))), "applied");
+        assert_eq!(state_of(Some(true), None), "applied", "no rule, or an engine that cannot say");
+        assert!(state_of(Some(true), Some((false, true))).starts_with("stays hidden"));
+        assert!(state_of(Some(true), Some((false, false))).starts_with("not applied"));
+        assert!(state_of(Some(false), Some((false, false))).ends_with("Reload"));
     }
 
     #[test]

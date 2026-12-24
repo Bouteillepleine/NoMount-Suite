@@ -62,6 +62,15 @@ pub fn engine_module_loaded() -> bool {
     !boot.trim().is_empty() && boot.trim() == mark.trim()
 }
 
+/// The engine build of the Suite that loaded the module this boot, from `.lkm.build`. None
+/// when a Suite older than the stamp loaded it.
+pub fn module_loaded_for() -> Option<String> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let mark = fs::read_to_string("/data/adb/nomount/.lkm.build").ok()?;
+    let (id, build) = mark.trim().split_once(' ')?;
+    (id == boot.trim()).then(|| build.to_string())
+}
+
 /// Where a responding engine runs. The check and `nomount version` both say it.
 pub fn engine_source_word(module: bool) -> &'static str {
     if module {
@@ -584,6 +593,7 @@ pub(crate) struct Refused {
     pub why: &'static str,
 }
 
+#[derive(Clone)]
 pub(crate) struct PlanEntry {
     pub module: String,
     pub target: PathBuf,
@@ -1224,13 +1234,23 @@ fn report_absorbed_overlap(plan: &[PlanEntry]) {
 /// An absorbed inject beats a whiteout on the same path, as `whiteout apply` already has it.
 /// Without one precedence the boot pass, reload and absorb took turns replacing each
 /// other's rule, so the path flipped between hidden and served on every pass.
+/// The plan as a pass serves it: a whiteout yields to an absorbed rule, one entry a target.
+pub(crate) fn served_plan(plan: Vec<PlanEntry>) -> (Vec<PlanEntry>, Vec<Collision>) {
+    let absorbed = crate::absorb::read_absorbed_targets().unwrap_or_default();
+    dedupe_by_target(plan.into_iter().filter(|e| !yields_to(e, &absorbed)).collect())
+}
+
+fn yields_to(e: &PlanEntry, absorbed: &HashSet<PathBuf>) -> bool {
+    e.kind == PlanKind::Whiteout && absorbed.contains(&e.target)
+}
+
 fn yield_whiteouts_to_absorbed(plan: Vec<PlanEntry>) -> Vec<PlanEntry> {
     let Ok(absorbed) = crate::absorb::read_absorbed_targets() else {
         return plan;
     };
     plan.into_iter()
         .filter(|e| {
-            let yields = e.kind == PlanKind::Whiteout && absorbed.contains(&e.target);
+            let yields = yields_to(e, &absorbed);
             if yields {
                 eprintln!(
                     "nomount: the whiteout on {} from {} yields to its absorbed rule",
@@ -1516,6 +1536,7 @@ pub fn run_reload() -> Result<()> {
     // Targets this pass could not re-apply. The engine still serves what it served before,
     // so their recorded identity has to survive -- see rulestate::write_keeping.
     let mut kept_identity: Vec<PathBuf> = Vec::new();
+    let mut remap: Vec<PathBuf> = Vec::new();
     for e in apply_order(&plan) {
         let t = e.target.as_path();
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
@@ -1563,6 +1584,7 @@ pub fn run_reload() -> Result<()> {
         };
         match r {
             Ok(_) => {
+                remap.push(e.target.clone());
                 if existed {
                     changed += 1;
                 } else {
@@ -1625,7 +1647,10 @@ pub fn run_reload() -> Result<()> {
             continue;
         }
         match nm.del_any(t) {
-            Ok(()) => removed += 1,
+            Ok(()) => {
+                removed += 1;
+                remap.push(t.clone());
+            }
             Err(why) => fails.add(t, format_args!("could not remove the stale rule: {why:#}")),
         }
     }
@@ -1704,6 +1729,7 @@ pub fn run_reload() -> Result<()> {
         &crate::absorb::live_pairs(&nm, &absorbed),
     ));
     crate::pmcache::add_pending(&pm);
+    crate::pmcache::add_remapped(&remap);
 
     // No "(gap-free)" trailer. It was printed unconditionally, next to the pass's own
     // `failed` count, so a reload that failed to apply rules still advertised itself as

@@ -415,7 +415,14 @@ nm_lkm_boot_load() {
     fi
     nm_lkm_load_best "$MODDIR/lkm"
     _lrc=$?
-    case "$_lrc" in 0|2) [ -n "$_lgid" ] && echo "$_lgid" > "$NMDIR/.lkm.boot" 2>/dev/null; nm_lkm_save_guards ;; esac
+    case "$_lrc" in
+        0|2)
+            if [ -n "$_lgid" ]; then
+                echo "$_lgid" > "$NMDIR/.lkm.boot" 2>/dev/null
+                echo "$_lgid $(sed -n 's/^engineBuild=//p' "$MODDIR/module.prop" 2>/dev/null)" > "$NMDIR/.lkm.build" 2>/dev/null
+            fi
+            nm_lkm_save_guards ;;
+    esac
     if [ "$_lrc" = 0 ] && [ "${NM_LKM_SOURCE:-}" = previous ]; then
         # The copy kept from before this update is another engine build than this zip's.
         for _zk in "$MODDIR"/lkm/nomount-*.ko; do break; done

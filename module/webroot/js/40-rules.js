@@ -345,13 +345,16 @@
     if (!rows) { box.innerHTML = '<div class="empty">Unknown: the list could not be read.</div>'; return; }
     if (!rows.length) { box.innerHTML = '<div class="empty">Nothing kept visible.</div>'; return; }
     box.innerHTML = rows.map(function (e) {
-      const pending = /^not applied/.test(e.state);
-      const tag = pending ? "not applied" : e.state === "applied" ? "applied" : "saved";
+      const pending = /^not applied/.test(e.state), atBoot = /reboot$/.test(e.state);
+      const stuck = /^stays hidden/.test(e.state);
+      const tag = stuck ? "stays hidden" : pending ? "not applied" : e.state === "applied" ? "applied" : "saved";
       return `<div class="row abrow"><span class="ab-main">` +
              `<div class="ab-path">${esc(e.path)}</div>` +
-             (pending ? `<div class="ab-why">saved, not live yet</div>` : "") + `</span>` +
-             `<span class="tag ${pending ? "info" : "vfs"}">${esc(tag)}</span>` +
-             (pending ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
+             (stuck ? `<div class="ab-why">it replaces a stock file, so hidden apps get the stock one</div>`
+               : atBoot ? `<div class="ab-why">applies at the next boot</div>`
+               : pending ? `<div class="ab-why">saved, not live yet</div>` : "") + `</span>` +
+             `<span class="tag ${pending || stuck ? "info" : "vfs"}">${esc(tag)}</span>` +
+             (pending && !atBoot ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
              `<button class="bx" title="Stop keeping it visible" aria-label="Stop keeping it visible" ` +
              `data-act="pubDel" data-nmp="${esc(e.path)}">✕</button></div>`;
     }).join("");
@@ -366,7 +369,10 @@
     else {
       const rl = await nm("reload");
       ok = rl.errno === 0;
-      msg = ok ? (verb === "add" ? "Kept visible" : "No longer kept visible") +
+      const row = ok && verb === "add" ? (await publicRows() || []).find(function (e) { return e.path === path; }) : null;
+      msg = ok && row && /^stays hidden/.test(row.state) ? "Saved, but it stays hidden: it replaces a stock file"
+               : ok && row && /reboot$/.test(row.state) ? "Saved. It applies at the next boot"
+               : ok ? (verb === "add" ? "Kept visible" : "No longer kept visible") +
                  ". Apps already running keep their view until they restart."
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }

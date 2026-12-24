@@ -4,7 +4,8 @@ This is the engine the Suite zip loads at boot on a kernel without NoMount built
 in. It is built from the same engine source as the in-tree build and serves the
 same rules. A module cannot patch the kernel's own code, though, so some of its
 cloaks reach less. If you can build your kernel, the in-tree engine avoids the
-costs below.
+costs below, as long as the build has the cloaks from `kernel_patches`: `hookless/`
+alone has none.
 
 Against the in-tree build, in short:
 

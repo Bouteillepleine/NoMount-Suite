@@ -583,8 +583,8 @@
       "<b>所有应用都能看到</b>的模块文件，包括被隐藏的应用。适用于 zygote 已映射的文件，比如 Zygisk 库：被隐藏的应用反正也会在自己的 maps 中看到它。",
     "Saved in <code>/data/adb/nomount/public.txt</code>. Changes reload the rules; apps already running keep their view until they restart.":
       "保存在 <code>/data/adb/nomount/public.txt</code> 中。更改会重新加载规则；已在运行的应用在重启前保持原来的视图。",
-    "For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which are visible already.":
-      "适用于模块新增的文件。替换原厂文件的文件会保持隐藏，<code>fonts/</code> 和 <code>framework/</code> 下的除外，它们已经可见。",
+    "For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which engine 1.36.15 or newer keeps visible already.":
+      "适用于模块新增的文件。替换原厂文件的文件会保持隐藏，<code>fonts/</code> 和 <code>framework/</code> 下的除外，1.36.15 或更新的引擎已让它们可见。",
   };
 
   const RE = [], RE_HTML = [];
