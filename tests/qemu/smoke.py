@@ -335,6 +335,8 @@ def verdict(args, lines, timed_out):
         took = "redirected at" if args.bl == 1 else "would patch"
         if not any(took in l for l in bl):
             problems.append("bl=%d did not take: no \"nomount: bl: ... %s\" line" % (args.bl, took))
+        if args.bl == 2 and args.bl_expect:
+            problems += bl_drift(bl, args.bl_expect)
         for sym in bl_promised(args.bl_like) if args.bl == 1 and args.bl_like else []:
             if not any("nomount: bl: %s redirected at" % sym in l for l in bl):
                 problems.append("bl=1: %s stayed a kprobe, but the bl=2 run would patch it" % sym)
@@ -358,6 +360,23 @@ def verdict(args, lines, timed_out):
 
 
 PKVM_UP = re.compile(r"Protected [hn]VHE mode initialized successfully")
+
+
+def bl_drift(bl, path):
+    """What a bl=2 run says about each redirect, against the reviewed list for this kernel.
+
+    bl=1 is only held to bl=2, and one scanner writes both: a scanner that finds nothing
+    leaves a kprobe in each, which works and passes. Call-site counts are the compiler's."""
+    got = {}
+    for l in bl:
+        m = re.search(r"nomount: bl: (\S+) (would patch its entry|would patch \d+ sites|stays a kprobe)", l)
+        if m:
+            got[m.group(1)] = ("entry" if m.group(2).endswith("entry") else
+                               "calls" if m.group(2).endswith("sites") else "kprobe")
+    with open(path) as f:
+        want = dict(l.split() for l in f if l.strip() and not l.startswith("#"))
+    return ["bl=2: %s is %s, %s lists %s" % (s, got.get(s, "absent"), path, want.get(s, "nothing"))
+            for s in sorted(set(got) | set(want)) if got.get(s) != want.get(s)]
 
 
 def bl_promised(log):
@@ -398,6 +417,8 @@ def main():
                     help="load the LKM with bl=1 (branch-link redirects) or bl=2 (dry run)")
     ap.add_argument("--bl-like", metavar="LOG",
                     help="with --bl 1: every redirect a bl=2 run's console LOG would patch must patch")
+    ap.add_argument("--bl-expect", metavar="FILE",
+                    help="with --bl 2, the reviewed list of redirects for this kernel (tests/qemu/bl)")
     ap.add_argument("--bl-hidden", action="store_true",
                     help="with --bl: keep hide=1, as users load it, and run the full set")
     ap.add_argument("--pkvm", action="store_true",

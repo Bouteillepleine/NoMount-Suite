@@ -443,7 +443,7 @@
     } else if (/DenyList covers\s+unknown/.test(out)) {
       note = "Package list unreadable, coverage unknown.";
     }
-    if (dflt) note += " ⚠ Global umount-by-default is on.";
+    if (dflt) note += " ⚠ Global umount-by-default is on: add apps under Hidden apps instead of following.";
     ksuPaint(on ? "on" : "off", note.trim(), on && dflt);
   }
   async function setKsuSource(state) {

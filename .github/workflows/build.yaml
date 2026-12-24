@@ -128,6 +128,9 @@ jobs:
       - name: WebUI load order
         run: node scripts/webui-loadorder.js
 
+      - name: WebUI translation coverage
+        run: node scripts/webui-i18n.js
+
       # quoting re-plants its known holes and fails if one gets through. links fails on a
       # pattern with no match outside its own file unless scripts/contract-links.baseline
       # lists it, and on a listed one that is gone.
@@ -1064,7 +1067,8 @@ jobs:
               --kmi "$KMI" --image "$CERT" --maps-rw "$rw" --log "$RUNNER_TEMP/smoke-console-rw$rw.log"
           done
 
-      # bl=2 lists what it would patch and bl=1 must patch all of it. Then the load users get,
+      # bl=2 lists what it would patch, which must match tests/qemu/bl, and bl=1 must patch all
+      # of it. Then the load users get,
       # bl=1 with the module hidden, plain and under protected KVM (EL2, kvm-arm.mode=protected),
       # where the hypervisor's sections inside the kernel image are not the kernel's to read.
       - name: Boot again with branch-link redirects
@@ -1084,7 +1088,7 @@ jobs:
           }
           # An extra row repeats a module on another kernel: the load users get is enough.
           if [ "$EXTRA" = true ]; then smoke --bl 1 --bl-hidden --log "$L-bl1-hidden.log"; exit 0; fi
-          smoke --bl 2 --log "$L-bl2.log"
+          smoke --bl 2 --bl-expect "tests/qemu/bl/$KMI$GEN.txt" --log "$L-bl2.log"
           smoke --bl 1 --bl-like "$L-bl2.log" --log "$L-bl1.log"
           smoke --bl 1 --bl-hidden --log "$L-bl1-hidden.log"
           smoke --bl 1 --bl-hidden --pkvm --log "$L-bl1-pkvm.log"

@@ -635,6 +635,7 @@ EOF
 bootload() {
 	(
 		. "$HERE/module/lib.sh"
+		sync() { :; }
 		NMDIR="$WORK/bl/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/bl/mod"
 		NM_BOOT_ID="$WORK/bl/boot_id"
 		nm_set_bin() { BIN=/bin/false; NM_BIN=/bin/false; }
@@ -668,7 +669,7 @@ check "metamount.sh loaded the module first: not called built in" \
 	"$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log" 2>/dev/null || true)" ""
 
 # The cards tell an LKM user whose module did not load to flash a kernel unless this answers.
-lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }
+lkmzip() { ( . "$HERE/module/lib.sh"; sync() { :; }; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }
 mkdir -p "$WORK/zipv/lkm"
 check "a zip carrying engine modules is told apart for the cards" "$(lkmzip)" "lkm"
 rmdir "$WORK/zipv/lkm"
@@ -707,6 +708,7 @@ check "a module's engine build is read off the file" "$(nm_lkm_build_of "$WORK/i
 boot_load() {
 	(
 		. "$HERE/module/lib.sh"
+		sync() { :; }
 		NMDIR="$WORK/b/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/b/mod"; NM_BOOT_ID="$WORK/b/boot_id"
 		NM_LKM_DEVICE_KO="$NMDIR/nomount.ko"
 		getprop() { echo arm64-v8a; }

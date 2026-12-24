@@ -746,7 +746,7 @@
   P(/^Hiding from (\d+) of (\d+) apps\.(.*)$/, (m, a, b, r) => "正在对 " + b + " 个应用中的 " + a + " 个隐藏。" + t(r));
   P(/^(\d+) of (\d+) apps listed, (\d+) hidden right now\.(.*)$/, (m, a, b, c, r) =>
     b + " 个应用中有 " + a + " 个在列表中，当前隐藏 " + c + " 个。" + t(r));
-  P(/^(.*?) ?⚠ Global umount-by-default is on\.$/, (m, a) => (a ? t(a) + " " : "") + "⚠ 全局默认卸载已开启。");
+  P(/^(.*?) ?⚠ Global umount-by-default is on: add apps under Hidden apps instead of following\.$/, (m, a) => (a ? t(a) + " " : "") + "⚠ 全局默认卸载已开启：请在“已隐藏的应用”中逐个添加，不要使用跟随。");
   P(/^(\d+) candidate\(s\)(.*)$/, (m, n, r) => n + " 个候选" + candNote(r));
   P(/^Hidden from (\d+) app\(s\)$/, "已对 $1 个应用隐藏");
   P(/^Hidden from (\d+) app\(s\), but this kernel refused the isolated-app setting$/, "已对 $1 个应用隐藏，但此内核拒绝了隔离应用设置");

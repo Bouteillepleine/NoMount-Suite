@@ -171,7 +171,7 @@ PRODUCER_FILES = files("src/*.rs", "src/**/*.rs", "module/*.sh",
                        "scripts/*.sh", "hookless/*.sh",
                        "module/webroot/*.html", "module/webroot/js/*.js",
                        "userspace/src/*.c",
-                       "hookless/src/*.c", "module/*.prop")
+                       "hookless/src/*.c", "lkm/*.c", "lkm/*.h", "module/*.prop")
 
 JS_CALL = re.compile(
     r"\.\s*(?:indexOf|includes|startsWith|endsWith|split)\s*\(\s*"

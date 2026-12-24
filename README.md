@@ -127,14 +127,17 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
   named detectors. One entry covers the app in every user and work profile.
 - Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
   profiles do nothing here until you pick **Follow** under **Hiding → Apps set to
-  “Umount modules” in KernelSU** (`nomount uid ksu on`).
+  “Umount modules” in KernelSU** (`nomount uid ksu on`). If KernelSU's "Umount modules
+  by default" is on, which is its default, Follow is refused, because it would hide from
+  nearly every app: add your apps under Hiding, or turn that setting off first.
 - The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
   SUSFS-level traces are other tools' job.
 
 ## If your phone bootloops
 
 1. Let it boot twice more. After two boots that do not finish, the third comes up
-   parked, with nothing injected. A system_server crash loop (four starts before the
+   parked, with nothing injected. Right after an install, an update or a re-arm, one
+   failed boot is enough. A system_server crash loop (four starts before the
    boot completes) parks it within that boot. On a kernel without it built in, loading
    the engine module is part of the counted boot, so a kernel that panics on it parks the same way.
    If the installer's own test load took the phone down, the next boot comes up parked.

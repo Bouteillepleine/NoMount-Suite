@@ -62,6 +62,7 @@ else
 	skip "nm parse check" "no zig"
 fi
 need "webui load order" node node scripts/webui-loadorder.js
+need "webui translations" node node scripts/webui-i18n.js
 step "contract quoting" python3 scripts/contract-sweep.py quoting
 step "contract links" python3 scripts/contract-sweep.py links
 if git rev-parse --verify -q origin/main >/dev/null; then
