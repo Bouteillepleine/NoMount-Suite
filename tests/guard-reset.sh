@@ -11,6 +11,7 @@ check() {
 	else fail=$((fail + 1)); printf '  FAIL %s\n       want=%s got=%s\n' "$1" "$3" "$2"; fi
 }
 . "$HERE/module/lib.sh"
+sync() { :; }
 NMDIR="$WORK/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/mod"; NM_BIN=/bin/false
 NM_BOOT_ID="$WORK/boot_id"; NM_GUARD_FG_WAIT=0
 mkdir -p "$MODDIR"; echo 'version=vtest' > "$MODDIR/module.prop"
