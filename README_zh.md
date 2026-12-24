@@ -87,7 +87,9 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 | 需要 | 以 `CONFIG_NOMOUNT=y` 编译的内核 | kprobes 和 kallsyms |
 | 引擎更新 | 刷入重新编译的内核 | 随 Suite 更新提供，重启后生效 |
 | 是否显示为内核模块 | 否 | 否：加载后会从 `/proc/modules`、`/sys/module` 和 kallsyms 中移除自己 |
-| maps 隐藏未覆盖 | - | `VmSize`/`statm` 统计、`map_files/` 条目、`smaps_rollup` |
+| maps 隐藏未覆盖 | 地址范围（见下文）；`hookless/` 构建不含任何隐藏 | 地址范围、`VmSize`/`statm` 统计、`map_files/` 条目、`smaps_rollup` |
+
+maps 隐藏的是库的名称，不是它占用的内存。如果某个 root 库一直加载在应用中，该应用可以用 `mmap()` 测试自己 `maps` 中的空隙，发现其中一处已被占用，并读取其中的内容。
 
 详情见 [`lkm/README.md`](lkm/README.md)（英文）。
 

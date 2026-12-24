@@ -112,7 +112,11 @@ to 6.18.
 | Needs | a kernel built with `CONFIG_NOMOUNT=y` | kprobes and kallsyms |
 | Engine updates | flash a rebuilt kernel | come with the Suite update, after a reboot |
 | Listed as a kernel module | no | no: it leaves `/proc/modules`, `/sys/module` and kallsyms once loaded |
-| Maps cloak misses | nothing in the builders' kernels; a `hookless/` build has no cloaks | `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+| Maps cloak misses | the address range (below); a `hookless/` build has no cloaks | the address range, `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+
+The maps cloak hides a library's name, not the memory it uses. If a root library stays
+loaded in an app, that app can test the gaps in its own `maps` with `mmap()`, see that
+one is in use, and read what is there.
 
 [`lkm/README.md`](lkm/README.md) has the details.
 
