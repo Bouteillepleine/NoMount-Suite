@@ -1,7 +1,7 @@
 {
  "__about": "Synthetic WebUI fixtures: hand-made, no device data. See webui-harness.py.",
  "__synthetic": true,
- "__commands": "71c09300b91a",
+ "__commands": "586d55301444",
  "abi": {
   "out": "arm64-v8a",
   "rc": 0,
