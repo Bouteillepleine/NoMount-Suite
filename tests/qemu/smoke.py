@@ -366,14 +366,14 @@ def bl_promised(log):
     return syms
 
 
-def known_issues(path, kmi=None):
+def known_issues(path, kmi=None, image=None):
     """Lines are `check [kmi ...]  # why` or `warn:<text> [kmi ...]  # why`; one that names KMIs
-    is known only on those."""
+    or certified images is known only on those."""
     names = []
     with open(path) as f:
         for l in f:
             words = l.split("#", 1)[0].split()
-            if words and (len(words) == 1 or kmi in words[1:]) and words[0] not in names:
+            if words and (len(words) == 1 or {kmi, image} & set(words[1:])) and words[0] not in names:
                 names.append(words[0])
     return names
 
@@ -398,6 +398,7 @@ def main():
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
     ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
+    ap.add_argument("--image", help="the certified GKI image booted, for the lines of tests/qemu/xfail that name one")
     ap.add_argument("--cc", default="aarch64-linux-gnu-gcc")
     ap.add_argument("--qemu", default="qemu-system-aarch64")
     # android12-5.10 (5.10.43) hangs before its first printk on -cpu max under QEMU 8.2.
@@ -405,7 +406,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--log", default="smoke-console.log")
     args = ap.parse_args()
-    known = known_issues(os.path.join(HERE, "xfail"), args.kmi)
+    known = known_issues(os.path.join(HERE, "xfail"), args.kmi, args.image or None)
     if args.xfail is None:
         args.xfail = ",".join(n for n in known if not n.startswith(WARN))
     args.xwarn = [n[len(WARN):] for n in known if n.startswith(WARN) and n != WARN and args.mode == "lkm"]

@@ -9,11 +9,11 @@ RELEASE_DIR="$PROJECT_ROOT/release"
 # How many engine modules the zip must carry. The source of truth is the
 # ko-build matrix in .github/workflows/build.yaml (android12-5.10, android13-5.10,
 # android13-5.15, android14-5.15, android14-6.1, android15-6.6, android16-6.12,
-# android17-6.18), and build.yaml asserts the same number after staging them. Both
+# android17-6.18-5, android17-6.18-6), and build.yaml asserts the same number after staging them. Both
 # have to move together; a zip built with fewer boots to nothing on a kernel without
 # NoMount built in for the KMIs it is missing, which nothing downstream can detect.
 # Override only for a local partial build, never for a release:  NM_LKM_EXPECT=3 ...
-LKM_EXPECT="${NM_LKM_EXPECT:-8}"
+LKM_EXPECT="${NM_LKM_EXPECT:-9}"
 
 CURRENT_VERSION="$(grep '^version' "$PROJECT_ROOT/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
 VERSION=""
@@ -27,7 +27,7 @@ CLEAN=false
 DEPLOY=false
 REBOOT=false
 DEPLOY_PROFILE="debug"
-# --lite: package the zip without the eight engine modules, the one a contributor
+# --lite: package the zip without the nine engine modules, the one a contributor
 # without them can build. It works only on a kernel with NoMount built in. A release
 # never uses it.
 LITE_ONLY=false

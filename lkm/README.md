@@ -13,8 +13,8 @@ Against the in-tree build, in short:
 - The maps cloak misses `VmSize`/`statm` totals, `map_files/` entries,
   `smaps_rollup` and `PROCMAP_QUERY` (point 3).
 - It needs kprobes and kallsyms.
-- It compiles on ten kernel versions; the module ships for the eight GKI KMIs,
-  each load-tested in CI.
+- It compiles on ten kernel versions; the module ships for the eight GKI KMIs, with
+  two builds on 6.18, each load-tested in CI.
 
 ## What it costs
 
@@ -92,12 +92,11 @@ registration ever fails the module logs it and carries on with paths redirected
 and maps un-spoofed, rather than failing to load.
 
 It compiles on ten kernel versions, 4.9 to 6.18 (`lkm-build.yml`), and the Suite
-zip ships it for eight GKI KMIs, 5.10 to 6.18. On a phone, the maps spoof, the xattr
+zip ships it for eight GKI KMIs, 5.10 to 6.18, with two builds on 6.18. On a phone, the maps spoof, the xattr
 guard and the self-hide were measured on an OP15 (6.12) in October. In CI the
 `lkm-smoke` job of `build.yaml` loads every shipped module with ko-loader on
 Google's own GKI build of its KMI under qemu and runs the engine checks there.
-android17-6.18 has no GKI build yet, so its module boots on a kernel built from
-the same commit, untrimmed: verified against a source build only.
+6.12 and 6.18 also boot Google's certified images of their other KMI generations.
 Those cover the load, the engine, and, from a hide-listed uid, the size guards,
 the ghost open guard and the uevent the load would send. The path guards, the
 mount filter and the pathhide guards hold no per-call instance: they are kprobe
@@ -195,8 +194,8 @@ accounting helper that has no caller). Those resolve only through ko-loader or
 names them per KMI, and CI checks each list against a pinned GKI build's
 `System.map`: a new one fails the build until it is listed, and a listed one with
 no symbol of its own there (inlined or renamed, so kallsyms has nothing to bind)
-fails too. android17-6.18 has no GKI build, and a kernel built from source exports
-everything, so its imports are checked against the KMI's symbol lists
+fails too. The android17-6.18 list is checked on a kernel built from source, which
+exports everything, so its imports are checked against the KMI's symbol lists
 (`gki/aarch64/symbols/*` at the pinned commit) instead.
 
 **4. Raw size readers.** `ioctl(fd, FIONREAD)` answers `i_size` off the file's
@@ -267,8 +266,8 @@ load". A third proves the second.
 | where | what it does | cost |
 | :--- | :--- | :--- |
 | **`.github/workflows/lkm-build.yml`** - *NoMount LKM - out-of-tree build* | compile gate across all ten kernels, on every push to `main` touching `lkm/**`, `hookless/src/**` or the workflow itself. Stops at `modules_prepare`, so there is no `Module.symvers` and modpost cannot tell an exported symbol from a missing one. Its `.ko` is not evidence of anything. Dispatchable with `only: 4.9,6.12` to run a subset. | ~10 min |
-| **the `kmi-modules` job in `.github/workflows/build.yaml`** | the eight modules that ship. The android17-6.18 row builds against the android17-6.18 KMI branch at a pinned commit (its image's own tree is the -lts branch) and ships an empty `__versions`; with no GKI 6.18 prebuilt published, `lkm-smoke` boots a stock kernel built from that same commit. One job per KMI in `ghcr.io/ylarod/ddk:<kmi>`, a digest-pinned image whose tree already has a real `Module.symvers`, so modpost checks every import against an export table - the untrimmed one; `lkm-smoke` checks them against what a stock GKI exports. The 6.18 row has no `Module.symvers` (`modules_prepare` writes none), so modpost checks nothing there; its image is the one carrying the KMI's own clang, and the row fails unless the tree keeps the per-task stack guard the GKI uses. Output is `nomount-<kmi>.ko`, staged into `module/lkm/` and packaged into the zip. | ~5 min |
-| **the `lkm-smoke` job in `.github/workflows/build.yaml`** | takes each module, ko-loader and `nm` out of the packaged zip, checks the module's imports against `lkm/kmi-imports/<kmi>.txt` and the GKI's `System.map` (6.18: the KMI's symbol lists), boots Google's GKI build of that KMI (`kernel/prebuilts/<ver>/arm64`, pinned by commit and sha256; 6.18: the `gki-src-kernel` build) under qemu, loads the module and runs `tests/qemu/smoke.py`'s checks. | ~3 min |
+| **the `kmi-modules` job in `.github/workflows/build.yaml`** | the nine modules that ship. The two android17-6.18 rows, one per KMI generation, build against that generation's KMI branch at a pinned commit (their image's own tree is the -lts branch) and ship an empty `__versions`. One job per module in `ghcr.io/ylarod/ddk:<kmi>`, a digest-pinned image whose tree already has a real `Module.symvers`, so modpost checks every import against an export table - the untrimmed one; `lkm-smoke` checks them against what a stock GKI exports. The 6.18 rows have no `Module.symvers` (`modules_prepare` writes none), so modpost checks nothing there, and they fail unless the tree keeps the per-task stack guard the GKI uses. Output is `nomount-<kmi>.ko` (6.18: `nomount-<kmi>-<gen>.ko`), staged into `module/lkm/` and packaged into the zip. | ~5 min |
+| **the `lkm-smoke` job in `.github/workflows/build.yaml`** | takes each module, ko-loader and `nm` out of the packaged zip, checks the module's imports against `lkm/kmi-imports/<kmi>.txt` and the GKI's `System.map` (6.18: the KMI's symbol lists), boots Google's GKI build of that KMI (`kernel/prebuilts/<ver>/arm64`, pinned by commit and sha256; 6.18: the `gki-src-kernel` build), plus the certified boot images of the other 6.12 and 6.18 generations, under qemu, loads the module and runs `tests/qemu/smoke.py`'s checks. | ~3 min |
 
 There is no dispatch-only "build me a loadable module" workflow. An earlier
 version of this file described one, with `kernel_repo`/`kernel_ref`/`defconfig`
@@ -291,17 +290,22 @@ symbol", or "Protected symbol" for an unsigned module on 6.6+), and every module
 has some (see `lkm/kmi-imports/`). Two checks still run first and stay in force:
 the `module_layout` CRC from the module's own `__versions` section, and on 6.6+
 the size of `struct module`. CI pins each KMI's own `module_layout` value and
-fails a module that carries another. The android16-6.12 module carries no per-symbol
-CRCs on purpose - its DDK image computes different CRCs from Google's for every
-symbol - so CI writes a `__versions` holding the KMI's `module_layout` row and
-nothing else. With every import pre-resolved, that is the only name the kernel
-looks up. An empty `__versions` loaded too, but logged "nomount: no symbol version
-for module_layout" whenever NoMount was the boot's first module without one (an
-OP15 on 6.12.69, whose `kernelsu.ko` carries CRCs). Plain `insmod` still logs that
-line once, naming the first import. The android17-6.18 module ships an empty
-`__versions` and so still logs it: the stock kernel `lkm-smoke` builds from the KMI
-commit refuses the STG's `module_layout`, so the value a 6.18 device carries is not
-known yet. Past those checks, loading is a bet on "same KMI => same
+fails a module that carries another. The android16-6.12 and android17-6.18
+modules ship an empty `__versions`, so neither CRC is checked and the first load
+logs "nomount: no symbol version for module_layout". On 6.12 the DDK image computes
+different CRCs from Google's for every symbol, and `module_layout` itself differs
+per KMI generation (5: 6.12.23 and .38, 6: 6.12.74, 7: 6.12.97), so a module
+carrying one generation's row loads on no other.
+
+**6.18 has one module per KMI generation.** The generation is the number after
+`androidNN-` in `uname -r`. Generation 6 moved `current` from `sp_el0` to
+`tpidrro_el0`, and the compiler builds that register into every function, so a
+module of the wrong generation panics the kernel; none of the checks above sees it.
+CI stamps `nomount_gen=` into those modules (`make ... NM_KMI_GEN=5`),
+`module/lkm-load.sh` inserts none whose stamp differs from the running kernel's, and
+the module's init checks that `current` is a task before doing anything else. A
+module you build for your own 6.18 kernel needs the stamp, or that kernel's exact
+release in its vermagic. Past those checks, loading is a bet on "same KMI => same
 struct layout", the GKI contract, which is why `module/lkm-load.sh` uses neither
 ko-loader nor `ksud insmod` for a module whose KMI it had to guess; such a module
 loads only on a kernel that exports everything it imports. To see what you have:

@@ -21,12 +21,6 @@ if [ -f "$_live" ]; then
         *[!0-9:]*|:*|*:) ;;
         *) [ "$_nc" -lt "$_lc" ] && ui_print "! This is OLDER than the installed ${_lv:-version} (a downgrade)" ;;
     esac
-    # A --lite build still loads a kept engine module, but nothing refreshes it after a kernel update.
-    if [ ! -d "$MODPATH/lkm" ] && [ -e /data/adb/nomount/nomount.ko.bundled ]; then
-        ui_print "! This --lite build has no engine modules: the one kept at"
-        ui_print "! /data/adb/nomount/nomount.ko still loads, but nothing"
-        ui_print "! updates it any more."
-    fi
     _bootcode=${_lc:-0}
     unset _lv _lc _nc
 fi
@@ -119,6 +113,18 @@ NM_LKM_LOADER="$MODPATH/loader"
 export NM_LKM_SAY NM_LKM_NM NM_LKM_LOADER
 # shellcheck source=module/lkm-load.sh
 [ -f "$MODPATH/lkm-load.sh" ] && . "$MODPATH/lkm-load.sh"
+# A --lite build still loads a kept engine module, but nothing refreshes it after a kernel update.
+if [ -n "${_bootcode:-}" ] && [ ! -d "$MODPATH/lkm" ] && [ -e "${NM_LKM_DEVICE_KO:=/data/adb/nomount/nomount.ko}.bundled" ]; then
+    ui_print "! This --lite build has no engine modules: the one kept at"
+    if ! command -v nm_lkm_gen_ok >/dev/null 2>&1 || (NM_LKM_SAY=:; nm_lkm_gen_ok "$NM_LKM_DEVICE_KO"); then
+        ui_print "! $NM_LKM_DEVICE_KO still loads, but nothing"
+        ui_print "! updates it any more."
+    else
+        ui_print "! $NM_LKM_DEVICE_KO was not built for this"
+        ui_print "! kernel's KMI generation and will not load. Install"
+        ui_print "! the full zip."
+    fi
+fi
 [ -f "$NM_LKM_LOADER" ] && chmod 0755 "$NM_LKM_LOADER" 2>/dev/null
 
 # Read before the probe, not after: from recovery there is no running engine to
@@ -273,6 +279,10 @@ if [ -x "$_nm" ]; then
             ui_print "! Another NoMount engine is built into this kernel, the"
             ui_print "! Suite's engine can't load beside it. Use a kernel"
             ui_print "! built without it."
+        elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
+            ui_print "! This zip has no engine module for this kernel's KMI"
+            ui_print "! generation, and another one's could crash it. Update"
+            ui_print "! the Suite, or use a kernel with NoMount built in."
         elif [ "${NM_LKM_NOMATCH:-}" = 1 ]; then
             ui_print "! This zip carries no engine module for this kernel's"
             ui_print "! KMI. Use a kernel with NoMount built in."
