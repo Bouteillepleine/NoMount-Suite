@@ -30,6 +30,7 @@
 
   async function showBootLog() {
     showTab("diag", $("nb-diag"));
+    expandCard("cardChecks");
     $("devtools").open = true;
     const box = $("bootlogbox"), out = $("bootlogout");
     out.textContent = "Reading...";
@@ -70,10 +71,14 @@
   function measuredReport(r) {
     return !!(r && Array.isArray(r.checks) && r.checks.length && r.summary);
   }
+  // Made in another boot. An unknown boot on either side is not a mismatch.
+  function otherBoot(r) {
+    return !!(r && r.boot && BOOT_ID && r.boot !== BOOT_ID);
+  }
   // A report the hero may call clean: measured, complete, with the device checks run and
   // none of them left unmeasured.
   function reportSettled(r) {
-    if (!measuredReport(r) || !ranSection(r, "device")) return false;
+    if (!measuredReport(r) || !ranSection(r, "device") || otherBoot(r)) return false;
     return r.summary.complete !== false && !((r.summary.unmeasured || 0) > 0);
   }
 
@@ -155,6 +160,11 @@
         : "<b>The bootloop guard tripped</b> <span class=\"age\">· the Suite disabled itself</span>";
       return;
     }
+    if ((!r || !r.summary) && CHECK_RUNNING) {
+      dot.className = "hl-dot";
+      txt.innerHTML = "<b>Checking now</b>";
+      return;
+    }
     if (!r || !r.summary) {
       dot.className = "hl-dot";
       txt.innerHTML = "<b>Not checked yet</b> <span class=\"age\">· tap to run a check</span>";
@@ -165,11 +175,16 @@
     const unm = s.unmeasured || 0;
     // A background re-check can swap the verdict a minute later; say one is running.
     const again = CHECK_RUNNING ? " · re-checking…" : "";
-    const age = r.ts ? ' <span class="age">· checked ' + esc(auAge(r.ts)) + again + "</span>" : "";
+    const old = otherBoot(r);
+    const age = old ? ' <span class="age">· last checked before this boot' + again + "</span>"
+      : r.ts ? ' <span class="age">· checked ' + esc(auAge(r.ts)) + again + "</span>" : "";
     if (attn > 0) {
       dot.className = "hl-dot info";
       txt.innerHTML = "<b>" + attn + (attn > 1 ? " findings" : " finding") +
                       " worth reading</b>" + age;
+    } else if (old) {
+      dot.className = "hl-dot";
+      txt.innerHTML = "<b>Not checked since the reboot</b>" + (again ? ' <span class="age">' + again + "</span>" : "");
     } else if (!ranSection(r, "device")) {
       // Grey, not blue: blue is a finding; this is a gap in what was measured.
       dot.className = "hl-dot";
@@ -202,7 +217,7 @@
     if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
     else CHECK_RUNNING = checkLoop(checkPass);
     paintHeroDot();
-    try { await CHECK_RUNNING; } finally { done(); paintHeroDot(); }
+    try { await CHECK_RUNNING; } finally { done(); renderCheck(CHECK); paintHeroDot(); }
   }
   async function checkLoop(pass) {
     try {
@@ -348,7 +363,7 @@
     if (rep && !rep.error) { CHECK = rep; forgetAbsorbScan(); }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
-    refreshStealth(); refreshStatus(); paintModuleMetric();
+    refreshStealth(); refreshStatus().then(refreshRebootNotice); paintModuleMetric();
   }
 
   const CHECK_FRESH_SECS = 60, CHECK_SAME_STATE_SECS = 900;
@@ -374,18 +389,19 @@
     if (await cachedIsFresh()) return;
     if (CHECK_RUNNING) return;
     CHECK_RUNNING = checkLoop(autoPass);
-    paintHealthLine(CHECK);
+    renderCheck(CHECK);
     paintHeroDot();
     await CHECK_RUNNING;
-    paintHealthLine(CHECK);
+    renderCheck(CHECK);
     paintHeroDot();
   }
   async function autoPass() {
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
-      }
+        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
+        refreshStatus().then(refreshRebootNotice); paintModuleMetric();
+      } else toast("Check did not run: " + ((r && r.error) || "no output"), "bad");
     } catch (e) {
     }
   }
@@ -412,6 +428,10 @@
   }
 
   async function loadCheckCache() {
+    if (!BOOT_ID) {
+      const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id")).stdout || "").trim();
+      if (/^[0-9a-f-]{36}$/.test(id)) BOOT_ID = id;
+    }
     CHECK = await readCheckCache();
     renderCheck(CHECK);
   }
@@ -428,8 +448,9 @@
     if (!r || !r.checks) {
       list.innerHTML = engineDown(r)
         ? '<div class="empty">The engine is not answering, so there is nothing to check yet. Use <b>Copy report</b> to get the details for a bug report.</div>'
+        : CHECK_RUNNING ? '<div class="empty">Checking...</div>'
         : '<div class="empty">Not checked yet. Press <b>Re-run</b>.</div>';
-      chip.textContent = engineDown(r) ? "engine down" : "not checked";
+      chip.textContent = engineDown(r) ? "engine down" : CHECK_RUNNING ? "checking" : "not checked";
       chip.className = "chip info";
       age.classList.add("u-hide");
       return;
@@ -455,6 +476,7 @@
       chip.textContent = attention.length + (attention.length > 1 ? " findings" : " finding");
       chip.className = "chip info";
     }
+    else if (otherBoot(r)) { chip.textContent = "before this boot"; chip.className = "chip"; }
     else if (!ranSection(r, "device")) { chip.textContent = "plan only"; chip.className = "chip"; }
     else if (unmeasured.length) { chip.textContent = unmeasured.length + " not measured"; chip.className = "chip"; }
     // A report with no checks at all, or no summary, has measured nothing - and this chip
@@ -589,7 +611,20 @@
     return exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
       'echo "$(getprop ro.product.marketname)|$(getprop ro.build.version.release)|' +
       '$(getprop ro.build.id)|$(uname -r)|$(uname -v)|$(getprop ro.product.model)|' +
-      '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)"');
+      '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)|' +
+      '$(if [ -d /data/adb/ap ]; then echo APatch; elif [ -d /data/adb/ksu ]; then echo KernelSU family; ' +
+      'elif [ -d /data/adb/magisk ]; then echo Magisk; fi)|' +
+      '$(/data/adb/ksud -V 2>/dev/null || /data/adb/apd -V 2>/dev/null || magisk -v 2>/dev/null)"');
+  }
+  function managerLine(name, ver) {
+    const v = String(ver || "").split("\n")[0].trim();
+    return "manager: " + (name || "unknown") + (v ? " (" + v + ")" : "");
+  }
+  function engineLine() {
+    if (CHECK.engine === null || CHECK.engine === undefined) return "engine: not responding";
+    const ev = VERSIONS && VERSIONS.ev;
+    return "engine: v" + (ev ? ev.proto : CHECK.engine) + (ev && ev.build ? " (" + ev.build + ")" : "") + ", " +
+      (ENGINE_SRC === "builtin" ? "in kernel" : ENGINE_SRC === "module" ? "as a module" : "source unknown");
   }
   function rootLine(v) {
     return "root: " + (!v || v === "?" ? "unknown (lsmod gave nothing)"
@@ -643,7 +678,10 @@
       "device: " + (p[0] || p[5] || "?") + " · Android " + (p[1] || "?") + " · " + (p[2] || "?"),
       "kernel: " + (p[3] || "?") + (p[4] ? " · " + p[4] : ""),
       rootLine(p[6]),
-      "engine: " + (CHECK.engine === null || CHECK.engine === undefined ? "not responding" : "v" + CHECK.engine),
+      engineLine(),
+      managerLine(p[7], p[8]),
+      "hidden apps: " + (HIDDEN_APPS === null || HIDDEN_APPS < 0 ? "unknown" : HIDDEN_APPS),
+      "guard: " + (((CHECK.checks || []).find(function (c) { return c.id === "boot-guard-armed"; }) || {}).evidence || "unknown"),
       "sections: " + ((CHECK.sections || []).join(", ") || "?"),
       "rules: " + (CHECK.rules === null || CHECK.rules === undefined
         ? "could not enumerate"
@@ -796,6 +834,7 @@
     RULES = null;
     PLAN_BY_MODULE = null;
     done();
+    await refreshAll();
     if (ok) runCheck(null);
   }
 
@@ -810,7 +849,7 @@
       return m ? Number(m[1]) : 0;
     };
     const apk = num("apk"), upd = num("upd");
-    const rows = CHECK && CHECK.checks
+    const rows = CHECK && CHECK.checks && !otherBoot(CHECK)
       ? CHECK.checks.filter(function (c) {
           return c.verdict === "reboot" && c.name !== "my_* changes wait for the next boot";
         }).length

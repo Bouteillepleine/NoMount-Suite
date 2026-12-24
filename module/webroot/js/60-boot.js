@@ -64,8 +64,11 @@
     const engFull = (ev && ev.build ? eng + " (" + ev.build + ")" : eng) + src;
     // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
     $("hdreng").textContent = (ev && ev.build ? eng + " · " + ev.build : eng) + src;
-    $("hdreng").title = builtin
+    const he = $("hdreng"), tip = builtin
       ? "The Suite uses the engine in your kernel. No need to reinstall it for this kernel." : "";
+    he.classList.toggle("tip", !!tip);
+    if (tip) { he.title = tip; he.tabIndex = 0; he.setAttribute("role", "button"); }
+    else ["title", "tabindex", "role"].forEach(function (a) { he.removeAttribute(a); });
     $("ver").title = staged
       ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
       : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine runs in the kernel, the Suite is this module.";
@@ -138,6 +141,7 @@
     togglePublic: (el) => togglePublic(el),
     pubAdd: (el) => pubAdd(el),
     pubDel: (el) => pubDel(el),
+    unskipModule: (el) => unskipModule(el),
     runFix: (el, ev, arg) => runFix(el, ev, arg),
     abScan: (el) => abScan(el),
     abAbsorb: (el) => abAbsorb(el),

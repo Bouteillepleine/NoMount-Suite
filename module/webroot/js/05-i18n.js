@@ -238,6 +238,14 @@
     "The bootloop guard tripped": "开机循环保护已触发",
     "· the Suite disabled itself": "· Suite 已自行停用",
     "Not checked yet": "尚未检查",
+    "Checking now": "正在检查",
+    "checking": "检查中",
+    "· re-checking…": "· 正在重新检查…",
+    "before this boot": "本次开机前",
+    "Not checked since the reboot": "重启后尚未检查",
+    "Serve again": "重新提供",
+    "Reloaded. If it has my_* files, reboot to serve them": "已重新加载。如果它有 my_* 文件，请重启以提供",
+    "skipped by you": "已被你跳过",
     "· tap to run a check": "· 点击运行检查",
     "Only your plan was checked": "只检查了你的计划",
     "· tap to check the device too": "· 点击同时检查设备",
@@ -740,7 +748,12 @@
     b + " 个应用中有 " + a + " 个在列表中，当前隐藏 " + c + " 个。" + t(r));
   P(/^(.*?) ?⚠ Global umount-by-default is on\.$/, (m, a) => (a ? t(a) + " " : "") + "⚠ 全局默认卸载已开启。");
   P(/^(\d+) candidate\(s\)(.*)$/, (m, n, r) => n + " 个候选" + candNote(r));
-  P(/^Nothing worth hiding found(.*)$/, (m, r) => "没有发现值得隐藏的应用" + candNote(r));
+  P(/^Hidden from (\d+) app\(s\)$/, "已对 $1 个应用隐藏");
+  P(/^Hidden from (\d+) app\(s\), but this kernel refused the isolated-app setting$/, "已对 $1 个应用隐藏，但此内核拒绝了隔离应用设置");
+  P(/^· last checked before this boot( · re-checking…)?$/, (m, a) => "· 上次检查在本次开机前" + (a ? " · 正在重新检查…" : ""));
+  P(/^No new candidates(.*)$/, (m, r) => "没有新的候选" + candNote(r));
+  P(/^No known detector found\. Banking apps often do not show up here: add yours by name(.*)$/, (m, r) =>
+    "没有发现已知的检测应用。银行应用往往不会出现在这里：请按名称添加" + candNote(r));
   P(/^Hide (\d+) selected$/, "隐藏选中的 $1 个");
   P(/^Candidates · (\d+)$/, "候选 · $1");
   P(/^(\d+) name\(s\) rejected by the name check$/, "$1 个名称未通过名称检查");

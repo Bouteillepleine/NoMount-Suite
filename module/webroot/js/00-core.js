@@ -24,7 +24,26 @@
   document.getElementById("banner").hidden = !!(KSU && KSU.exec);
 
   const EXEC_TIMEOUT_MS = 120000;
-  function exec(cmd, opts = {}) {
+  // Some managers hand the result back inside a javascript: URL, which decodes %xx: a %22 in
+  // a log or a crash message would end the string it is quoted in and run as script. Ask the
+  // host once, and escape every % for one that does this. No answer counts as one that does.
+  let HOST_DECODES = null;
+  async function hostDecodes() {
+    const r = await execRaw("echo %41", {});
+    const v = r.stdout.trim();
+    if (v !== "%41" && v !== "A") HOST_DECODES = null;
+    return v !== "%41";
+  }
+  function percentSafe(cmd) {
+    const esc = "/system/bin/sed 's/%/%25/g'";
+    return "{ _rc=$( { { { { (\n" + cmd + "\n); echo $? >&3; } | " + esc + " >&4; } 2>&1 | " + esc +
+           " >&5; } 3>&1 4>&6 5>&7; } ); } 6>&1 7>&2; ( exit ${_rc:-1} )";
+  }
+  async function exec(cmd, opts = {}) {
+    if (!HOST_DECODES) HOST_DECODES = hostDecodes();
+    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : cmd, opts);
+  }
+  function execRaw(cmd, opts) {
     return new Promise((resolve) => {
       if (!KSU || !KSU.exec) { resolve({ errno: -1, stdout: "", stderr: "no webui env" }); return; }
       const name = "__nmcb" + (execId++);
@@ -243,6 +262,8 @@
     if (r.errno === 0 && /^(lkm|lite)$/.test(r.stdout.trim())) ZIP_VARIANT = r.stdout.trim();
     return ZIP_VARIANT;
   }
+  // This boot's id, or null while unknown.
+  let BOOT_ID = null;
   let GUARD_TRIPPED = null;
   // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.
   let HIDDEN_APPS = null;
