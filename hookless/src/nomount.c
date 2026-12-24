@@ -2183,6 +2183,22 @@ static bool nm_erofs_emit(struct dir_context *ctx, struct nm_eemit *em, unsigned
     return false;
 }
 
+/* Where a listing with nothing left to emit ends. At or past the end erofs leaves f_pos where
+ * it was; up to 5.15 a read resumed among the last block's names only rounds it up. */
+static void nm_erofs_end(struct dir_context *ctx, const struct nm_eemit *em, unsigned int bs,
+                         loff_t end)
+{
+    u32 in;
+
+    if (em->start >= end)
+        return;
+    ctx->pos = end;
+    if (em->blk < 0 && bs && READ_ONCE(nm_erofs_blkpos)) {
+        div_u64_rem(em->start, bs, &in);
+        ctx->pos = em->start + roundup(in, NM_EROFS_DIRENT_SZ) - in;
+    }
+}
+
 /* ---- erofs-shaped listings ----------------------------------------------------------
  *
  * Every valid erofs directory is strictly byte-sorted (lookup binary-searches it), its
@@ -2286,7 +2302,7 @@ static int nm_ltail_collect(struct nomount_dir_node *d, bool skip_shadow, unsign
     return err ? -ENOMEM : 0;
 }
 
-/* Emit a sorted array erofs-shaped. At or past the end, f_pos stays where it was. */
+/* Emit a sorted array erofs-shaped. */
 static void nm_emit_lents(struct dir_context *ctx, const struct nm_lent *e, unsigned int n,
                           unsigned int blocksize)
 {
@@ -2308,8 +2324,8 @@ static void nm_emit_lents(struct dir_context *ctx, const struct nm_lent *e, unsi
             break;
         }
     }
-    if (!full && start < nm_epack_end(&pk))
-        ctx->pos = nm_epack_end(&pk);
+    if (!full)
+        nm_erofs_end(ctx, &em, blocksize, nm_epack_end(&pk));
 }
 
 static loff_t nm_lents_size(const struct nm_lent *e, unsigned int n, unsigned int blocksize)
@@ -2751,8 +2767,6 @@ static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
     struct nm_eemit em = { .start = start, .blk = -1 };
     unsigned int i, hi;
     struct nm_mlist *m;
-    bool none;
-    u32 in;
 
     if (!rl)
         return 1;
@@ -2767,18 +2781,12 @@ static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
         else
             hi = mid;
     }
-    none = i == m->n;
     for (; i < m->n; i++)
         if (!nm_erofs_emit(ctx, &em, bs, m->off[i], m->e[i].name, m->e[i].len,
                            m->e[i].ino, m->e[i].dt))
             break;
-    if (i == m->n && start < m->end) {
-        ctx->pos = m->end;
-        if (none && bs && READ_ONCE(nm_erofs_blkpos)) { /* resumed among the last block's names */
-            div_u64_rem(start, bs, &in);
-            ctx->pos = start + roundup(in, NM_EROFS_DIRENT_SZ) - in;
-        }
-    }
+    if (i == m->n)
+        nm_erofs_end(ctx, &em, bs, m->end);
     nm_mlist_put(m);
     return 0;
 }
@@ -3077,9 +3085,8 @@ static int nm_dsnap_iterate(struct file *file, struct dir_context *ctx,
         eino = nm_dirent_ino(info, name, nlen);
         if (!nm_erofs_emit(ctx, &em, blocksize, off, name, nlen, eino, dt)) { full = true; break; }
     }
-    /* At or past the end erofs leaves f_pos where it was. */
-    if (!full && start < nm_epack_end(&pk))
-        ctx->pos = nm_epack_end(&pk);
+    if (!full)
+        nm_erofs_end(ctx, &em, blocksize, nm_epack_end(&pk));
     return 0;
 }
 
