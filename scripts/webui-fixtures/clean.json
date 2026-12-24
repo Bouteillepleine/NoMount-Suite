@@ -77,6 +77,11 @@
   "rc": 0,
   "err": ""
  },
+ "modlist": {
+  "out": "example-listed\tyours · not installed",
+  "rc": 0,
+  "err": ""
+ },
  "publist": {
   "out": "/system/lib64/libexample_zygisk.so\tapplied",
   "rc": 0,

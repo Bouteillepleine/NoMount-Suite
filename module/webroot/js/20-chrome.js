@@ -111,6 +111,7 @@
       if (card) setTimeout(function () { card.scrollIntoView({ behavior: "smooth" }); }, 150);
       return;
     }
+    expandCard("cardChecks");
     if (!CHECK && !CHECK_RUNNING) runCheck(null);
   }
 

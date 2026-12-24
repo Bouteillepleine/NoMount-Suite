@@ -107,6 +107,7 @@ COMMANDS = {
     ),
     "whiteoutlist": "NM_BIN=%s/nm %s/nomount whiteout list" % (BIN, BIN),
     "publist": "NM_BIN=%s/nm %s/nomount public list" % (BIN, BIN),
+    "modlist": "NM_BIN=%s/nm %s/nomount module list" % (BIN, BIN),
     "rebootwhy": "N=/data/adb/nomount; echo apk $(/system/bin/grep -c . $N/pm-reboot.list 2>/dev/null); "
                  "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n",
     "uidksu": "NM_BIN=%s/nm %s/nomount uid ksu" % (BIN, BIN),
@@ -148,9 +149,18 @@ window.ksu = {
       }, 0);
       return;
     }
+    // Answered here: what 00-core.js asks the host, and the boot the fixtures are from.
+    var own = cmd === 'echo %41' ? '%41'
+      : cmd === '/system/bin/cat /proc/sys/kernel/random/boot_id'
+        ? ((f.stealth && /^bootid=(.*)$/m.exec(f.stealth.out)) || [])[1] || '' : null;
+    if (own !== null) {
+      setTimeout(function () { window[cbName](own ? 0 : 1, own, ''); }, 0);
+      return;
+    }
     if (has('ro.product.cpu.abi')) key = 'abi';
     else if (has('pm-reboot.list')) key = 'rebootwhy';
     else if (has('public list')) key = 'publist';
+    else if (has('module list')) key = 'modlist';
     else if (has('uid ksu')) key = 'uidksu';
     else if (has('meta-nomount/lkm ]')) key = 'variant';
     else if (has('.checkwatch.pid')) key = 'watchpid';

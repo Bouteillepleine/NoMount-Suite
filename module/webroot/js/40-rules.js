@@ -32,6 +32,12 @@
       .join("\n");
     if (!out) { box.innerHTML = '<div class="empty">No modules installed.</div>'; $("modcount").textContent = "0"; $("mMod").textContent = "0"; return; }
     const byModule = await planByModule();
+    // Ids on the module skip list: "yours" can be taken off it, "built in" cannot.
+    const skipBy = {};
+    ((await nm("module list")).stdout || "").split("\n").forEach(function (l) {
+      const m = /^([A-Za-z0-9._-]+)\t(yours|built in)\b/.exec(l);
+      if (m) skipBy[m[1]] = m[2];
+    });
     // Served means the engine holds a live rule from the module, not that the plan lists
     // files: with the engine down or the Suite parked the plan still has them.
     const dump = await ruleDump();
@@ -62,6 +68,11 @@
       if (p[1] === "suite") { label = "suite"; cls = "suite"; tip = "The NoMount Suite metamodule itself."; }
       else if (p[1] === "su") { label = "su backend"; cls = "su"; served++; planned++; tip = "Provides su; not injected by the Suite."; }
       else if (p[1] === "off") { label = "skipped"; cls = "off"; tip = "Has a disable / remove / skip_mount marker, so the Suite leaves it alone."; }
+      else if (skipBy[id]) {
+        label = skipBy[id] === "yours" ? "skipped by you" : "skipped"; cls = "off";
+        tip = skipBy[id] === "yours" ? "On your module skip list, so the Suite serves none of its files."
+                                     : "The Suite never serves this module.";
+      }
       else if (!plan) { label = "?"; cls = "off"; tip = "The plan could not be read, so what this module contributes is unknown."; }
       else if ((plan.overlay || plan.vfs) && !isLive(id)) {
         label = "not live"; cls = "info"; showCnt = true; planned++;
@@ -81,7 +92,7 @@
       // A module that contributes nothing says so in the left slot, where a file
       // count would be. As a chip it sat where `mountless` sits on every other
       // row, and the column stopped being a column.
-      const quiet = label === "skipped" || label === "nothing to inject";
+      const quiet = label === "skipped" || label === "skipped by you" || label === "nothing to inject";
       const files = (showCnt && cnt > 0)
         ? `<span class="files">${cnt} file${cnt > 1 ? "s" : ""}</span>`
         : quiet
@@ -110,11 +121,28 @@
         ? `<div class="mname">${esc(title)}</div><div class="mid">${esc(id)}</div>`
         : `<div class="mname">${esc(id)}</div>`;
       return `<div class="mrow${uns ? " unserved" : ""}">${head}${why}` +
-             `<div class="mmeta">${files}${kind}${vis}</div></div>`;
+             `<div class="mmeta">${files}${kind}${vis}` +
+             (label === "skipped by you"
+               ? `<button class="act u-btn-tight" data-act="unskipModule" data-nmm="${esc(id)}">Serve again</button>` : "") +
+             `</div></div>`;
     }).join("");
     MOD_SERVED = dump.ok ? served : -1;
     MOD_PLANNED = planned;
     paintModuleMetric();
+  }
+
+  async function unskipModule(btn) {
+    const id = btn.getAttribute("data-nmm") || "";
+    if (!/^[A-Za-z0-9._-]+$/.test(id)) return;
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("module unskip " + shq(id));
+    const rl = r.errno === 0 ? await nm("reload") : null;
+    const ok = !!rl && rl.errno === 0;
+    toast(ok ? "Served again" : rl ? "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim()) : failText(r),
+          ok ? "ok" : "bad");
+    done();
+    await refreshAll();
   }
 
   async function refreshRuleSummary() {

@@ -235,23 +235,34 @@
       paintHeroDot();
       return d.rules;
     }
-    let ships = -1, planned = -1;
+    let ships = -1, planned = -1, my = 0;
     try {
       const p = await planByModule();
-      if (p) { ships = p.expectLive; planned = p.total; }
+      if (p) {
+        ships = p.expectLive; planned = p.total;
+        my = [...p.planned].filter(function (t) { return MY_PART_RE.test(t); }).length;
+      }
     } catch (e) {  }
     if (gen !== STATUS_GEN) return d.rules;
     if (ships === 0) {
       $("substate").textContent = planned > 0
         ? "nothing to inject: this device's module content is served by real binds"
         : "nothing to inject: no module provides files";
-      heroDot("ok");
+      HERO_CLEAN = checkAttention() === 0;
+      paintHeroDot();
     } else if (ships > 0) {
       // The plan ships files and the engine holds nothing: measured, and NOT healthy. This
       // painted green while the `ships === -1` case below - where the plan could not even be
       // read - correctly painted amber, i.e. a known-bad device looked better than an
       // unknown one. Reachable from this page's own Clear rules button.
-      $("substate").textContent = "no rules: " + ships + " planned file(s) unserved, press Reload";
+      // Reload skips my_* targets, so only a reboot serves these.
+      const now = Math.max(0, ships - my);
+      PENDING_MY = Math.min(my, ships);
+      $("substate").textContent = "no rules" +
+        (now > 0 ? " · " + now + " planned file" + (now > 1 ? "s" : "") + " not served yet. Press Reload" : "") +
+        (PENDING_MY > 0 ? " · " + PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") +
+          " not served until the next boot. Reboot" : "");
+      if (PENDING_MY > 0) addAction($("substate"), "rebootDevice", "Reboot");
       heroDot("info");
     } else {
       $("substate").textContent = "no rules";

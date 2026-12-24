@@ -35,6 +35,21 @@
                                  : "Closed. They start fresh the next time you open them.", "ok");
     else toast("Could not restart: " + (((r.stderr || "").trim().split("\n")[0]) || "am failed"), "bad");
   }
+  // Package names the engine hides now, or null when that could not be read.
+  async function liveHides() {
+    const r = await nm("uid list");
+    if (r.errno !== 0) return null;
+    const out = new Set();
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const c = l.split("\t");
+      if (/(^|· )live\b/.test(c.slice(1).join("\t"))) out.add(c[0].trim());
+    });
+    return out;
+  }
+  async function offerRestartNew(before) {
+    const after = before && await liveHides();
+    if (after) offerRestart([...after].filter(function (p) { return !before.has(p); }));
+  }
   async function uidOp(op, btn) {
     // op reaches the command line unquoted, so only the two literal ops pass.
     if (op !== "block" && op !== "unblock") return;
@@ -233,11 +248,14 @@
   async function applyNow(btn) {
     const done = busy(btn, "Applying...");
     markDirty();
+    const before = await liveHides();
     const r = await nm("uid apply");
     done();
-    toast(r.errno === 0 ? ((r.stdout || "").trim().split("\n").pop() || "Applied") : failText(r),
+    const n = ((r.stdout || "").match(/\bhidden (\d+)/) || [])[1];
+    toast(r.errno === 0 ? (n ? "Hidden from " + n + " app(s)" : "Applied") : failText(r),
           r.errno === 0 ? "ok" : "bad");
     refreshBlocked();
+    if (r.errno === 0) offerRestartNew(before);
   }
   function usPickFrom(row) {
     if (!row) return;
@@ -450,7 +468,8 @@
         r = await nm("uid ksu on --force");
       }
       if (r.errno === 0) {
-        toast((r.stdout || "").replace(/^ok:/, "").trim() || "Updated", "ok");
+        toast(((r.stdout || "").replace(/^ok:/, "").trim() || "Updated") +
+              (state === "on" ? ". Restart the apps that are open" : ""), "ok");
         await refreshKsuSource();
         await refreshBlocked();
       } else {
@@ -557,6 +576,7 @@
     } else {
       usParse(r.stdout);
     }
+    const found = US.size;
     const cur = await nm("uid list");
     (cur.stdout || "").split("\n").forEach(function (l) {
       const name = l.split("\t")[0].trim();
@@ -568,7 +588,9 @@
     const note = (degraded ? " (by manifest only; the detector name list was unavailable)" : "") +
       (reused ? " (from the last scan; this one could not list packages)" : "");
     toast(
-      US.size ? `${US.size} candidate(s)${note}` : `Nothing worth hiding found${note}`,
+      US.size ? `${US.size} candidate(s)${note}`
+        : found ? `No new candidates${note}`
+        : `No known detector found. Banking apps often do not show up here: add yours by name${note}`,
       US.size ? "ok" : ""
     );
   }
@@ -674,11 +696,13 @@
   async function addGlobs(btn) {
     const done = busy(btn, "Adding...");
     markDirty();
+    const before = await liveHides();
     const r = await nm("uid preset detectors --globs");
     if (r.errno === 0) toast((r.stdout || "").replace(/^preset /, "").trim() || "Added", "ok");
     else toast("Failed: " + (r.stderr || "error"), "bad");
     done();
     refreshBlocked();
+    if (r.errno === 0) offerRestartNew(before);
   }
 
   async function unblockOne(target, btn) {
