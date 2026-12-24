@@ -177,6 +177,7 @@ pub fn run_import(file: &str, dry_run: bool, force: bool) -> Result<()> {
              itself. Remove them from {file}, or pass --force if you mean it. Nothing was written."
         );
     }
+    let _pass = if dry_run { None } else { Some(crate::mount::edit_lock()?) };
     // Every changed file is written beside its target first, so a failed write leaves none
     // of them replaced.
     let mut staged: Vec<(std::path::PathBuf, std::path::PathBuf, &str, bool)> = Vec::new();

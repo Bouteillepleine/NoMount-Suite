@@ -673,7 +673,7 @@ static long list_text(const char *dir, size_t bufsz, off_t at, char *out, size_t
 static void list_twin_check(const char *name, const char *made, const char *stock)
 {
 	static const size_t bufs[] = { 120, 1000, 32768 };
-	static const off_t at[] = { 0, 1, 12, 30, 4000, 4096, 4100, 5000, 1 << 20 };
+	static const off_t at[] = { 0, 1, 12, 30, 56, 4000, 4096, 4100, 5000, 1 << 20 };
 	static char a[65536], b[65536];
 	size_t i, j, k, l;
 

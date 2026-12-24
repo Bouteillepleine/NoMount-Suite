@@ -104,6 +104,9 @@ impl Summary {
     }
 }
 
+/// lkm/ghost.c.
+const GH_MAX_UIDS: usize = 128;
+
 const CTL_CHUNK: usize = 12 * 1024;
 
 pub(crate) fn candidates(list: &str) -> Vec<PathBuf> {
@@ -691,6 +694,16 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
         let _ = nm.ghost_ctl(&format!("{kind}-"));
         return;
     }
+    // The guards ask the engine who is hidden (nm_uid_blocked), so a uid table that ran out
+    // of slots uncloaks nobody: fill it once instead of one nm per entry on every sync.
+    if kind == 'u' && engine_keeps(&want).len() > GH_MAX_UIDS {
+        if live.is_none_or(|l| l.lines().filter(|l| l.starts_with("u ")).count() < GH_MAX_UIDS) {
+            let first = engine_keeps(&want)[..GH_MAX_UIDS].join("\n");
+            let _ = nm.ghost_ctl(&format!("u={first}"));
+        }
+        bump(out, kind, want.len());
+        return;
+    }
     let parts = chunks(&want);
     if parts.len() == 1 && nm.ghost_ctl(&format!("{kind}={}", parts[0])).is_ok() {
         bump(out, kind, want.len());
@@ -1106,6 +1119,27 @@ mod tests {
 
         super::push(&nm, 'u', &s(&["10002", "10001"]), None, &mut out);
         assert!(calls().ends_with("k g u=10002\n10001\n"), "an unreadable table pushes: {}", calls());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn more_hidden_apps_than_the_kernels_table_holds_cost_one_call() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("nm-ghost-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, log) = (d.join("nm"), d.join("log"));
+        std::fs::write(&f, format!("#!/bin/sh\necho x >> {}\n", log.display())).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = super::Nm::at(f.to_string_lossy().into_owned());
+        let calls = || std::fs::read_to_string(&log).map(|s| s.lines().count()).unwrap_or(0);
+        let uids: Vec<String> = (10_001..10_301u32).flat_map(|u| [u, u + 10_000]).map(|u| u.to_string()).collect();
+        let mut out = super::Summary::default();
+        super::push(&nm, 'u', &uids, None, &mut out);
+        assert_eq!((calls(), out.rejected_uids), (1, 0));
+        let full: String = uids.iter().step_by(2).take(super::GH_MAX_UIDS).map(|u| format!("u {u}\n")).collect();
+        super::push(&nm, 'u', &uids, Some(&full), &mut out);
+        assert_eq!((calls(), out.rejected_uids), (1, 0), "a full table is left alone");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

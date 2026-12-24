@@ -72,6 +72,7 @@ pub fn run_skip(id: &str) -> Result<()> {
         println!("ok: {id} is already skipped (built in)");
         return Ok(());
     }
+    let _pass = crate::mount::edit_lock()?;
     match edited(&read_raw()?, id, true) {
         None => println!("ok: {id} is already skipped"),
         Some(s) => {
@@ -96,6 +97,7 @@ pub fn run_unskip(id: &str) -> Result<()> {
     if BUILTIN.contains(&id) {
         bail!("{id} is on the Suite's built-in skip list, which cannot be changed");
     }
+    let _pass = crate::mount::edit_lock()?;
     match edited(&read_raw()?, id, false) {
         None => println!("ok: {id} was not skipped"),
         Some(s) => {

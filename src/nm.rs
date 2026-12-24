@@ -84,7 +84,7 @@ impl Nm {
         Self::at(bin)
     }
 
-    fn at(bin: String) -> Self {
+    pub(crate) fn at(bin: String) -> Self {
         Self { bin, stock: Default::default() }
     }
 
