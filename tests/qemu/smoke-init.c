@@ -1414,7 +1414,7 @@ static void inotify_added_check(void)
 
 /* Two names this caller sees, both stat()ed first: openat2(RESOLVE_CACHED) answers them
  * alike, an fd for O_RDONLY. EINVAL or ENOSYS for both where the kernel has no RESOLVE_CACHED. */
-static void cached_open_same(const char *check_name, const char *a, const char *b)
+static int cached_open_same(const char *check_name, const char *a, const char *b)
 {
 	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
 	char got[64];
@@ -1431,6 +1431,245 @@ static void cached_open_same(const char *check_name, const char *a, const char *
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", x, y);
 	}
 	say("%s %s errno whited-out/stock for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+	return ok;
+}
+
+static int add_public(const char *v, const char *r)
+{
+	char *argv[] = { "/bin/nm", "add", "--public", (char *)v, (char *)r, NULL };
+	char out[512];
+	int rc = run(argv, out, sizeof(out));
+
+	if (rc)
+		say("NMSMOKE INFO nm add --public %s -> rc %d: %s", v, rc, out);
+	return rc;
+}
+
+/* fn() in a child running as uid; its return value (0..255), or -1. */
+static int as_uid(uid_t uid, int (*fn)(void))
+{
+	pid_t pid = fork();
+	int st;
+
+	if (pid == 0) {
+		if (setgid(uid) || setuid(uid))
+			_exit(255);
+		_exit(fn());
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st))
+		return -1;
+	return WEXITSTATUS(st);
+}
+
+/* A public file a module adds, and the folder made for it, answer getxattr() as their stock
+ * siblings do. The module file carries a user.smoke of its own (f2fs has system.advise). */
+static int xattr_public_differs(void)
+{
+	static const char *const names[] = { "system.advise", "user.smoke", "user.fadvise", "x.y",
+					     "system.posix_acl_access", "security.capability" };
+	static const char *const pairs[][2] = {
+		{ "/o/app/Mod/Mod.apk", "/o/app/Stock/Stock.apk" }, { "/o/app/Mod", "/o/app/Stock" },
+		{ "/o/repl.bin", "/o/stock.bin" },
+		{ "/v/app/Mod/Mod.apk", "/v/app/Stock/Stock.apk" }, { "/v/app/Mod", "/v/app/Stock" },
+	};
+	char b[64];
+	size_t i, k;
+	int bad = 0;
+
+	for (i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+		for (k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+			long m = getxattr(pairs[i][0], names[k], b, sizeof(b));
+			int me = m < 0 ? errno : 0;
+			long s = getxattr(pairs[i][1], names[k], b, sizeof(b));
+			int se = s < 0 ? errno : 0;
+
+			if (m != s || me != se) {
+				bad++;
+				say("bad xattr_public uid %d %s %s: %ld/%d, stock %ld/%d", (int)getuid(),
+				    pairs[i][0], names[k], m, me, s, se);
+			}
+		}
+	return bad;
+}
+
+/* An open, read and close of a public added file raises what a stock sibling's does. */
+static void inotify_public_check(void)
+{
+	static const char *const names[] = { "Extra.apk", "Stock.apk" };
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event)))), p[64];
+	int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC), w, i, seen[2] = { 0, 0 };
+	ssize_t n;
+
+	w = inotify_add_watch(in, "/v/app/Stock", IN_OPEN | IN_ACCESS | IN_CLOSE);
+	for (i = 0; i < 2; i++) {
+		int fd;
+
+		snprintf(p, sizeof(p), "/v/app/Stock/%s", names[i]);
+		fd = open(p, O_RDONLY | O_CLOEXEC);
+		if (fd < 0 || read(fd, buf, 1) != 1)
+			say("NMSMOKE INFO read %s: %s", p, strerror(errno));
+		if (fd >= 0)
+			close(fd);
+	}
+	while (w >= 0 && (n = read(in, buf, sizeof(buf))) > 0) {
+		char *q = buf;
+
+		while (q < buf + n) {
+			struct inotify_event *ev = (struct inotify_event *)q;
+
+			for (i = 0; i < 2; i++)
+				seen[i] += ev->len && !strcmp(ev->name, names[i]);
+			q += sizeof(*ev) + ev->len;
+		}
+	}
+	check("inotify_public_added", seen[1] > 0 && seen[0] == seen[1], "events: added public %d, stock %d",
+	      seen[0], seen[1]);
+	close(in);
+}
+
+/* The hidden caller first, so its stock dentries are what the next callers find. */
+static int ovl_hidden_child(void)
+{
+	struct stat r, i, w;
+	int re = stat("/o/repl.bin", &r) ? errno : 0, ie = stat("/o/inj2.bin", &i) ? errno : 0;
+	int we = stat("/o/wo.bin", &w) ? errno : 0, bad = 0;
+
+	if (re || r.st_size != 6000 || ie != ENOENT || we || w.st_size != 6000) {
+		say("bad ovl_hidden repl %d, added %d, whited-out %d", re, ie, we);
+		bad |= 1;
+	}
+	if (!cached_open_same("cached_ovl_hidden", "/o/wo.bin", "/o/stock.bin"))
+		bad |= 2;
+	if (!cached_open_check("cached_ovl_hidden", "/o/inj2.bin", "/o/never.bin"))
+		bad |= 2;
+	if (!cached_open_check("cached_gone_hidden", "/v/etc/gone.conf", "/v/etc/never-gone.conf") ||
+	    !cached_open_check("cached_gone_hidden", "/o/gone.bin", "/o/never.bin"))
+		bad |= 4;
+	if (!cached_open_check("cached_moddir_hidden", "/v/app/Mod/nope", "/v/app/Stock/nope") ||
+	    !cached_open_check("cached_moddir_hidden", "/o/app/Mod/nope", "/o/app/Stock/nope"))
+		bad |= 8;
+	stat("/v/etc/b.conf", &w);
+	stat("/v/etc/wo/d.conf", &w);
+	return bad;
+}
+
+static int ovl_served_bad(void)
+{
+	struct stat r, i, w;
+	int re = stat("/o/repl.bin", &r) ? errno : 0, ie = stat("/o/inj2.bin", &i) ? errno : 0;
+	int we = stat("/o/wo.bin", &w) ? errno : 0;
+
+	if (!re && r.st_size == 7000 && !ie && i.st_size == 5000 && we == ENOENT)
+		return 0;
+	say("bad ovl_served uid %d: replaced %d/%lld, added %d, whited-out %d", (int)getuid(), re,
+	    re ? -1LL : (long long)r.st_size, ie, we);
+	return 1;
+}
+
+static int cleared_cached_bad(void)
+{
+	return !cached_open_same("cached_after_clear", "/v/etc/b.conf", "/v/etc/a.conf") |
+	       !cached_open_same("cached_after_clear", "/v/etc/wo/d.conf", "/v/etc/a.conf");
+}
+
+static void overlay_checks(int builtin)
+{
+	int rc, h, s1, s2, x1, x2;
+
+	if (mount("overlay", "/o", "overlay", MS_RDONLY, "lowerdir=/v/ovl:/v/ovl2")) {
+		check("ovl_hidden_first", 0, "mount overlay on /o: %s", strerror(errno));
+		return;
+	}
+	if (setxattr("/m/o/Mod.apk", "user.smoke", "1", 1, 0) || setxattr("/m/o/repl.bin", "user.smoke", "1", 1, 0))
+		say("NMSMOKE INFO setxattr user.smoke: %s", strerror(errno));
+	rc = nm("block", "10123", NULL);
+	rc |= add_public("/o/app/Mod/Mod.apk", "/m/o/Mod.apk") | add_public("/v/app/Mod/Mod.apk", "/m/o/Mod.apk");
+	rc |= add_public("/v/app/Stock/Extra.apk", "/m/o/Mod.apk");
+	rc |= nm("add", "/o/repl.bin", "/m/o/repl.bin") | nm("add", "/o/inj2.bin", "/m/o/inj.bin");
+	rc |= nm("w", "/o/wo.bin", NULL) | nm("w", "/o/gone.bin", NULL) | nm("w", "/v/etc/gone.conf", NULL);
+	rc |= nm("w", "/v/etc/b.conf", NULL) | nm("w", "/v/etc/wo", NULL);
+	/* As `nomount ghost sync` does: without the open gate the ghost guard answers a warm name. */
+	if (!builtin)
+		nm("k", "g", "p+/o/inj2.bin");
+	h = as_uid(HIDDEN_UID, ovl_hidden_child);
+	s1 = as_uid(10200, ovl_served_bad);
+	s2 = ovl_served_bad();
+	check("ovl_hidden_first", !rc && h >= 0 && !(h & 1) && !s1 && !s2,
+	      "rules rc %d, hidden %d, then an app %d, then root %d", rc, h, s1, s2);
+	check("cached_ovl_hidden", h >= 0 && !(h & 2), "see the bad line above");
+	check("cached_gone_hidden", h >= 0 && !(h & 4), "see the bad line above");
+	check("cached_moddir_hidden", h >= 0 && !(h & 8), "see the bad line above");
+	/* Served first, then hidden, then served. */
+	h = as_uid(HIDDEN_UID, ovl_hidden_child);
+	s1 = as_uid(10200, ovl_served_bad);
+	check("ovl_served_after_hidden", !h && !s1, "hidden %d, app %d", h, s1);
+	x1 = as_uid(HIDDEN_UID, xattr_public_differs);
+	x2 = as_uid(10200, xattr_public_differs);
+	check("xattr_public", !x1 && !x2, "answers unlike stock: hidden %d, app %d", x1, x2);
+	inotify_public_check();
+	nm("clear", NULL, NULL);
+	if (!builtin)
+		nm("k", "g", "p-");
+	h = as_uid(10200, cleared_cached_bad);
+	check("cached_after_clear", !h, "see the bad line above");
+	nm("unblock", "10123", NULL);
+	umount("/o");
+}
+
+/* setxattr() on a rule whose source shares the filesystem, while that is frozen and thawed:
+ * a second write count under the VFS's own never gets past the freeze. */
+static void setxattr_freeze_check(void)
+{
+	pid_t set, frz;
+	time_t end;
+	int fd, st, done = 0, i;
+
+	mkdir("/m/frz", 0755);
+	for (i = 0; i < 2; i++) {
+		fd = open(i ? "/m/frz/src" : "/m/frz/victim", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
+	}
+	if (nm("add", "/m/frz/victim", "/m/frz/src")) {
+		check("setxattr_freeze", 0, "nm add failed");
+		return;
+	}
+	end = time(NULL) + 6;
+	set = fork();
+	if (!set) {
+		for (i = 0; time(NULL) < end; i++)
+			if (setxattr("/m/frz/victim", "user.t", i & 1 ? "1" : "2", 1, 0))
+				_exit(255);
+		_exit(i > 200 ? 200 : i);
+	}
+	frz = fork();
+	if (!frz) {
+		fd = open("/m", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		for (i = 0; time(NULL) < end; i++) {
+			if (ioctl(fd, _IOWR('X', 119, int), 0))		/* FIFREEZE */
+				_exit(255);
+			ioctl(fd, _IOWR('X', 120, int), 0);		/* FITHAW */
+			usleep(2000);
+		}
+		_exit(i > 200 ? 200 : i);
+	}
+	for (i = 0; i < 400 && done < 2; i++) {
+		pid_t p = waitpid(-1, &st, WNOHANG);
+
+		if (p == set || p == frz) {
+			done++;
+			if (!WIFEXITED(st) || WEXITSTATUS(st) == 255 || WEXITSTATUS(st) == 0)
+				done = 10;
+		} else {
+			usleep(100000);
+		}
+	}
+	check("setxattr_freeze", done == 2, done < 2 ? "hung after %d s" : "a child failed (%d s)", i / 10);
+	if (done < 2) {
+		say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);
+		reboot(RB_POWER_OFF);
+	}
+	nm("del", "/m/frz/victim", NULL);
 }
 
 #define SMOKE_IOPRIO_WHO_USER	3
@@ -2031,6 +2270,8 @@ int main(void)
 	count_entries("/v/etc", "injected.conf", &hits);
 	check("clear_restores_listing", rc == 0 && hits == 0, "nm clear rc %d, injected.conf listed %d times", rc,
 	      hits);
+	overlay_checks(builtin);
+	setxattr_freeze_check();
 out:
 	say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);
 	sync();

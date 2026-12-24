@@ -64,6 +64,13 @@ static __always_inline bool nm_uid_is_isolated(unsigned int uid)
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
+/* A macro through 6.12, an enum constant on 6.18, where #ifdef is false. */
+#if defined(DCACHE_DONTCACHE) || LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+#define NM_HAVE_DONTCACHE 1
+#else
+#define NM_HAVE_DONTCACHE 0
+#endif
+
 #define NM_MODULE_VERSION "1.36.14"
 
 #define NOMOUNT_VERSION    36
