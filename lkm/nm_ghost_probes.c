@@ -69,6 +69,9 @@
 #include <linux/ptrace.h>
 #include <linux/ctype.h>
 #include <linux/ioprio.h>
+#include <linux/magic.h>
+#include <linux/proc_fs.h>
+#include <linux/pid_namespace.h>
 #include <asm/unistd.h>
 
 #include "ghost.h"
@@ -116,6 +119,47 @@ static bool nm_gp_owner_uid_concealed(kuid_t kowner)
 	return owner != from_kuid(&init_user_ns, current_uid()) && ghost_uid_concealed(owner);
 }
 
+#ifdef get_kernel_nofault
+#define NM_GP_PEEK(dst, ptr) get_kernel_nofault(dst, ptr)
+#else
+#define NM_GP_PEEK(dst, ptr) ({ (dst) = *(ptr); 0; })
+#endif
+
+/* A /proc mounted hidepid=2, as Android's is, answers for every other app's pid as if it were
+ * absent, or as a bare directory to the calls that skip that check. A different answer for the
+ * pids of a concealed uid would single them out, so the owner rule stays off there. */
+static bool nm_gp_proc_hides(struct super_block *sb)
+{
+	unsigned long magic;
+	void *info;
+	int hide, i;
+	kgid_t gid;
+	const struct group_info *gi;
+
+	if (NM_GP_PEEK(magic, &sb->s_magic) || magic != PROC_SUPER_MAGIC ||
+	    NM_GP_PEEK(info, &sb->s_fs_info) || !info)
+		return false;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	if (NM_GP_PEEK(hide, (int *)&((struct proc_fs_info *)info)->hide_pid) ||
+	    NM_GP_PEEK(gid, &((struct proc_fs_info *)info)->pid_gid))
+		return false;
+#else
+	if (NM_GP_PEEK(hide, (int *)&((struct pid_namespace *)info)->hide_pid) ||
+	    NM_GP_PEEK(gid, &((struct pid_namespace *)info)->pid_gid))
+		return false;
+#endif
+	if (hide < 2)
+		return false;
+	/* hidepid does not apply to its gid= group. */
+	if (gid_eq(current_fsgid(), gid))
+		return false;
+	gi = current_cred()->group_info;
+	for (i = 0; i < gi->ngroups; i++)
+		if (gid_eq(gi->gid[i], gid))
+			return false;
+	return true;
+}
+
 static bool nm_gp_owner_concealed(const struct path *path)
 {
 	struct inode *inode;
@@ -126,7 +170,7 @@ static bool nm_gp_owner_concealed(const struct path *path)
 		return false;
 
 	inode = d_backing_inode(path->dentry);
-	return inode && nm_gp_owner_uid_concealed(inode->i_uid);
+	return inode && nm_gp_owner_uid_concealed(inode->i_uid) && !nm_gp_proc_hides(inode->i_sb);
 }
 
 struct nm_gp_ctx {
@@ -631,11 +675,13 @@ static void nm_gp_ndi_vote(const struct nm_gp_open_ctx *ctx, const struct file *
 static bool nm_gp_inode_concealed(const struct inode *inode)
 {
 #ifdef get_kernel_nofault
+	struct super_block *sb;
 	kuid_t owner;
 
-	if (!inode || get_kernel_nofault(owner, &inode->i_uid))
+	if (!inode || get_kernel_nofault(owner, &inode->i_uid) ||
+	    get_kernel_nofault(sb, &inode->i_sb))
 		return false;
-	return nm_gp_owner_uid_concealed(owner);
+	return nm_gp_owner_uid_concealed(owner) && !nm_gp_proc_hides(sb);
 #else
 	return false;
 #endif
@@ -684,6 +730,13 @@ static bool nm_gp_walk_stopped_short(const struct nm_gp_open_ctx *ctx)
 	return end < nlen && !ghost_hidden_prefix(name, at - name + last->len);
 }
 
+static bool nm_gp_ends_slash(const char *name)
+{
+	size_t n = name ? strnlen(name, PATH_MAX) : 0;
+
+	return n && name[n - 1] == '/';
+}
+
 /* What a failed open of a hidden object answers: what the same call gets with the object
  * absent. That is ENOENT, except under O_CREAT, where an absent name is made or refused by
  * its directory: EACCES and EROFS pass, and a failure that found the object (O_EXCL, a
@@ -697,6 +750,9 @@ static long nm_gp_fail_answer(const struct nm_gp_open_ctx *ctx, long err,
 		return -ENOENT;
 	if (err == -EACCES || err == -EROFS)
 		return err;
+	/* O_CREAT of a name ending in '/' is EISDIR before the name is looked up. */
+	if (err == -EISDIR && nm_gp_ends_slash(ctx->name))
+		return ghost_hidden_parent(ctx->name) || nm_gp_inode_concealed(inode) ? -ENOENT : err;
 	if ((err != -EEXIST && err != -EISDIR && err != -ELOOP) || ghost_hidden_parent(ctx->name))
 		return -ENOENT;
 	return nm_gp_inode_ro(inode) ? -EROFS : -EACCES;
@@ -1325,12 +1381,64 @@ static bool nm_gp_last_dot(const char *name)
 	return (n - s == 1 || n - s == 2) && name[s] == '.' && name[n - 1] == '.';
 }
 
+static char *nm_gp_prefix(const char *name, size_t n)
+{
+	char *buf = kmalloc(n + 1, GFP_KERNEL);
+
+	if (buf) {
+		memcpy(buf, name, n);
+		buf[n] = '\0';
+	}
+	return buf;
+}
+
+/* Is the directory holding name's last component hidden, or stopped at something that is? */
+static bool nm_gp_dir_hidden(int dfd, const char *name)
+{
+	size_t n = strnlen(name, PATH_MAX);
+	bool hidden;
+	char *buf;
+
+	while (n && name[n - 1] == '/')
+		n--;
+	while (n && name[n - 1] != '/')
+		n--;
+	if (!n)
+		return false;
+	buf = nm_gp_prefix(name, n);
+	if (!buf)
+		return false;
+	hidden = nm_gp_stop_hidden(dfd, buf, NULL, LOOKUP_FOLLOW);
+	kfree(buf);
+	return hidden;
+}
+
+/* The final component itself, as these calls look it up: "file/" is ENOTDIR to a lookup, and
+ * "link/" would follow. */
+static int nm_gp_last_lookup(int dfd, const char *name, struct path *p)
+{
+	size_t n = strnlen(name, PATH_MAX), len = n;
+	char *buf;
+	int err;
+
+	while (n > 1 && name[n - 1] == '/')
+		n--;
+	if (n == len)
+		return nm_gp_raw_lookup(dfd, name, 0, NULL, p);
+	buf = nm_gp_prefix(name, n);
+	if (!buf)
+		return -ENOMEM;
+	err = nm_gp_raw_lookup(dfd, buf, 0, NULL, p);
+	kfree(buf);
+	return err;
+}
+
 /* A name to unlink, rmdir or rename away. 0: nothing on it is hidden. -ENOENT: stock would
  * not reach its directory. 1: the directory is visible; *ro says if it is read-only. */
 static int nm_gp_gone(int dfd, const char *name, bool *ro)
 {
 	struct path p;
-	int r = 0, err = nm_gp_raw_lookup(dfd, name, 0, NULL, &p);
+	int r = 0, err = nm_gp_last_lookup(dfd, name, &p);
 
 	if (err)
 		return nm_gp_found_err(err) && nm_gp_stop_hidden(dfd, name, NULL, 0) ? -ENOENT : 0;
@@ -1598,28 +1706,64 @@ static bool nm_gp_rename_flags_ok(unsigned int flags)
 	       !((flags & (RENAME_NOREPLACE | RENAME_WHITEOUT)) && (flags & RENAME_EXCHANGE));
 }
 
+/* renameat2() tells whether the new name exists before it checks any permission. EXCHANGE
+ * onto a hidden one sets *r to 2: an absent name takes its place and can only fail. For
+ * NOREPLACE that could make a stray file, so what EEXIST becomes is returned instead. */
+static int nm_gp_rename_onto(int olddfd, const char *old, int newdfd, const char *new,
+			     unsigned int flags, int *r)
+{
+	bool ro = false, dir;
+	struct path p;
+	int g;
+
+	if (!(flags & (RENAME_NOREPLACE | RENAME_EXCHANGE)))
+		return 0;
+	g = nm_gp_gone(newdfd, new, &ro);
+	if (!g)
+		return 0;
+	if (flags & RENAME_EXCHANGE) {
+		*r = g < 0 ? g : 2;
+		return 0;
+	}
+	if (g < 0)
+		return g;
+	if (nm_gp_ends_slash(old) || nm_gp_ends_slash(new)) {
+		if (nm_gp_last_lookup(olddfd, old, &p))
+			return -EACCES;
+		dir = d_is_dir(p.dentry);
+		path_put(&p);
+		if (!dir)
+			return -ENOTDIR;
+	}
+	return ro ? -EROFS : -EACCES;
+}
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-/* Kernel copies stand in for the user's two names when the old one is hidden. */
+/* Kernel copies stand in for the user's two names when either is hidden. */
 static int nm_gp_rename_user(int olddfd, const char __user *from, int newdfd,
 			     const char __user *to, unsigned int flags)
 {
 	char *old = nm_gp_rename_flags_ok(flags) ? nm_gp_ucopy(from) : NULL;
-	char *new = NULL, *fake = NULL;
+	char *new = old ? nm_gp_ucopy(to) : NULL;
+	char *fake = NULL, *fake_new = NULL;
 	bool ro = false;
 	mm_segment_t fs;
-	int r = old ? nm_gp_gone(olddfd, old, &ro) : 0;
+	int r = new ? nm_gp_gone(olddfd, old, &ro) : 0;
+	int exist = r || !new ? 0 : nm_gp_rename_onto(olddfd, old, newdfd, new, flags, &r);
 
 	if (r == 1) {
-		new = nm_gp_ucopy(to);
-		fake = new ? nm_gp_absent_str(old) : NULL;
-		r = new && !fake ? -ENOENT : 0;
+		fake = nm_gp_absent_str(old);
+		r = fake ? 0 : -ENOENT;
+	} else if (r == 2) {
+		fake_new = nm_gp_absent_str(new);
+		r = fake_new ? 0 : -ENOENT;
 	}
-	if (fake) {
+	if (fake || fake_new) {
 		fs = get_fs();
 		set_fs(KERNEL_DS);
 		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
-				    (unsigned long)fake, (unsigned long)(long)newdfd,
-				    (unsigned long)new, flags);
+				    (unsigned long)(fake ? fake : old), (unsigned long)(long)newdfd,
+				    (unsigned long)(fake_new ? fake_new : new), flags);
 		set_fs(fs);
 	} else if (!r) {
 		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
@@ -1629,6 +1773,9 @@ static int nm_gp_rename_user(int olddfd, const char __user *from, int newdfd,
 	kfree(old);
 	kfree(new);
 	kfree(fake);
+	kfree(fake_new);
+	if (exist && r == -EEXIST)
+		r = exist;
 	return r;
 }
 #endif
@@ -1638,9 +1785,9 @@ static int nm_gp_rename_user(int olddfd, const char __user *from, int newdfd,
 static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct filename *to,
 			   unsigned int flags)
 {
-	struct filename *fake;
+	struct filename *fake, **swap;
 	bool ro = false;
-	int r = 0;
+	int r = 0, exist = 0;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
 	if (nm_gp_rd_user(&nm_gp_rd_rename)) {
@@ -1652,12 +1799,16 @@ static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct
 #endif
 	if (!IS_ERR_OR_NULL(from) && NM_GP_KNAME(from) && nm_gp_rename_flags_ok(flags))
 		r = nm_gp_gone(olddfd, from->name, &ro);
-	if (r == 1) {
-		fake = nm_gp_absent_name(from->name);
+	if (!r && !IS_ERR_OR_NULL(from) && NM_GP_KNAME(from) && !IS_ERR_OR_NULL(to) &&
+	    NM_GP_KNAME(to) && nm_gp_rename_flags_ok(flags))
+		exist = nm_gp_rename_onto(olddfd, from->name, newdfd, to->name, flags, &r);
+	if (r > 0) {
+		swap = r == 1 ? &from : &to;
+		fake = nm_gp_absent_name((*swap)->name);
 		r = IS_ERR_OR_NULL(fake) ? -ENOENT : 0;
 		if (!r) {
-			nm_gp_putname(from);
-			from = fake;
+			nm_gp_putname(*swap);
+			*swap = fake;
 		}
 	}
 	if (r) {
@@ -1667,6 +1818,8 @@ static int nm_gp_rename_rd(int olddfd, struct filename *from, int newdfd, struct
 		r = (int)nm_rd_call(nm_gp_rd_rename.orig, (unsigned long)(long)olddfd,
 				    (unsigned long)from, (unsigned long)(long)newdfd,
 				    (unsigned long)to, flags);
+		if (exist && r == -EEXIST)
+			r = exist;
 	}
 	nm_rd_leave();
 	return r;
@@ -1687,8 +1840,11 @@ static struct file *nm_gp_open_stop(struct nm_gp_open_ctx *ctx, int dfd, const c
 	long err = PTR_ERR(f);
 
 	if (!IS_ERR(f) || ctx->hide || !name || dfd == INT_MIN || err == -ENOENT ||
-	    nm_gp_errno_is_about_the_call(err) ||
-	    !nm_gp_stop_hidden(dfd, name, NULL, nm_gp_open_follow(ctx)))
+	    nm_gp_errno_is_about_the_call(err))
+		return f;
+	if (err == -EISDIR && (ctx->oflags & O_CREAT) && nm_gp_ends_slash(name))
+		return nm_gp_dir_hidden(dfd, name) ? ERR_PTR(-ENOENT) : f;
+	if (!nm_gp_stop_hidden(dfd, name, NULL, nm_gp_open_follow(ctx)))
 		return f;
 	return ERR_PTR(nm_gp_fail_answer(ctx, err, NULL));
 }

@@ -465,10 +465,14 @@ int nm_maps_spoof_init(void)
 		rc = nm_maps_rw_init(vat != 0, map);
 		if (rc)
 			return rc;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 8, 0)
+		/* From 6.8 the kernel prints the opened file's inode, which is the engine's own
+		 * and already carries the stock numbers. */
 		r = nm_gp_reaches("show_smap", vma, 1, &mat);
 		if (!vat || (mat && !(r & 1)))
 			pr_warn("nomount: maps guard: show_map_vma is inlined into show_smap on "
 				"this kernel, so smaps keeps the real dev:ino\n");
+#endif
 		return 0;
 	}
 

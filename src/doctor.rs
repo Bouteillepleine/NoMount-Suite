@@ -2246,6 +2246,25 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 }
                 let who = hidden_uid_label(uid, crate::blocklist::redact_hide_list());
                 f.extend(ghost_sample_findings(&sample, &who, crate::audit::probe_blocked_reason));
+                let listed = crate::ghost::still_listed(
+                    gpaths.iter().map(PathBuf::as_path).filter(|p| !engine_targets.contains(*p)),
+                    crate::ghost::path_mode,
+                );
+                if !listed.is_empty() {
+                    f.push(Finding {
+                        owner: None,
+                        level: Level::Warn,
+                        check: "hidden name still listed in its folder",
+                        detail: format!(
+                            "{} ghostpaths entr{} in a folder apps can list. The cloak answers \
+                             \"does not exist\" for the path, but the name is still in the \
+                             folder's listing, and the two disagree: {}",
+                            listed.len(),
+                            if listed.len() == 1 { "y sits" } else { "ies sit" },
+                            listed.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    });
+                }
             } else if !unclassified {
                 let nothing_hidden = hidden_apps.is_empty() && !hide_list_unreadable;
                 // Live rules count, not just the plan: an injection absorbed from another module
