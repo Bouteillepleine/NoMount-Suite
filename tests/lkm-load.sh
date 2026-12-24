@@ -292,6 +292,31 @@ gen_setup 6.18.21-Custom; gen_ko "$WORK/dev/nomount.ko" 6.18.21-Custom; nm_lkm_l
 check "  except a module built for that exact kernel" "$(gran)" "nomount.ko"
 gen_setup 6.12.97-android16-7-gabc-4k; gen_ko "$WORK/lkm/nomount-android16-6.12.ko" 6.12.52; nm_lkm_load_best "$WORK/lkm"
 check "6.12 has one module for every generation" "$(gran)" "nomount-android16-6.12.ko"
+
+# The kept copy cannot be written, so the module directory caches the pick.
+gen_setup "$G5"; both; : > "$WORK/nodir"; NM_LKM_DEVICE_KO="$WORK/nodir/x/nomount.ko"
+nm_lkm_load_best "$WORK/lkm"; nm_lkm_prune "$WORK/lkm"
+check "with the kept copy unwritable, the pick is cached in the module" "$(ls "$WORK/lkm" | tr '\n' ' ')" \
+	"nomount-android17-6.18-5.ko nomount-android17-6.18-6.ko nomount.ko "
+for r in "$G6" "$G5"; do
+	GREL="$r"; : > "$WORK/gran"; rm -f "$WORK/gup"
+	nm_lkm_load_best "$WORK/lkm"; nm_lkm_prune "$WORK/lkm"
+	check "  and $(nm_lkm_kmi) loads its own after the kernel changes" "$(gran)" "nomount-$(nm_lkm_kmi).ko"
+done
+
+# customize.sh's word on the module a --lite update leaves in place.
+lite_says() {
+	(ui_print() { echo "$*"; }; MODPATH="$WORK/nolkm"; _bootcode=103222
+	: > "$NM_LKM_DEVICE_KO.bundled"
+	eval "$(sed -n '/^# A --lite build still loads/,/^fi$/p' "$HERE/module/customize.sh")") |
+		grep -oE 'still loads|will not load' | tr '\n' ' '
+}
+gen_setup "$G6"; gen_ko "$WORK/dev/nomount.ko" 6.18.39
+check "--lite over an unstamped 6.18 module says it will not load" "$(lite_says)" "will not load "
+gen_setup "$G6"; gen_ko "$WORK/dev/nomount.ko" 6.18.39 6
+check "  and over one of this generation, that it still loads" "$(lite_says)" "still loads "
+gen_setup 6.12.97-android16-7-gabc-4k; gen_ko "$WORK/dev/nomount.ko" 6.12.52
+check "  as on 6.12, which needs no stamp" "$(lite_says)" "still loads "
 unset -f uname insmod ksud
 
 echo

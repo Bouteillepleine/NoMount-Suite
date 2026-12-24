@@ -230,8 +230,9 @@ nm_lkm_keep() {
 			return 0
 		fi
 	fi
-	# Could not write outside the module: fall back to the in-module cache.
-	mv -f "$_src" "$_dir/nomount.ko" 2>/dev/null
+	# Could not write outside the module: fall back to the in-module cache. A copy, so the
+	# 6.18 module is still there under its own name after an OTA to the other generation.
+	cp -f "$_src" "$_dir/nomount.ko" 2>/dev/null || mv -f "$_src" "$_dir/nomount.ko" 2>/dev/null
 }
 
 # A kept bundled copy must not shadow a newer bundled set: an update sets it aside as
