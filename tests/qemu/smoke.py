@@ -45,6 +45,9 @@ COMMON = [
     "cached_wo_served", "cached_wo_hidden", "cached_wodir_hidden", "inotify_added_quiet",
     "hidden_unblock",
     "maps_devino_ovl", "del_restores", "clear_restores_listing",
+    "ovl_hidden_first", "ovl_served_after_hidden", "cached_ovl_hidden", "cached_gone_hidden",
+    "cached_moddir_hidden", "xattr_public", "inotify_public_added", "cached_after_clear",
+    "setxattr_freeze",
 ]
 EXPECTED = {
     # The open gate is in-tree only: out of tree that row reads EAGAIN.
@@ -112,10 +115,11 @@ def sh(*cmd, **kw):
 
 
 def victim_tree(root):
-    # The two lower layers of the overlay ovl_maps_check mounts on /o.
-    for d, name in (("ovl", "stock.bin"), ("ovl2", "other.bin")):
-        os.makedirs(os.path.join(root, d))
-        with open(os.path.join(root, d, name), "wb") as f:
+    # The two lower layers of the overlay ovl_maps_check and overlay_checks mount on /o.
+    for name in ("ovl/stock.bin", "ovl2/other.bin", "ovl/repl.bin", "ovl/wo.bin",
+                 "ovl/app/Stock/Stock.apk", "ovl2/app/Two/Two.apk", "app/Stock/Stock.apk"):
+        os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+        with open(os.path.join(root, name), "wb") as f:
             f.write(b"o" * 6000)
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
@@ -180,6 +184,8 @@ def initramfs(args, work):
         c.file("m/%s/etc/shrink.conf" % r, b"m\n")
     # Added names for the RESOLVE_CACHED checks: one nothing served looks up, one it holds open.
     c.file("m/o/inj.bin", b"i" * 5000)
+    c.file("m/o/repl.bin", b"r" * 7000)
+    c.file("m/o/Mod.apk", b"m" * 5000)
     c.file("m/v/etc/cold.conf", b"cold\n")
     c.file("m/v/etc/warm.conf", b"warm\n")
     c.file("init", read(init), 0o755)

@@ -17,6 +17,7 @@
 #include "nm_engine.h"
 #include "nm_ghost_probes.h"
 #include "nm_maps_line.h"
+#include "nm_oot.h"
 
 /* What is parked between the two probes is the ANSWER, not a pointer to the
  * inode it came from.
@@ -257,7 +258,7 @@ static int nm_kp_map_vma(struct kprobe *p, struct pt_regs *regs)
 	}
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 	/* show_map_vma() prints the user-visible inode of a backing file, so seed with it. */
-	inode = file_user_inode(vma->vm_file);
+	inode = d_inode(nm_file_user_path(vma->vm_file)->dentry);
 #else
 	inode = file_inode(vma->vm_file);
 #endif
@@ -343,7 +344,7 @@ static int nm_krp_vma_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (!m || !vma || !vma->vm_file)
 		return 1;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
-	inode = file_user_inode(vma->vm_file);
+	inode = d_inode(nm_file_user_path(vma->vm_file)->dentry);
 #else
 	inode = file_inode(vma->vm_file);
 #endif

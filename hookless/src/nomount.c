@@ -1235,8 +1235,10 @@ static const struct file_operations *nm_nodio_fops(const struct file_operations 
  * directory counts a close (6.6+: an open too) that no syscall made (engine-tells-r2-1). */
 static struct file *nm_open_quiet(const struct path *p, int flags, const struct cred *cred)
 {
+#ifdef NM_FMODE_AT_LOAD
+    return dentry_open(p, flags | (__force int)nm_fm_nonotify, cred);
 /* 6.12.122 has the mask and still takes the open flag. */
-#if defined(FMODE_FSNOTIFY_MASK) && !defined(__FMODE_NONOTIFY)
+#elif defined(FMODE_FSNOTIFY_MASK) && !defined(__FMODE_NONOTIFY)
 #ifdef NM_OOT_COMPANION_STUBS
     return nm_oot_open_quiet(p, flags, cred);
 #else
@@ -1249,12 +1251,15 @@ static struct file *nm_open_quiet(const struct path *p, int flags, const struct 
 
 /* A name stock does not have: inotify on the stock directory would name it, with every open,
  * read and close a served caller makes, to a watcher the rule hides it from, who then stats
- * ENOENT. Set after the fsnotify mode is chosen and before fsnotify_open(). */
+ * ENOENT. Set after the fsnotify mode is chosen and before fsnotify_open(). A public name is
+ * everyone's to see, so there the missing events would be the tell. */
 static __always_inline void nm_quiet_added(const struct nm_inode_info *info, struct file *file)
 {
-    if (info->flags & NM_FLAG_SHADOWS_STOCK)
+    if (info->flags & (NM_FLAG_SHADOWS_STOCK | NM_FLAG_PUBLIC))
         return;
-#ifdef FMODE_FSNOTIFY_MASK
+#ifdef NM_FMODE_AT_LOAD
+    file->f_mode = (file->f_mode & ~nm_fm_nonotify_mask) | nm_fm_nonotify;
+#elif defined(FMODE_FSNOTIFY_MASK)
     file->f_mode = (file->f_mode & ~FMODE_FSNOTIFY_MASK) | FMODE_NONOTIFY;
 #else
     file->f_mode |= FMODE_NONOTIFY;
@@ -3405,7 +3410,7 @@ static int nm_file_getattr(IDMAP_ARG const struct path *path, struct kstat *stat
 }
 #endif
 
-/* Write access to mnt for a write made inside a setattr on v_sb. The VFS took v_sb's before
+/* Write access to mnt for a write made inside a setattr or setxattr on v_sb. The VFS took v_sb's before
  * calling in, and a second sb_start_write() on it under the inode lock deadlocks against a
  * freeze that starts in between (an absorbed APK and its source share /data): there only the
  * read-only test is left. *took says whether mnt_drop_write() is owed. */
@@ -3888,7 +3893,7 @@ static struct dentry *nm_dir_lookup(struct inode *dir, struct dentry *dentry, un
 
     if (hidden_rule) {
         nm_install_dentry_ops(dentry);
-#ifdef DCACHE_DONTCACHE
+#if NM_HAVE_DONTCACHE
         dentry->d_flags |= DCACHE_DONTCACHE;
 #endif
     }
@@ -3925,6 +3930,21 @@ static const char *nm_full_xattr_name(const struct nm_xattr_proxy *proxy,
     return name;
 }
 
+/* What a read-only image or an overlay of them says to a name other than security.*. The module
+ * file must not answer: f2fs has names of its own (system.advise, user.fadvise), and overlayfs
+ * passes any prefix on to here. 0 leaves the answer to the module file. */
+static int nm_xattr_stock_errno(const struct super_block *sb, const char *full)
+{
+    if (!nm_victim_is_overlay(sb) && !(sb->s_flags & SB_RDONLY))
+        return 0;
+    if (strncmp(full, "security.", 9) == 0)
+        return 0;
+    if (strncmp(full, "user.", 5) == 0 || strncmp(full, "trusted.", 8) == 0 ||
+        strncmp(full, "system.posix_acl_", 17) == 0)
+        return -ENODATA;
+    return -EOPNOTSUPP;
+}
+
 static int nm_xattr_get(const struct xattr_handler *handler, struct dentry *dentry, struct inode *inode, const char *name, void *buffer, size_t size FLAGS_ARG)
 {
     struct nm_xattr_proxy *proxy = container_of(handler, struct nm_xattr_proxy, fake);
@@ -3947,6 +3967,11 @@ static int nm_xattr_get(const struct xattr_handler *handler, struct dentry *dent
         }
         full = nm_full_xattr_name(proxy, name, &alloc);
         if (unlikely(!full)) return -ENOMEM;
+        r = nm_xattr_stock_errno(inode->i_sb, full);
+        if (r) {
+            kfree(alloc);
+            return r;
+        }
         if (!info->r_path.dentry) {
             r = -ENODATA;
             if (info->v_ctx_len && strcmp(full, "security.selinux") == 0) {
@@ -3971,6 +3996,7 @@ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct de
         struct nm_inode_info *info = inode->i_private;
         char *alloc;
         const char *full;
+        bool took;
         int r;
 
         if (unlikely(!info)) return -ENODATA;
@@ -3982,11 +4008,12 @@ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct de
                 full = nm_full_xattr_name(proxy, name, &alloc);
                 if (unlikely(!full)) return -ENOMEM;
                 /* Same reason as the r_path arm below, which already does this. */
-                r = mnt_want_write(info->s_path.mnt);
+                r = nm_want_write_under(info->s_path.mnt, inode->i_sb, &took);
                 if (!r) {
                     r = vfs_setxattr(IDMAP_PATH(info->s_path) stock->dentry, full, buffer,
                                      size, flags);
-                    mnt_drop_write(info->s_path.mnt);
+                    if (took)
+                        mnt_drop_write(info->s_path.mnt);
                 }
                 kfree(alloc);
                 return r;
@@ -3995,10 +4022,11 @@ static int nm_xattr_set(const struct xattr_handler *handler, IDMAP_ARG struct de
         if (unlikely(!info->r_path.dentry)) return -ENODATA;
         full = nm_full_xattr_name(proxy, name, &alloc);
         if (unlikely(!full)) return -ENOMEM;
-        r = mnt_want_write(info->r_path.mnt);
+        r = nm_want_write_under(info->r_path.mnt, inode->i_sb, &took);
         if (!r) {
             r = vfs_setxattr(IDMAP_CALL info->r_path.dentry, full, buffer, size, flags);
-            mnt_drop_write(info->r_path.mnt);
+            if (took)
+                mnt_drop_write(info->r_path.mnt);
         }
         kfree(alloc);
         return r;
@@ -4177,9 +4205,9 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
         if (rule_info.flags & NM_FLAG_WHITEOUT) {
             /* Stock for a caller the whiteout does not serve, absence for one it does --
              * and for that one a real stock dentry fails the lookup rather than being
-             * unhashed under whoever has it mapped. */
+             * unhashed under whoever has it mapped. A name stock lacks is absent for both. */
             if (!served)
-                return d_is_negative(dentry) ? 0 : 1;
+                return d_is_negative(dentry) ? !(rule_info.flags & NM_FLAG_SHADOWS_STOCK) : 1;
             return d_is_negative(dentry) ? 1 : nm_absent_errno(dentry->d_inode, flags);
         }
         if (injected) {
@@ -4284,25 +4312,43 @@ static int nm_reval_negative_rcu(struct inode *dir, const unsigned char *name, u
 {
     const struct nomount_rule *rule = nm_rule_rcu(dir, name, len);
 
-    if (!rule)
+    if (!rule) {
+        /* Names under a directory the engine made up come from rules alone. */
+        if (dir && READ_ONCE(dir->i_op) == &nm_dir_iops) {
+            const struct nm_inode_info *pinfo = READ_ONCE(dir->i_private);
+
+            if (pinfo && (pinfo->flags & NM_FLAG_VIRTUAL_DIR) && !pinfo->r_path.dentry)
+                return 1;
+        }
         return -ECHILD;
+    }
     if (READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT)
-        return nm_rule_serves(rule) ? 1 : -ECHILD;
+        return nm_rule_serves(rule) || !(READ_ONCE(rule->flags) & NM_FLAG_SHADOWS_STOCK) ? 1 : -ECHILD;
     return nm_rule_serves(rule) ? -ECHILD : 1;
+}
+
+static bool nm_dir_has_node_rcu(struct inode *dir)
+{
+    struct nm_iop *nm_iop = __get_nm(smp_load_acquire(&dir->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
+
+    if (nm_iop)
+        return smp_load_acquire(&nm_iop->dir_node) != NULL;
+    return READ_ONCE(dir->i_op) == &nm_dir_iops;
 }
 
 /* A real dentry under a rule name, in RCU-walk, as the ref arm answers it: right for a caller
  * the rule does not serve, so a hidden caller's cached stock file stays an RCU hit as its
  * siblings do. A whiteout fails a caller it serves without unhashing it; under
  * openat2(RESOLVE_CACHED) the open gate answers that instead, as for an added name, unless
- * something is mounted on it. Any other rule re-walks. */
+ * something is mounted on it. Any other rule re-walks. With the directory's rules all gone it
+ * is simply the stock file. */
 static int nm_reval_real_rcu(struct inode *dir, const unsigned char *name, unsigned int len,
                              struct dentry *dentry, struct inode *ino, unsigned int flags)
 {
     const struct nomount_rule *rule = nm_rule_rcu(dir, name, len);
 
     if (!rule)
-        return -ECHILD;
+        return dir && !nm_dir_has_node_rcu(dir) ? 1 : -ECHILD;
     if (!nm_rule_serves(rule))
         return 1;
     if (!(READ_ONCE(rule->flags) & NM_FLAG_WHITEOUT))
@@ -4733,6 +4779,8 @@ static int nm_d_revalidate_chain(struct inode *dir, const struct qstr *name,
     int r = nm_d_revalidate(dir, name, dentry, flags);
 
     if (r <= 0 || !c->orig->d_revalidate) return r;
+    /* overlayfs re-walks every negative, and never asked for its own to be checked. */
+    if (!d_inode_rcu(dentry) && nm_victim_is_overlay(dentry->d_sb)) return r;
     return c->orig->d_revalidate(dir, name, dentry, flags);
 }
 #else
@@ -4743,6 +4791,8 @@ static int nm_d_revalidate_chain(struct dentry *dentry, unsigned int flags)
     int r = nm_d_revalidate(dentry, flags);
 
     if (r <= 0 || !c->orig->d_revalidate) return r;
+    /* overlayfs re-walks every negative, and never asked for its own to be checked. */
+    if (!d_inode_rcu(dentry) && nm_victim_is_overlay(dentry->d_sb)) return r;
     return c->orig->d_revalidate(dentry, flags);
 }
 #endif
@@ -4807,7 +4857,7 @@ static void nm_tag_passthrough_dentry(struct dentry *dentry)
 {
     const struct dentry_operations *orig = dentry->d_op, *chain;
 
-#ifdef DCACHE_DONTCACHE
+#if NM_HAVE_DONTCACHE
     dentry->d_flags |= DCACHE_DONTCACHE;
 #endif
     if (orig == &nm_dops || nm_is_dops_chain(orig) || nm_fs_sets_d_op_in_lookup(dentry))
@@ -4840,7 +4890,7 @@ static void nm_retag_passthrough_dentry(struct dentry *dentry)
     bool drop = false;
 
     spin_lock(&dentry->d_lock);
-#ifdef DCACHE_DONTCACHE
+#if NM_HAVE_DONTCACHE
     dentry->d_flags |= DCACHE_DONTCACHE;
 #endif
     orig = dentry->d_op;
@@ -4894,20 +4944,23 @@ static void nm_retag_passthrough_dentry(struct dentry *dentry)
 }
 
 /* What a lookup leaves for a caller the name's rule does not serve: an added name's negative
- * dentry, or (stock) the real file a whiteout leaves it. Stock keeps both, and
+ * dentry, or (stock) what a whiteout leaves it, a real file or none. Stock keeps both, and
  * openat2(RESOLVE_CACHED) answers from the dcache: ENOENT or an fd once anyone looked the
  * name up, EAGAIN before. Dropped on the last dput, these read EAGAIN after the caller's own
  * stat(). Kept only while they carry nm_d_revalidate: the RCU arm passes them for callers
  * the rule does not serve, a caller an added name serves re-walks past its negative, and one
- * a whiteout serves fails the lookup on its stock file without unhashing it. */
+ * a whiteout serves fails the lookup on its stock file without unhashing it. overlayfs clears
+ * DCACHE_OP_REVALIDATE in its lookup; d_op was ours before the dentry was hashed, so raising
+ * the flag again is safe. */
 static void nm_keep_unserved(struct dentry *dentry, bool stock)
 {
-#ifdef DCACHE_DONTCACHE
+#if NM_HAVE_DONTCACHE
     spin_lock(&dentry->d_lock);
-    if ((stock ? d_really_is_positive(dentry) : d_is_negative(dentry)) &&
-        (dentry->d_flags & DCACHE_OP_REVALIDATE) &&
-        (dentry->d_op == &nm_dops || nm_is_dops_chain(dentry->d_op)))
+    if ((stock || d_is_negative(dentry)) &&
+        (dentry->d_op == &nm_dops || nm_is_dops_chain(dentry->d_op))) {
+        dentry->d_flags |= DCACHE_OP_REVALIDATE;
         dentry->d_flags &= ~DCACHE_DONTCACHE;
+    }
     spin_unlock(&dentry->d_lock);
 #endif
 }
@@ -8017,6 +8070,11 @@ static struct nomount_rule *nm_alloc_rule(const char *v_path, const char *r_path
             rule->flags |= NM_FLAG_IS_DIR;
     }
 
+    /* A dangling link is a name stock lists. */
+    if (is_whiteout && kern_path(nm_get_vpath(rule), 0, &v_path_struct) == 0) {
+        rule->flags |= NM_FLAG_SHADOWS_STOCK;
+        path_put(&v_path_struct);
+    }
     if (kern_path(nm_get_vpath(rule), LOOKUP_FOLLOW, &v_path_struct) == 0) {
         struct kstat kst;
         rule->flags |= NM_FLAG_SHADOWS_STOCK;
