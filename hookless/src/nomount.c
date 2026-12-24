@@ -2751,6 +2751,8 @@ static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
     struct nm_eemit em = { .start = start, .blk = -1 };
     unsigned int i, hi;
     struct nm_mlist *m;
+    bool none;
+    u32 in;
 
     if (!rl)
         return 1;
@@ -2765,12 +2767,18 @@ static int nm_hijacked_erofs_listing(struct file *file, struct dir_context *ctx,
         else
             hi = mid;
     }
+    none = i == m->n;
     for (; i < m->n; i++)
         if (!nm_erofs_emit(ctx, &em, bs, m->off[i], m->e[i].name, m->e[i].len,
                            m->e[i].ino, m->e[i].dt))
             break;
-    if (i == m->n && start < m->end)
+    if (i == m->n && start < m->end) {
         ctx->pos = m->end;
+        if (none && bs && READ_ONCE(nm_erofs_blkpos)) { /* resumed among the last block's names */
+            div_u64_rem(start, bs, &in);
+            ctx->pos = start + roundup(in, NM_EROFS_DIRENT_SZ) - in;
+        }
+    }
     nm_mlist_put(m);
     return 0;
 }

@@ -29,8 +29,8 @@
            : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
              "that are open keep what they already saw until they restart.\n\n" + list.join("\n")),
       one ? "Restart app" : "Restart these apps", "ok", "Not now"))) return;
-    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
-      list.map(function (p) { return `am force-stop ${shq(p)}`; }).join("; "));
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; rc=0; " +
+      list.map(function (p) { return `am force-stop ${shq(p)} || rc=1`; }).join("; ") + "; ( exit $rc )");
     if (r.errno === 0) toast(one ? "Closed. It starts fresh the next time you open it."
                                  : "Closed. They start fresh the next time you open them.", "ok");
     else toast("Could not restart: " + (((r.stderr || "").trim().split("\n")[0]) || "am failed"), "bad");
