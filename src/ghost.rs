@@ -226,7 +226,8 @@ fn extra_paths() -> Option<Vec<String>> {
 }
 
 /// Of `paths` (none of them served by a rule), the ones that exist in a folder apps can
-/// list: world-readable, or shared storage, which apps read through a group.
+/// list: world-readable, or shared storage, which apps read through a group. The adbd
+/// socket is left out: phones list it whenever USB debugging is on.
 pub(crate) fn still_listed<'a>(
     paths: impl Iterator<Item = &'a Path>,
     mode: impl Fn(&Path) -> Option<u32>,
@@ -234,6 +235,9 @@ pub(crate) fn still_listed<'a>(
     let mut out = Vec::new();
     for p in paths {
         let s = p.to_string_lossy();
+        if s == "/dev/socket/adbd" {
+            continue;
+        }
         // `/dir/` hides what is inside, and that is what a listing of /dir shows.
         let dir = if s.ends_with('/') { Some(p) } else { p.parent() };
         let Some(dir) = dir.filter(|_| s.starts_with('/')) else { continue };
@@ -1206,11 +1210,14 @@ mod tests {
             "/dev/socket" | "/data/open" | "/data/open/" => Some(0o40755),
             "/data/local/tmp" => Some(0o40771),
             "/sdcard" => Some(0o40770),
-            "/dev/socket/adbd" | "/data/local/tmp/su" | "/sdcard/TWRP" => Some(0o100600),
+            "/dev/socket/adbd" | "/dev/socket/x" | "/data/local/tmp/su" | "/sdcard/TWRP" => {
+                Some(0o100600)
+            }
             _ => None,
         };
         let paths = [
             "/dev/socket/adbd",
+            "/dev/socket/x",
             "/dev/socket/gone",
             "/data/local/tmp/su",
             "/sdcard/TWRP",
@@ -1219,7 +1226,7 @@ mod tests {
         ];
         assert_eq!(
             still_listed(paths.iter().map(Path::new), mode),
-            ["/dev/socket/adbd", "/sdcard/TWRP", "/data/open/"]
+            ["/dev/socket/x", "/sdcard/TWRP", "/data/open/"]
         );
     }
 
