@@ -176,6 +176,67 @@ boot foreground; boot foreground
 check "  so one failed cold boot after it still parks" "$(tripped)" "tripped"
 fresh; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_late_release
 check "a soft session with no probation leaves no count" "$([ -e "$NMDIR/bootcount" ] && echo held || echo none)" "none"
+
+echo
+echo "a root loaded after Android is up"
+on_probation() { [ -e "$NMDIR/probation" ] && echo on || echo off; }
+KSU_LATE_LOAD=1
+probation; boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "its first good session ends the install probation" "$(on_probation)" "off"
+boot foreground; nm_ssc_base_record 1; boot foreground; nm_ssc_base_record 1
+check "  so one session cut short later does not park" "$(tripped)" "armed"
+check "  and its start count is still the base" "$(nm_ssc_base)" "1"
+: > "$NMDIR/probation"; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "a soft reboot after an update keeps the new one" "$(on_probation)" "on"
+boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "  and the next late-load ends it" "$(on_probation)" "off"
+unset KSU_LATE_LOAD
+APATCH_LATE_LOAD=1
+probation; boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "the same under APatch" "$(on_probation)" "off"
+unset APATCH_LATE_LOAD
+
+echo
+echo "service.sh once per session"
+claim() { command -v nm_service_claim >/dev/null 2>&1 || { echo runs; return; }; nm_service_claim && echo runs || echo exits; }
+fresh; boot foreground; nm_watch_state_reset; APATCH=true
+check "APatch's first service.sh runs" "$(claim)" "runs"
+check "  its second does not" "$(claim)" "exits"
+nm_watch_state_reset
+check "  and a soft reboot gets its own" "$(claim)" "runs"
+boot foreground
+check "a marker from an earlier boot stops nothing" "$(claim)" "runs"
+nm_watch_state_reset
+check "  and is cleared with the next pass" "$(find "$NMDIR" -name '.service.*' | wc -l | tr -d ' ')" "0"
+twice=0; t=0
+while [ "$t" -lt 20 ]; do
+	fresh; echo "claim-$t-$$" > "$NM_BOOT_ID"
+	claim > "$WORK/c1" & claim > "$WORK/c2" & wait
+	[ "$(cat "$WORK/c1" "$WORK/c2" | grep -c runs)" = 1 ] || twice=$((twice + 1))
+	t=$((t + 1))
+done
+check "started together, one of the two runs" "$twice" "0"
+unset APATCH twice t
+fresh; boot foreground; claim >/dev/null
+check "KernelSU, which starts it once, is not guarded" "$(claim)" "runs"
+check "service.sh asks before it does anything" \
+	"$(sed -n '/^nm_service_claim || exit 0$/,/^nm_set_bin$/p' "$HERE/module/service.sh" | wc -l | tr -d ' ')" "2"
+
+echo
+echo "the manager's module card"
+{ echo 'if false; then :'; sed -n '/mount pass never ran - see the WebUI/,/^        fi$/p' "$HERE/module/service.sh" | sed 1d; } > "$WORK/card"
+card() {
+	( _hv=$1; _wrn=${2:-0}; _armed=1; _docok=1; _hfresh=1; _consbad=0
+	  _health_get() { :; }; nm_lkm_zip() { return 1; }
+	  . "$WORK/card"; echo "$_health" )
+}
+check "a clean verdict reads healthy" "$(card clean)" "healthy"
+check "  with accepted findings too, and says how many" "$(card 'clean, 2 accepted')" "healthy, 2 accepted"
+check "  but not with a finding" "$(card '1 finding worth reading')" "ℹ️ 1 finding worth reading - see the WebUI"
+check "  nor with one the plan check adds" "$(card 'clean, 2 accepted' 1)" "ℹ️ 1 finding(s) - see the WebUI"
+
+echo
+echo "watchers across a soft reboot"
 fresh; boot foreground; : > "$NMDIR/.uidwatch.lock"; echo "$(cat "$NM_BOOT_ID") 1" > "$NMDIR/.watchers"
 nm_watch_state_reset
 check "watcher locks from this kernel boot are kept" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "kept"

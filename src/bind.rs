@@ -63,13 +63,61 @@ fn mount_state(target: &Path) -> Option<bool> {
 /// then MNT_DETACHes it and reports success: the path reverts to stock, our content is
 /// never served, and nothing records what was destroyed. `None` means the table could not
 /// be read, which is not a licence to claim it either.
-fn mount_here_is_ours(target: &Path, source: &Path) -> Option<bool> {
+fn mount_here_is_ours(target: &Path, source: &Path) -> Option<Origin> {
     let body = fs::read("/proc/self/mountinfo").ok()?;
     let rows = crate::absorb::parse_mountinfo_bytes(&body);
     let roots = crate::absorb::fs_roots(&rows);
     // The last row at a path is the one a lookup resolves to.
     let top = rows.iter().rfind(|r| r.target == target)?;
-    Some(crate::absorb::source_of(top, &roots).as_deref() == Some(source))
+    Some(origin_of(top, &roots, source))
+}
+
+/// ksud moves a module it hot-installs over into the first, and renames that to the second
+/// at the next (soft) boot before deleting it. Each entry is `<id>.<nanoseconds>`.
+const HOT_TRASH: [&str; 2] =
+    ["/data/adb/ksu/hot_install_trash", "/data/adb/ksu/hot_install_trash.old"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The file `source` names now.
+    Live,
+    /// The file `source` named before its module was updated, removed or hot-installed over.
+    /// A soft reboot keeps the mount, and it still serves the old file.
+    Replaced,
+    Other,
+}
+
+fn origin_of(
+    r: &crate::absorb::MountRow,
+    roots: &std::collections::HashMap<String, PathBuf>,
+    source: &Path,
+) -> Origin {
+    let Some(from) = crate::absorb::source_of(r, roots) else { return Origin::Other };
+    if from == source {
+        return Origin::Live;
+    }
+    // d_path() marks a root whose file is gone with "//deleted".
+    let bytes = from.as_os_str().as_encoded_bytes();
+    let path = match bytes.strip_suffix(b"//deleted") {
+        Some(b) => Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b)),
+        None => from.as_path(),
+    };
+    if path == source || trashed_copy(path, source) { Origin::Replaced } else { Origin::Other }
+}
+
+fn trashed_copy(path: &Path, source: &Path) -> bool {
+    let Ok(want) = source.strip_prefix(crate::mount::MODULES_DIR) else { return false };
+    let Some(rel) = HOT_TRASH.iter().find_map(|d| path.strip_prefix(d).ok()) else { return false };
+    let (mut want, mut rel) = (want.components(), rel.components());
+    let (Some(id), Some(entry)) = (want.next(), rel.next()) else { return false };
+    let (Some(id), Some(entry)) = (id.as_os_str().to_str(), entry.as_os_str().to_str()) else {
+        return false;
+    };
+    entry
+        .strip_prefix(id)
+        .and_then(|e| e.strip_prefix('.'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && want.as_path() == rel.as_path()
 }
 
 /// Ask for the length, then read. The fixed 256-byte buffer this replaces did not
@@ -169,14 +217,20 @@ pub fn apply(source: &Path, target: &Path) -> Result<BindOutcome> {
     let _lock = Lock::acquire()?;
     // Unknown reads as "not mounted" here: binding again over our own bind is recoverable,
     // refusing to bind because we could not look is not.
-    if mount_state(target).unwrap_or(false) {
+    while mount_state(target).unwrap_or(false) {
         // Something is mounted here -- but is it OURS? Claiming it otherwise writes a
         // binds.list row for a mount another module made, and teardown_all takes that row
         // at its word on the next pass. Refusing costs this one bind; claiming it costs
         // whoever owns the mount their content, irreversibly, with no record.
         match mount_here_is_ours(target, source) {
-            Some(true) => {}
-            Some(false) => bail!(
+            Some(Origin::Live) => {}
+            Some(Origin::Replaced) => {
+                if let Err(e) = umount_target(target) {
+                    bail!("{t} still serves the module's previous file and could not be umounted ({e})");
+                }
+                continue;
+            }
+            Some(Origin::Other) => bail!(
                 "{t} already carries a mount from somewhere else; binding over it or \
                  recording it as ours would take down content this Suite did not serve"
             ),
@@ -334,9 +388,7 @@ fn recorded_here(target: &Path, source: &Path) -> Here {
 
 fn here_in(rows: &[crate::absorb::MountRow], target: &Path, source: &Path) -> Here {
     let roots = crate::absorb::fs_roots(rows);
-    let ours = |r: &&crate::absorb::MountRow| {
-        crate::absorb::source_of(r, &roots).as_deref() == Some(source)
-    };
+    let ours = |r: &&crate::absorb::MountRow| origin_of(r, &roots, source) != Origin::Other;
     let at: Vec<&crate::absorb::MountRow> = rows.iter().filter(|r| r.target == target).collect();
     match at.last() {
         None => Here::Nothing,
@@ -552,5 +604,39 @@ mod tests {
         assert_eq!(here_in(&rows(&row(90, "/adb/modules/B/my_product/etc/x")), t, src), Here::Foreign);
         let stacked = row(90, "/adb/modules/A/my_product/etc/x") + &row(91, "/adb/modules/B/x");
         assert_eq!(here_in(&rows(&stacked), t, src), Here::Buried);
+    }
+
+    #[test]
+    fn a_bind_whose_module_was_replaced_is_still_ours() {
+        let src = Path::new("/data/adb/modules/A/my_product/etc/x");
+        let origin = |root: &str| {
+            let rows = crate::absorb::parse_mountinfo(&format!(
+                "30 1 254:40 / /data rw - ext4 /dev/block/dm-40 rw\n\
+                 90 30 254:40 {root} /my_product/etc/x rw - ext4 /dev/block/dm-40 rw\n"
+            ));
+            let roots = crate::absorb::fs_roots(&rows);
+            origin_of(rows.last().unwrap(), &roots, src)
+        };
+        assert_eq!(origin("/adb/modules/A/my_product/etc/x"), Origin::Live);
+        for replaced in [
+            "/adb/modules/A/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash/A.1766550000123456789/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.1/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash.old/A.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash.old/A.1/my_product/etc/x//deleted",
+        ] {
+            assert_eq!(origin(replaced), Origin::Replaced, "{replaced}");
+        }
+        for other in [
+            "/adb/modules/B/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash/B.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.b.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A./my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.1/my_product/etc/y",
+            "/adb/ksu/hot_install_trash/A.1",
+            "/adb/ksu/other/A.1/my_product/etc/x",
+        ] {
+            assert_eq!(origin(other), Origin::Other, "{other}");
+        }
     }
 }
