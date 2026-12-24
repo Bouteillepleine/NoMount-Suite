@@ -804,15 +804,32 @@ nm_guard_late_release() {
 nm_ssc_base_record() {
     _sb=$1
     case "$_sb" in ''|*[!0-9]*) _sb=0 ;; esac
-    echo "$(cat "$NM_BOOT_ID" 2>/dev/null) $_sb" > "$NMDIR/.ssc_base.nm$$" 2>/dev/null &&
+    # A late-loaded root mounts after Android is up, so its first pass of a kernel boot finds
+    # starts too. That one loaded the engine module itself: it is marked, and counts as cold.
+    _sf=""
+    if [ -n "${KSU_LATE_LOAD:-}${APATCH_LATE_LOAD:-}" ]; then
+        _sp=""
+        [ -f "$NMDIR/.ssc_base" ] && read -r _sp _ < "$NMDIR/.ssc_base"
+        [ "$_sp" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] || _sf=" first"
+    fi
+    echo "$(cat "$NM_BOOT_ID" 2>/dev/null) $_sb$_sf" > "$NMDIR/.ssc_base.nm$$" 2>/dev/null &&
         mv -f "$NMDIR/.ssc_base.nm$$" "$NMDIR/.ssc_base" 2>/dev/null
-    unset _sb
+    unset _sb _sf _sp
+}
+
+# APatch starts the metamodule's service.sh twice per session. mkdir picks one; the boot
+# scripts that run before either clear it for the next session. No boot id, no guard.
+nm_service_claim() {
+    [ "${APATCH:-}" = true ] || return 0
+    _sc=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    [ -n "$_sc" ] || return 0
+    mkdir "$NMDIR/.service.$_sc" 2>/dev/null || [ ! -d "$NMDIR/.service.$_sc" ]
 }
 
 # Starts before this session, as recorded in this kernel boot; 0 on a cold boot.
 nm_ssc_base() {
     _sbb=""; _sbn=0
-    [ -f "$NMDIR/.ssc_base" ] && read -r _sbb _sbn < "$NMDIR/.ssc_base"
+    [ -f "$NMDIR/.ssc_base" ] && read -r _sbb _sbn _ < "$NMDIR/.ssc_base"
     case "$_sbn" in ''|*[!0-9]*) _sbn=0 ;; esac
     { [ -n "$_sbb" ] && [ "$_sbb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; } || _sbn=0
     echo "$_sbn"
@@ -825,17 +842,22 @@ nm_ssc_since() {
     echo $(($1 - ${2:-0}))
 }
 
+nm_soft_session() {
+    case "$(cat "$NMDIR/.ssc_base" 2>/dev/null)" in *" first") return 1 ;; esac
+    [ "$(nm_ssc_base)" -gt 0 ]
+}
+
 # A soft-reboot session runs the new scripts over the LKM the cold boot loaded, so it proves
 # nothing about new engine code: the install or re-arm probation waits for a cold boot.
 nm_probation_end() {
-    [ "$(nm_ssc_base)" -gt 0 ] && return 0
+    nm_soft_session && return 0
     rm -f "$NMDIR/probation"
 }
 
 # Probation parks on one failed boot because its counter starts at 1, so a soft session that
 # keeps the probation keeps that 1 too.
 nm_guard_count_clear() {
-    if [ -e "$NMDIR/probation" ] && [ "$(nm_ssc_base)" -gt 0 ]; then
+    if [ -e "$NMDIR/probation" ] && nm_soft_session; then
         echo 1 > "$NMDIR/bootcount"
     else
         rm -f "$NMDIR/bootcount"
@@ -845,6 +867,7 @@ nm_guard_count_clear() {
 # Watcher state from this kernel boot may belong to watchers still running, since a soft
 # reboot re-runs the boot scripts without a new kernel boot. Only an earlier boot's is stale.
 nm_watch_state_reset() {
+    rm -rf "$NMDIR"/.service.* 2>/dev/null
     _wb=""
     [ -f "$NMDIR/.watchers" ] && read -r _wb _wrest < "$NMDIR/.watchers"
     if [ -z "$_wb" ] || [ "$_wb" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then

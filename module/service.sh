@@ -6,6 +6,7 @@ NMLOG_TAG=service
     echo "nomount: lib.sh missing or unreadable at $MODDIR - the post-boot pass did not run; re-flash the zip" > /dev/kmsg 2>/dev/null
     exit 1
 }
+nm_service_claim || exit 0
 nm_set_bin
 rm -f "$NMDIR/.card.done" 2>/dev/null
 
@@ -209,7 +210,7 @@ nm_svc_card() {
             _health="ℹ️ per-UID inconsistency - see the WebUI"
         elif [ "${_err:-0}" -gt 0 ]; then
             _health="ℹ️ $_err finding(s) - see the WebUI"
-        elif [ -n "$_hv" ] && [ "$_hv" != "clean" ]; then
+        elif [ -n "$_hv" ] && [ "${_hv%%,*}" != "clean" ]; then
             _health="ℹ️ $_hv - see the WebUI"
         elif [ "${_wrn:-0}" -gt 0 ]; then
             _health="ℹ️ $_wrn finding(s) - see the WebUI"
@@ -218,7 +219,7 @@ nm_svc_card() {
         elif [ "${_nmlrc:-0}" -ne 0 ]; then
             _health="serving, rule count unreadable"
         elif [ "${_docok:-0}" = 1 ] && [ "${_hfresh:-0}" = 1 ]; then
-            _health="healthy"
+            _health="healthy${_hv#clean}"
         elif [ "${_docok:-0}" = 1 ]; then
             _health="health unknown (no record)"
         else

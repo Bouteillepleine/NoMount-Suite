@@ -283,7 +283,6 @@ SCRIPTS=(
     customize.sh
     lib.sh
     lkm-load.sh
-    metainstall.sh
     metamount.sh
     post-fs-data.sh
     post-mount.sh

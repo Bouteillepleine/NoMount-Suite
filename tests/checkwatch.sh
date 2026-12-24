@@ -47,6 +47,11 @@ check "  and runs the check" "$(cat "$NM/health.txt" 2>/dev/null)" "verdict=clea
 fresh; run declined
 check "its own refusal file is not a request" "$(consumed)" "left"
 
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nrm -f "%s/request/check"\nexit 1\n' "$NM" > "$WORK/bin/stat"; chmod 755 "$WORK/bin/stat"
+fresh; ( PATH="$WORK/bin:$PATH"; run )
+check "a request another handler took first is not refused" "$(declined)" "none"
+
 echo
 echo "a request while a check runs"
 # A check that says when it starts and holds until released, so the second request lands

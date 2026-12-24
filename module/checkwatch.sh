@@ -30,6 +30,8 @@ _decline() {
 # $NMDIR is 0700 root:root so only root can have put it there, but a request is a command
 # to run the engine binary: verify rather than assume.
 _own=$(stat -c '%u:%g' "$REQ" 2>/dev/null)
+# Another handler took it between the two looks.
+[ -n "$_own" ] || [ -e "$REQ" ] || exit 0
 rm -f "$REQ"
 if [ "$_own" != "0:0" ]; then
     nmlog "⚠ check request was owned by $_own, not root - ignored"
