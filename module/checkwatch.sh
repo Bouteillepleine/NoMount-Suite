@@ -38,6 +38,7 @@ if [ "$_own" != "0:0" ]; then
     _decline "the request was not root's"
 fi
 
+nm_paused && _decline "you paused the Suite"
 [ -e "$NMDIR/disabled" ] && _decline "the Suite is parked by the bootloop guard"
 nm_set_bin
 [ -x "$BIN" ] || _decline "the engine binary is missing or not executable"

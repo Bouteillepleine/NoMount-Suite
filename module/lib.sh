@@ -77,7 +77,7 @@ nm_card() {
     _cd=$1
     # Magisk: no WebUI, and service.sh links nomount onto PATH only for KernelSU and APatch.
     if [ -z "$APATCH" ] && ! command -v apd >/dev/null 2>&1 && ! command -v ksud >/dev/null 2>&1; then
-        _cd=$(printf '%s' "$_cd" | sed "s|tap Reload in the WebUI|run ${BIN:-nomount} reload|; s|see the WebUI|tap the action button|")
+        _cd=$(printf '%s' "$_cd" | sed "s|tap Reload in the WebUI|run ${BIN:-nomount} reload|; s|see the WebUI|tap the action button|; s|resume in the WebUI, or run nomount guard resume|tap the action button twice to resume|")
     fi
     _cp="$MODDIR/module.prop"
     [ -f "$_cp" ] || return 1
@@ -592,7 +592,7 @@ nm_early_absorb() {
     nm_pass_ran || return 0
     [ -x "$BIN" ] || return 0
     [ -f "$NMDIR/my_hookless" ] || return 0
-    _ea=$(nmto 60 "$BIN" absorb --early 2>&1)
+    _ea=$(nmto 60 "$BIN" absorb --early --auto 2>&1)
     _ea_rc=$?
     nmlog_absorb_notes "$_ea"
     if [ "$_ea_rc" -eq 124 ]; then
@@ -637,6 +637,12 @@ nm_guard_arm_now() {
     unset _f
     _gid=$(cat "$NM_BOOT_ID" 2>/dev/null)
     if [ -n "$_gid" ] && [ "$(cat "$NMDIR/guard.ts" 2>/dev/null)" = "$_gid" ]; then
+        unset _gid
+        return 0
+    fi
+    # A paused boot serves nothing, so it says nothing about the Suite.
+    if nm_paused; then
+        cat "$NM_BOOT_ID" > "$NMDIR/guard.ts" 2>/dev/null
         unset _gid
         return 0
     fi
@@ -854,17 +860,23 @@ nm_soft_session() {
     [ "$(nm_ssc_base)" -gt 0 ]
 }
 
+# A resume or re-arm in this very boot: the probation is for the next one.
+nm_probation_waits() {
+    [ -s "$NMDIR/probation" ] && [ "$(cat "$NMDIR/probation")" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]
+}
+
 # A soft-reboot session runs the new scripts over the LKM the cold boot loaded, so it proves
 # nothing about new engine code: the install or re-arm probation waits for a cold boot.
 nm_probation_end() {
     nm_soft_session && return 0
+    nm_probation_waits && return 0
     rm -f "$NMDIR/probation"
 }
 
 # Probation parks on one failed boot because its counter starts at 1, so a soft session that
 # keeps the probation keeps that 1 too.
 nm_guard_count_clear() {
-    if [ -e "$NMDIR/probation" ] && nm_soft_session; then
+    if [ -e "$NMDIR/probation" ] && { nm_soft_session || nm_probation_waits; }; then
         echo 1 > "$NMDIR/bootcount"
     else
         rm -f "$NMDIR/bootcount"
@@ -903,6 +915,37 @@ nm_watchers_stop() {
     fi
     rm -f "$NMDIR/.watchers" 2>/dev/null
     unset _wb _wp _w _wc
+}
+
+# `nomount guard pause` leaves pause-next; the first boot script turns it into `disabled`
+# before anything loads. A park the guard is about to make, or made, wins and drops it. The
+# boot id keeps a script that runs again in the boot it was tapped in from taking it early.
+nm_pause_take() {
+    [ -e "$NMDIR/pause-next" ] || return 0
+    _pb=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    if [ -n "$_pb" ] && grep -q "boot=$_pb" "$NMDIR/pause-next" 2>/dev/null; then
+        unset _pb
+        return 0
+    fi
+    unset _pb
+    _pc=$(cat "$NMDIR/bootcount" 2>/dev/null)
+    case "$_pc" in ''|*[!0-9]*) _pc=0 ;; esac
+    if [ -e "$NMDIR/disabled" ] || [ -f "$NMDIR/.install-insmod" ] || [ "$_pc" -ge 2 ]; then
+        rm -rf "${NMDIR:?}/pause-next" 2>/dev/null
+    elif mv -f "$NMDIR/pause-next" "$NMDIR/disabled" 2>/dev/null; then
+        nmlog "paused by you - nothing is served or hidden until you resume"
+    fi
+    unset _pc
+    return 0
+}
+
+# `nomount guard pause` writes the word; the guard's own marker is empty.
+nm_paused() { grep -q '^paused' "$NMDIR/disabled" 2>/dev/null; }
+
+# The manager's card for a boot that serves nothing because of the marker.
+nm_parked_card() {
+    if nm_paused; then echo "⏸ paused by you - resume in the WebUI, or run nomount guard resume"
+    else echo "⛔ disabled - bootloop guard tripped, see the WebUI"; fi
 }
 
 nm_guard_armed() {

@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     let resync_ghost = cli::changes_ghost_inputs(&cli.command)
         && std::env::var_os("NM_NO_GHOST_RESYNC").is_none();
     if cli::serves_injections(&cli.command) && mount::guard_tripped() {
-        eprintln!("Error: {}", guard::refusal(guard::read_incident().as_deref()));
+        eprintln!("Error: {}", guard::refusal_now());
         std::process::exit(guard::PARKED_EXIT);
     }
     let r = match cli.command {
@@ -53,8 +53,8 @@ fn main() -> Result<()> {
         }
         Commands::Plan { json } => mount::run_plan(json),
         Commands::Reload => mount::run_reload(),
-        Commands::Absorb { dry_run, include_dirs, early, late } => {
-            absorb::run_absorb(dry_run, include_dirs, early, late)
+        Commands::Absorb { dry_run, include_dirs, early, late, auto } => {
+            absorb::run_absorb(dry_run, include_dirs, early, late, auto)
         }
         Commands::Whiteout { action } => match action {
             cli::WhiteoutAction::Add { path, force } => whiteout::add(&path, force),
@@ -93,6 +93,8 @@ fn main() -> Result<()> {
         Commands::Guard { action } => match action {
             cli::GuardAction::Status => guard::run_status(),
             cli::GuardAction::Rearm => guard::run_rearm(),
+            cli::GuardAction::Pause => guard::run_pause(),
+            cli::GuardAction::Resume => guard::run_resume(),
         },
         Commands::Config { action } => match action {
             cli::ConfigAction::Export { file } => config::run_export(&file),
@@ -103,7 +105,10 @@ fn main() -> Result<()> {
             cli::ModuleAction::List => modskip::run_list(),
             cli::ModuleAction::Skip { id } => modskip::run_skip(&id),
             cli::ModuleAction::Unskip { id } => modskip::run_unskip(&id),
+            cli::ModuleAction::Leave { id } => modskip::run_leave(&id),
+            cli::ModuleAction::Unleave { id } => modskip::run_unleave(&id),
             cli::ModuleAction::Serve { id } => modskip::run_serve(&id),
+            cli::ModuleAction::Takeover { state } => modskip::run_takeover(state.as_deref()),
         },
         Commands::Public { action } => match action {
             cli::PublicAction::List => public::run_list(),

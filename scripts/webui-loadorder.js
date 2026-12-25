@@ -198,6 +198,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
     process.exit(1);
   }
 
+  const built = execCalls.length;
   let bad = 0;
   for (const cmd of execCalls) {
     const r = spawnSync('sh', ['-n', '-c', cmd], { encoding: 'utf8' });
@@ -211,6 +212,19 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
     console.error(bad + ' of ' + execCalls.length + ' command(s) the page built do not parse');
     process.exit(1);
   }
+  // KernelSU Next types every command into one lasting shell and reads the status after it,
+  // so an `exit` in a command must not end that shell.
+  for (const decodes of [false, true]) {
+    vm.runInContext('HOST_DECODES = Promise.resolve(' + decodes + ')', ctx);
+    execCalls.length = 0;
+    ctx.exec('echo out; exit 3');
+    await tick();
+    const r = spawnSync('sh', [], { input: execCalls[0].split('/system/bin/').join('') + '\necho "end $?"\n', encoding: 'utf8' });
+    if (r.stdout !== 'out\nend 3\n') {
+      console.error('an exit in a command ends the manager\'s shell (decodes=' + decodes + '): ' + JSON.stringify(r.stdout));
+      process.exit(1);
+    }
+  }
   console.log('load order OK across ' + srcs.length + ' parts');
-  console.log(execCalls.length + ' built command(s) parse as shell');
+  console.log(built + ' built command(s) parse as shell');
 })();

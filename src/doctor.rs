@@ -2472,8 +2472,23 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             ),
         });
     }
+    let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
     for s in surveyed.unwrap_or_default() {
         let (level, check, detail) = match &s.disposition {
+            crate::absorb::Disposition::Absorb
+            | crate::absorb::Disposition::Redundant
+            | crate::absorb::Disposition::Leaking(_)
+                if takeover_off && s.source.starts_with("/data/adb") =>
+            (
+                Level::Info,
+                "module mount left by design",
+                format!(
+                    "{} <- {} stays mounted and apps can see it: taking over other modules' \
+                     mounts is off. `nomount module takeover on` turns it back on",
+                    s.target.display(),
+                    s.source.display()
+                ),
+            ),
             crate::absorb::Disposition::Declined(crate::absorb::Declined::Framework(id)) => (
                 Level::Info,
                 "module mount left by design",
@@ -2588,7 +2603,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     for e in elsewhere {
         f.push(Finding {
             owner: None,
-            level: Level::Warn,
+            level: if takeover_off && e.mount.source.starts_with("/data/adb") { Level::Info } else { Level::Warn },
             check: "foreign mount in another namespace",
             detail: format!(
                 "{} (from {}) is mounted in {} but not here, so absorb cannot see or unmount \

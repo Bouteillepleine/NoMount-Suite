@@ -297,12 +297,26 @@ impl Fingerprint {
                      install this is expected, as nothing has armed it yet.",
                 )
                 .owner("the state directory")
+        } else if self.guard == "paused" {
+            let mut c = mk("boot guard armed", Verdict::Warn, self.guard.clone())
+                .meaning(
+                    "You paused the Suite, so nothing is served or hidden until you resume it and \
+                     reboot.",
+                )
+                .owner("you");
+            c.fixes.push(crate::check::Fix {
+                label: "Resume",
+                args: vec!["guard".into(), "resume".into()],
+                confirm: String::new(),
+                reload: false,
+            });
+            c
         } else {
             let mut c = mk("boot guard armed", Verdict::Fail, self.guard.clone())
                 .meaning(format!(
                     "The boot guard has tripped, so nothing is being injected. Why: {}. Once you \
                      know the cause, run `nomount guard rearm` and reboot.",
-                    crate::guard::park_reason(crate::guard::read_incident().as_deref())
+                    crate::guard::why_parked()
                 ))
                 .owner("a previous boot");
             c.fixes.push(crate::check::Fix {
@@ -418,6 +432,7 @@ fn count_mounts_split() -> Option<(usize, usize)> {
     // Suite also binds is foreign, and counting it as ours hid it from mounts_foreign.
     let ours: std::collections::HashSet<(std::path::PathBuf, std::path::PathBuf)> =
         tracked.into_iter().collect();
+    let kept = crate::absorb::Kept::read(&rows, &roots);
     let (mut total, mut by_design) = (0usize, 0usize);
     let sourced = rows.iter().filter_map(|r| {
         crate::absorb::source_of(r, &roots).filter(|s| s.starts_with("/data/adb")).map(|s| (r, s))
@@ -427,6 +442,7 @@ fn count_mounts_split() -> Option<(usize, usize)> {
         if ours.contains(&(r.target.clone(), src.clone()))
             || crate::absorb::module_dir_of(&src)
                 .is_some_and(|d| crate::absorb::is_hook_framework(&d))
+            || kept.covers(&src, &r.target)
         {
             by_design += 1;
         }
@@ -770,11 +786,15 @@ pub fn gather() -> Fingerprint {
         (Ok(v), Some(inst)) => pick_probe_uid(inst, v),
         _ => None,
     };
-    let guard = guard_state(
-        crate::mount::guard_tripped(),
-        fs::read_to_string(GUARD_TS).ok(),
-        fs::read_to_string("/proc/sys/kernel/random/boot_id").ok(),
-    );
+    let guard = if crate::guard::is_paused() {
+        "paused"
+    } else {
+        guard_state(
+            crate::mount::guard_tripped(),
+            fs::read_to_string(GUARD_TS).ok(),
+            fs::read_to_string("/proc/sys/kernel/random/boot_id").ok(),
+        )
+    };
     let split = count_mounts_split();
     Fingerprint {
         version: env!("CARGO_PKG_VERSION").to_string(),

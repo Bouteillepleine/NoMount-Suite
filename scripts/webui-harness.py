@@ -71,7 +71,7 @@ COMMANDS = {
         'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); '
         '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; '
         '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; '
-        'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; '
+        'st=on; [ -f "$d/skip_mount" ] && st=nomnt; { [ -f "$d/disable" ] || [ -f "$d/remove" ]; } && st=off; '
         'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
     ),
     "dev": 'echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|'
@@ -138,6 +138,7 @@ window.__FX = __FIXTURES__;
 window.__UNMATCHED = [];
 window.ksu = {
   exec: function (cmd, optsJson, cbName) {
+    if (cmd.slice(0, 2) === '(\\n') cmd = cmd.slice(2, -2);
     var f = window.__FX, key = null, has = function (s) { return cmd.indexOf(s) >= 0; };
     // A live checkwatch.sh consumes the request and rewrites audit.json: the write
     // succeeds, the request is gone when polled, and the next audit read is newer.

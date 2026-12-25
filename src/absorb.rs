@@ -12,11 +12,13 @@ const MOUNTINFO: &str = "/proc/self/mountinfo";
 const MODULE_ROOT: &str = "/data/adb";
 const FOREIGN_ROOT: &str = "/data";
 pub const SKIP_FILE: &str = "/data/adb/nomount/absorb-skip.txt";
-const SKIP_FILE_LEGACY: &str = "/data/adb/nomount/absorb-skip";
+pub(crate) const SKIP_FILE_LEGACY: &str = "/data/adb/nomount/absorb-skip";
 pub const ABSORBED_LIST: &str = "/data/adb/nomount/absorbed.list";
 pub const ABSORBED_TMPFS_LIST: &str = "/data/adb/nomount/absorbed-tmpfs.list";
 const ABSORBED_SEEN_LIST: &str = "/data/adb/nomount/absorbed-seen.list";
 const TREE_SCAN_DEPTH: u32 = 16;
+/// `off` keeps every automatic pass from taking over other modules' mounts. Absent is on.
+pub(crate) const AUTO_FILE: &str = "/data/adb/nomount/absorb.conf";
 
 const BUILTIN_SKIPS: &[&str] = &[
     "/apex/com.android.art/bin/dex2oat",
@@ -24,6 +26,80 @@ const BUILTIN_SKIPS: &[&str] = &[
     "/system/bin/dex2oat", // pre-apex layout
     "/system/bin/app_process",
 ];
+
+pub(crate) fn parse_auto(body: &str) -> Option<bool> {
+    match crate::statefile::list_entries(body)[..] {
+        [] | ["on"] => Some(true),
+        ["off"] => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the automatic passes take over other modules' mounts. Like the opt-out list, a
+/// setting that cannot be read is an error, never the default.
+pub(crate) fn auto_takeover() -> Result<bool> {
+    let body = match fs::read_to_string(AUTO_FILE) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e).with_context(|| format!("read {AUTO_FILE}")),
+    };
+    parse_auto(&body).with_context(|| format!("{AUTO_FILE} holds neither on nor off"))
+}
+
+/// Which mounts stay because of the switch, absorb-skip.txt or a built-in hook path.
+pub(crate) struct Kept {
+    pub off: bool,
+    skips: Vec<String>,
+    hookers: HashSet<String>,
+}
+
+impl Kept {
+    pub(crate) fn read(rows: &[MountRow], roots: &HashMap<String, PathBuf>) -> Self {
+        let (skips, _, _) = skip_list();
+        let hookers = hooking_modules(rows, roots, &skips);
+        Self { off: !auto_takeover().unwrap_or(true), skips, hookers }
+    }
+
+    pub(crate) fn covers(&self, src: &Path, target: &Path) -> bool {
+        self.off
+            || is_skipped(src, target, &self.skips)
+            || module_dir_of(src)
+                .and_then(|d| Some(self.hookers.contains(d.file_name()?.to_str()?)))
+                .unwrap_or(false)
+    }
+}
+
+/// Modules with a mount on a built-in hook path, and modules a path in absorb-skip.txt covers.
+pub(crate) fn left_by_path() -> (HashSet<String>, HashSet<String>) {
+    let rows = read_mountinfo(MOUNTINFO).unwrap_or_default();
+    let roots = fs_roots(&rows);
+    let builtin: Vec<String> = BUILTIN_SKIPS.iter().map(|s| (*s).to_string()).collect();
+    let (skips, _, _) = skip_list();
+    (hooking_modules(&rows, &roots, &builtin), hooking_modules(&rows, &roots, &skips))
+}
+
+/// The boot pass with the switch off: nothing recorded is served again, so each module's own
+/// mount shows. A hide taken from whiteouts.txt goes back there.
+pub(crate) fn release_for_boot() {
+    match read_absorbed_pairs() {
+        Ok(p) if !p.is_empty() => {
+            set_absorbed_pairs(&[]);
+            println!("released {} absorbed rule(s): taking over other modules' mounts is off", p.len());
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("nomount: could not read {ABSORBED_LIST} ({e}) - it stays as it is"),
+    }
+    match read_absorbed_tmpfs() {
+        Ok(rows) if !rows.is_empty() => {
+            let kept: Vec<TmpfsHide> =
+                rows.into_iter().filter(|r| r.durable && !hand_back_durable(&r.target)).collect();
+            set_absorbed_tmpfs(&kept);
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("nomount: could not read {ABSORBED_TMPFS_LIST} ({e}) - it stays as it is"),
+    }
+    write_seen(&HashMap::new());
+}
 
 /// The opt-out list, and whether a file that exists could not be read.
 ///
@@ -58,8 +134,9 @@ fn skip_list() -> (Vec<String>, &'static str, bool) {
     (entries, from, unreadable)
 }
 
+/// `zygisksu` by name too: the installer lists it, but that line can be edited away.
 pub(crate) fn is_hook_framework(module_dir: &Path) -> bool {
-    if module_dir.join("zygisk").is_dir() {
+    if module_dir.ends_with("zygisksu") || module_dir.join("zygisk").is_dir() {
         return true;
     }
     let Ok(bin) = fs::read_dir(module_dir.join("bin")) else {
@@ -865,6 +942,17 @@ pub fn absorbed_pairs() -> Vec<(PathBuf, PathBuf)> {
 pub(crate) fn absorbed_from(id: &str) -> usize {
     let on = |i: &str| i == id;
     absorbed_pairs().iter().filter(|(_, s)| serving_module(s, on).as_deref() == Some(id)).count()
+}
+
+/// Module id -> how many of its own mounts absorb serves instead.
+pub(crate) fn absorbed_by_module() -> std::collections::BTreeMap<String, usize> {
+    let mut by = std::collections::BTreeMap::new();
+    for (_, s) in absorbed_pairs() {
+        if let Some(id) = serving_module(&s, module_on_disk) {
+            *by.entry(id).or_insert(0) += 1;
+        }
+    }
+    by
 }
 
 pub fn read_absorbed_pairs() -> std::io::Result<Vec<(PathBuf, PathBuf)>> {
@@ -2822,7 +2910,7 @@ fn merge_absorbed(all: &mut Vec<(PathBuf, PathBuf)>, fresh: Vec<(PathBuf, PathBu
     }
 }
 
-pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) -> Result<()> {
+pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, auto: bool) -> Result<()> {
     let _pass = if dry_run { None } else { crate::mount::pass_lock() };
     let nm = Nm::new();
     let engine_v = nm
@@ -2843,6 +2931,8 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
         );
     }
 
+    let on = auto_takeover()?;
+
     if !dry_run {
         prune_absorbed_record(early);
     }
@@ -2858,6 +2948,15 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool) ->
                 "dropped {updated} APK rule(s) for an updated app, {stale} for an uninstalled app"
             );
         }
+    }
+    if auto && !on {
+        println!(
+            "nomount absorb: off - other modules' mounts are left alone, and apps can see them"
+        );
+        return Ok(());
+    }
+    if !on {
+        println!("taking over is off for the automatic passes, so what this takes over lasts until the reboot");
     }
     let tmpfs = absorb_rom_tmpfs(dry_run, early);
     let surveyed = survey()?;
@@ -3538,6 +3637,17 @@ mod tests {
         assert!(scope_decision(true, None, &[]));
     }
     use super::*;
+
+    #[test]
+    fn the_takeover_switch_reads_only_on_and_off() {
+        for on in ["", "# note\n", "on\n", "\u{feff}on # default\n"] {
+            assert_eq!(parse_auto(on), Some(true), "{on:?}");
+        }
+        assert_eq!(parse_auto("# mine\noff\n"), Some(false));
+        for bad in ["of", "on\noff\n", "OFF"] {
+            assert_eq!(parse_auto(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn the_mount_checks_see_every_partition_the_planner_guards() {

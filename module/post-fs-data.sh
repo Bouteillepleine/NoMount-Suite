@@ -18,6 +18,7 @@ nm_boot_log_rotate
 # one the page took a live reused pid for the watcher.
 nm_watch_state_reset
 nm_set_bin
+nm_pause_take
 nm_lkm_boot_load
 if [ -n "$KSU" ] || [ -n "$APATCH" ]; then
     nmlog "KSU/APatch detected - the metamodule hook (metamount.sh) owns this boot"
