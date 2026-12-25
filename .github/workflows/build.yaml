@@ -95,6 +95,9 @@ jobs:
       - name: Bootloop guard across simulated boots
         run: sh tests/guard-reset.sh
 
+      - name: Two modules supplying one file
+        run: bash tests/same-file.sh
+
       - name: Overlay layout check against shifted layouts
         run: sh tests/ovl-layout-check.sh
 

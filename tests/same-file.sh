@@ -1,0 +1,198 @@
+#!/bin/bash
+# Two modules supply /system/etc/hosts: "ads" ships the file, "own" bind-mounts its copy.
+# Runs whole boots in a throwaway root, with the real binary and a stand-in for nm.
+#   bash tests/same-file.sh [nomount binary]
+set -u
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+if [ "${1:-}" != --inside ]; then
+	BIN=${1:-}
+	if [ -z "$BIN" ]; then
+		(cd "$HERE" && cargo build --locked -q) || exit 1
+		BIN=${CARGO_TARGET_DIR:-$HERE/target}/debug/nomount
+	fi
+	for ns in "unshare -rm" "sudo -n unshare -m"; do
+		$ns true 2>/dev/null && exec $ns bash "$0" --inside "$BIN"
+	done
+	echo "FAIL: no way to make a mount namespace here"
+	exit 1
+fi
+
+R=$(mktemp -d)
+mount --make-rprivate / 2>/dev/null
+mount -t tmpfs t "$R"
+mkdir -p "$R"/usr "$R"/proc "$R"/dev "$R"/tmp "$R"/data "$R"/system/etc
+mount -t ramfs d "$R/data" # a tmpfs would count as foreign
+M=$R/data/adb/modules N=$R/data/adb/nomount
+mkdir -p "$N" "$M/ads/system/etc" "$M/own" "$M/other"
+mount --rbind /usr "$R/usr"; mount --rbind /proc "$R/proc"; mount --rbind /dev "$R/dev"
+for l in bin lib lib64 sbin; do ln -s "usr/$l" "$R/$l"; done
+cp "$2" "$R/nomount"
+for f in hosts other; do echo stock > "$R/system/etc/$f"; done
+echo ads > "$M/ads/system/etc/hosts"; echo own > "$M/own/hosts"; echo other > "$M/other/f"
+cat > "$R/nm" <<'S'
+#!/bin/bash
+T=/tmp/rules; touch $T; echo "$*" >> /tmp/calls
+drop() { grep -v "^$1 " $T > $T.n; mv $T.n $T; }
+case "$1" in
+v) echo "36 1.36.15" ;;
+list) cat $T ;;
+clear) : > $T ;;
+add) shift; [ "${1:-}" = --public ] && shift
+	while [ $# -ge 2 ]; do drop "$1"; echo "$1 -> $2" >> $T; shift 2; done ;;
+del) drop "$2" ;;
+rule) # rule add|del --uid-range R --uid-excluded LIST target [source]
+	[ -e /tmp/addfails ] && [ "$2" = add ] && { rm /tmp/addfails; echo busy >&2; exit 1; }
+	drop "$7"; [ "$2" = add ] && echo "$7 -> $8 [SCOPE: 0-4294967295] [DENY: $6]" >> $T; : ;;
+esac
+S
+chmod +x "$R/nm"
+
+fails=0
+check() { if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAIL: $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
+n() { NM_BIN=/nm chroot "$R" /nomount "$@" 2>&1; }
+down() { while umount "$R/system/etc/$1" 2>/dev/null; do :; done; }
+binds() { mount --bind "$M/own/hosts" "$R/system/etc/hosts"; mount --bind "$M/other/f" "$R/system/etc/other"; }
+boot() {
+	down hosts; down other; : > "$R/tmp/rules"
+	n mount > "$R/tmp/log"; n absorb --early --auto >> "$R/tmp/log"
+	binds
+	{ n reload; n absorb --auto; } >> "$R/tmp/log"; FIRST=$(rule)
+	n reload > "$R/tmp/late"; n absorb --auto --late >> "$R/tmp/late"
+}
+rule() { sed -n 's,^/system/etc/hosts -> /data/adb/modules/,,p' "$R/tmp/rules"; }
+mounted() { grep -c " $R/system/etc/$1 " /proc/self/mountinfo; }
+rows() { grep -c "^/system/etc/$1	" "$N/absorbed.list" 2>/dev/null; }
+unused() { grep -c '^unused /system/etc/hosts .*(ads ships this file, so the one from own is not used)' "$1"; }
+state() { echo "$(rule) mounts=$(mounted hosts) rows=$(rows hosts)"; }
+ADS="ads/system/etc/hosts mounts=0 rows=0"
+
+echo "both modules on"
+boot
+check "the shipped file serves from the first pass" "$FIRST" "ads/system/etc/hosts"
+check "  and after the late passes" "$(state)" "$ADS"
+check "  the late reload changes nothing" "$(grep -c '+0 ~0 -0 rules' "$R/tmp/late")" 1
+check "  the pass names both modules" "$(unused "$R/tmp/log")" 1
+check "  the module list does not claim it" "$(n module list | grep -c '^own	')" 0
+check "another module's mount is still taken over" "$(mounted other) $(rows other)" "0 1"
+
+echo "scan, and a bind that turns up later"
+binds
+n absorb --dry-run > "$R/tmp/scan"
+check "Scan says the same" "$(unused "$R/tmp/scan")" 1
+check "  and changes nothing" "$(mounted hosts)" 1
+n absorb >/dev/null
+check "Take over drops it" "$(state)" "$ADS"
+
+echo "a stock file as long as the shipped one"
+# again <what the path reads as once the mount is gone>: how often the rule is put back.
+again() {
+	echo "$1" > "$R/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
+	: > "$R/tmp/calls"; n absorb > /dev/null
+	echo "$(state) add=$(grep -c '^add .*/system/etc/hosts ' "$R/tmp/calls")"
+}
+check "the stock bytes show: the rule is put back" "$(again 123)" "$ADS add=1"
+check "the shipped bytes show: it is left alone" "$(again ads)" "$ADS add=0"
+scoped() { echo "/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]" > "$R/tmp/rules"; }
+scoped; again 123 > /dev/null
+check "a rule's own exclusions survive that" "$(rule)" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]"
+check "  and it was put back" "$(grep -c '^rule add ' "$R/tmp/calls")" 1
+scoped; : > "$R/tmp/addfails"; again 123 > /dev/null
+check "  also when the first try fails" "$(rule)" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]"
+scoped; again ads > /dev/null
+check "  and when nothing has to be put back" "$(rule)" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]"
+PART="/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts [SCOPE: 0-10500]"
+echo "$PART" > "$R/tmp/rules"; echo 123 > "$R/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
+n absorb > "$R/tmp/log"
+check "a rule for some uids only is left alone" "$(grep "^/system/etc/hosts " "$R/tmp/rules")" "$PART"
+check "  and that is reported" "$(grep -c 'covers only some uids' "$R/tmp/log") $(grep -c '1 failed' "$R/tmp/log")" "1 1"
+echo "/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts" > "$R/tmp/rules"
+rm "$M/ads/system/etc/hosts"; mkfifo "$M/ads/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
+NM_BIN=/nm timeout 10 chroot "$R" /nomount absorb > /dev/null 2>&1
+check "a shipped file that became a pipe does not block" "$([ $? = 124 ] && echo blocked) $(mounted hosts)" " 0"
+rm "$M/ads/system/etc/hosts"; echo ads > "$M/ads/system/etc/hosts"
+
+echo "an app's APK that another tool also serves"
+A=/data/app/x/base.apk; mkdir -p "$R/data/app/x"; echo 1234567 > "$R$A"; echo patched > "$M/own/a.apk"
+RULE="$A -> /data/adb/modules/own/a.apk [SCOPE: 0-4294967295] [DENY: 10123]"
+echo "$RULE" > "$R/tmp/rules"; mount --bind "$M/own/a.apk" "$R$A"
+n absorb > "$R/tmp/log"
+check "the mount goes, that tool's exclusions stay" "$(grep -c " $R$A " /proc/self/mountinfo) $(grep "^$A " "$R/tmp/rules")" "0 $RULE"
+rm -r "$R/data/app"
+n reload > /dev/null; echo "/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts" > "$R/tmp/rules"
+echo stock > "$R/system/etc/hosts"
+
+echo "the module binds the very file it ships"
+mount --bind "$M/ads/system/etc/hosts" "$R/system/etc/hosts"
+n absorb > "$R/tmp/log"
+check "no conflict is reported" "$(grep -c '^unused' "$R/tmp/log")" 0
+check "  and the bind goes" "$(state)" "$ADS"
+
+# Unchanged for these two: the mounted copy is served until the next reload.
+kept() {
+	mount --bind "$2" "$R/system/etc/hosts"
+	n absorb > "$R/tmp/log"
+	check "$1 is taken over" "$(sed -n 's,^/system/etc/hosts -> ,,p' "$R/tmp/rules") mounts=$(mounted hosts) rows=$(rows hosts)" \
+		"${2#"$R"} mounts=0 rows=1"
+	check "  with no conflict reported" "$(grep -c '^unused' "$R/tmp/log")" 0
+	n absorb > /dev/null
+	check "  and its row stays" "$(rows hosts)" 1
+	n reload > /dev/null; n absorb > /dev/null
+	check "  also after a reload, which serves the shipped file" "$(state)" "ads/system/etc/hosts mounts=0 rows=1"
+	sed -i '/^\/system\/etc\/hosts/d' "$N/absorbed.list"
+}
+echo "not two modules"
+mkdir -p "$M/ads/new" "$R/data/adb/ads"
+echo newer > "$M/ads/new/hosts"; echo newer > "$R/data/adb/ads/hosts"
+kept "a second copy from the same module" "$M/ads/new/hosts"
+kept "a copy from outside the module folders" "$R/data/adb/ads/hosts"
+
+echo "a mount only another process sees"
+# zyg <mounts...>: a process named zygote64, in its own namespace, with these stacked on hosts.
+zyg() {
+	unshare -m bash -c 'cd "$1" && shift && mkdir -p old && pivot_root . old && umount -l /old || exit 1
+		for s; do mount --bind "$s" /system/etc/hosts || exit 1; done
+		echo up > /tmp/zyg; exec -a zygote64 sleep 60' _ "$R" "$@" & Z=$!
+	for _ in $(seq 50); do [ -s "$R/tmp/zyg" ] && break; sleep 0.1; done; rm -f "$R/tmp/zyg"
+}
+seen() { grep ' /system/etc/hosts ' "/proc/$Z/mountinfo" | awk '{print $4}' | tr '\n' ' '; }
+mkdir -p "$R/data/local/tmp"; echo tool > "$R/data/local/tmp/hosts"
+boot
+OWNB=/data/adb/modules/own/hosts TOOL=/data/local/tmp/hosts
+zyg $OWNB
+check "it is there" "$(seen)" "/adb/modules/own/hosts "
+check "Scan offers to drop it" "$(n absorb --dry-run | grep -c 'would drop redundant mount /system/etc/hosts in zygote64')" 1
+check "  and leaves it" "$(seen)" "/adb/modules/own/hosts "
+n absorb > /dev/null
+check "Take over drops it" "$(seen)" ""
+kill $Z; wait $Z 2>/dev/null
+zyg $OWNB $TOOL
+check "Scan does not offer one under another tool's mount" "$(n absorb --dry-run | grep -c 'would drop')" 0
+n absorb > /dev/null
+check "  and Take over touches neither" "$(seen)" "/adb/modules/own/hosts /local/tmp/hosts "
+kill $Z; wait $Z 2>/dev/null
+
+echo "a record from an older version"
+printf '/system/etc/hosts\t/data/adb/modules/own/hosts\n' >> "$N/absorbed.list"
+boot
+check "the row is dropped" "$(state)" "$ADS"
+
+echo "the user's choices come first"
+n module leave own >/dev/null; boot
+check "Leave its mounts alone keeps the mount" "$(state)" "ads/system/etc/hosts mounts=1 rows=0"
+n module unleave own >/dev/null; n module takeover off >/dev/null; boot
+check "the switch off keeps the mount" "$(state)" "ads/system/etc/hosts mounts=1 rows=0"
+n module takeover on >/dev/null
+
+echo "the module that ships the file is not serving"
+OWN="own/hosts mounts=0 rows=1"
+n module skip ads >/dev/null; boot
+check "Don't serve: the other mount is taken over" "$(state)" "$OWN"
+n module unskip ads >/dev/null; boot
+check "  and served again: the shipped file is back" "$(state)" "$ADS"
+touch "$M/ads/disable"; boot
+check "disabled: the other mount is taken over" "$(state)" "$OWN"
+rm -r "$M/ads"; boot
+check "removed: the other mount is taken over" "$(state)" "$OWN"
+
+[ "$fails" = 0 ] && echo "same file: ok" || echo "same file: $fails failed"
+[ "$fails" = 0 ]

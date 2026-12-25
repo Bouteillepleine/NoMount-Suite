@@ -237,6 +237,45 @@ check "  but not with a finding" "$(card '1 finding worth reading')" "ℹ️ 1 f
 check "  nor with one the plan check adds" "$(card 'clean, 2 accepted' 1)" "ℹ️ 1 finding(s) - see the WebUI"
 
 echo
+echo "the saved check after the late passes"
+{ sed -n '/^    _late_absorb() {/,/^    }$/p;/^    _late_check() {/,/^    }$/p' "$HERE/module/service.sh"
+  echo 'late_reload() {'; grep '_recheck=1 ;; esac$' "$HERE/module/service.sh"; echo '}'; } > "$WORK/recheck"
+# recheck <reload counters> <absorb output> [exit of the check]: how often the check ran, and
+# whether it is still due.
+recheck() {
+	( BIN=bin; _recheck=0; nmlog() { :; }; nmlog_absorb_notes() { :; }; : > "$WORK/ran"; _want=${3:-0}
+	  nmto() { shift; case "$2" in absorb) echo "$_out" ;; check) echo "$*" >> "$WORK/ran"; _rc=${_want%% *}; _want=${_want#* }; return "$_rc" ;; esac; }
+	  sleep() { :; }
+	  . "$WORK/recheck"; _rl2_all="nomount reload: $1, +0 -0 binds, 0 failed, 0 skipped"; _out=$2
+	  late_reload; _late_absorb late; _late_check "late passes"
+	  echo "$(grep -c '^bin check --write$' "$WORK/ran") due=$_recheck" )
+}
+fresh
+same='+0 ~0 -0 rules' idle='nomount absorb: nothing to absorb; 1 mount(s) left by design and still visible'
+check "nothing changed: not run again" "$(recheck "$same" "$idle")" "0 due=0"
+check "  nor with a clean mount table" "$(recheck "$same" 'nomount absorb: nothing mounted over the ROM (posture clean)')" "0 due=0"
+check "  nor with the switch off" "$(recheck "$same" "nomount absorb: off - other modules' mounts are left alone, and apps can see them")" "0 due=0"
+check "the late reload changed a rule: run again" "$(recheck '+0 ~1 -0 rules' "$idle")" "1 due=0"
+check "absorb took a mount: run again" "$(recheck "$same" 'nomount absorb: 1 mount(s) absorbed')" "1 due=0"
+check "  also one only another process saw" "$(recheck "$same" "dropped redundant mount /system/etc/hosts in zygote64 (pid 9) (already served by an injection)
+$idle")" "1 due=0"
+check "  also next to a my_* mount that has to stay" "$(recheck "$same" "nomount: LEAK /my_product/a <- /data/adb/modules/m/a is redundant - the next boot then serves it by injection with nothing to absorb
+nomount absorb: 1 mount(s) absorbed as 0 rule(s)")" "1 due=0"
+check "  the my_* mount alone changes nothing" "$(recheck "$same" "nomount: LEAK /my_product/a <- /data/adb/modules/m/a is redundant - the next boot then serves it by injection with nothing to absorb
+nomount absorb: nothing to absorb, but 1 foreign mount(s) remain, plus 0 more left by design - the posture is not clean")" "0 due=0"
+check "a tmpfs over a ROM folder was taken: run again" "$(recheck "$same" "nomount absorb: 1 ROM director(ies) emptied mountlessly (0 failed)
+$idle")" "1 due=0"
+check "absorb dropped a rule of its own: run again" "$(recheck "$same" "released 1 absorbed rule(s) now on the opt-out list: /system/etc/x
+$idle")" "1 due=0"
+check "an app's APK was served again: run again" "$(recheck "$same" "re-served 1 recorded APK rule(s)
+$idle")" "1 due=0"
+check "a check that found something is done" "$(recheck '+0 ~1 -0 rules' "$idle" 2)" "1 due=0"
+check "  one that timed out is tried once more, and stays due" "$(recheck '+0 ~1 -0 rules' "$idle" 124)" "2 due=1"
+check "  and one that could not be saved" "$(recheck '+0 ~1 -0 rules' "$idle" 4)" "2 due=1"
+check "  the second try can settle it" "$(recheck '+0 ~1 -0 rules' "$idle" '124 1')" "2 due=0"
+: > "$NMDIR/disabled"
+check "a paused Suite does not run it" "$(recheck '+0 ~1 -0 rules' "$idle")" "0 due=1"
+
 echo "watchers across a soft reboot"
 fresh; boot foreground; : > "$NMDIR/.uidwatch.lock"; echo "$(cat "$NM_BOOT_ID") 1" > "$NMDIR/.watchers"
 nm_watch_state_reset

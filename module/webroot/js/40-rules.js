@@ -707,6 +707,7 @@
         [/^would drop redundant mount /, "info", "would unmount"],
         [/^would release the hide on /, "info", "would unhide"],
         [/^redundant /,               "vfs",  "already served"],
+        [/^unused /,                  "off",  "not used"],
         [/^would absorb /,            "info", "would take over"],
         [/^would empty /,             "info", "would empty"],
         [/^nomount: LEAK /,           "info", "cannot be taken over"],
@@ -754,7 +755,8 @@
       "Take over other modules' mounts?",
       "Each bind another module made is re-served as a Prism injection and then unmounted. " +
       "The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. " +
-      "If something depended on the mount itself rather than its contents, reboot to restore it.",
+      "If another module ships the same file, that module's file is used instead. " +
+      "To keep a module's mounts, choose Leave alone for it, then reboot.",
       "Take over"))) return;
     const done = busy(btn, "Taking over...");
     markDirty();

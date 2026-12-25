@@ -498,6 +498,7 @@
     "coverage unchecked": "覆盖未检查",
     "none": "无",
     "Reloaded": "已重新加载",
+    "not used": "未使用",
     "needs --include-dirs": "需要 --include-dirs",
     "(no output)": "（无输出）",
     "the root manager ran the command but did not return its result": "root 管理器执行了命令，但没有返回结果",
@@ -517,8 +518,8 @@
     "deferred to next boot": "推迟到下次开机",
     "Nothing to take over (per the last Scan)": "没有可接管的内容（根据上次扫描）",
     "Take over other modules' mounts?": "接管其他模块的挂载？",
-    "Each bind another module made is re-served as a Prism injection and then unmounted. The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. If something depended on the mount itself rather than its contents, reboot to restore it.":
-      "其他模块创建的每个 bind 挂载都会改为 Prism 注入提供，然后卸载。文件仍会送达应用；挂载本身不再存在。Hook 框架的 bind 挂载保持不动。如果有东西依赖挂载本身而不是其内容，重启即可恢复。",
+    "Each bind another module made is re-served as a Prism injection and then unmounted. The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. If another module ships the same file, that module's file is used instead. To keep a module's mounts, choose Leave alone for it, then reboot.":
+      "其他模块创建的每个 bind 挂载都会改为 Prism 注入提供，然后卸载。文件仍会送达应用；挂载本身不再存在。Hook 框架的 bind 挂载保持不动。如果另一个模块自带同一文件，则改用那个模块的文件。要保留某个模块的挂载，请为它选择“不接管”，然后重启。",
     "Deferred: my_* mounts cannot be taken over while Android is running": "已推迟：Android 运行期间无法接管 my_* 挂载",
     "Taken over, with my_* mounts deferred": "已接管，my_* 挂载已推迟",
     "Mounts taken over": "挂载已接管",
@@ -831,6 +832,8 @@
   P(/^(\d+) candidate\(s\) found$/, "找到 $1 个候选");
   P(/^Could not re-arm the guard; it is still parked\. ?(.*)$/, (m, a) => "无法重新启用保护；Suite 仍处于停用状态。" + t(a));
   P(/^Remove (.+), the rule hiding this app$/, "移除隐藏此应用的规则 $1");
+  P(/^(\S+) ships this file, so the one from (\S+) is not used(.*)$/, (m, a, b, c) =>
+    a + " 自带此文件，因此不使用 " + b + " 的文件" + c);
   P(/^also covered by (.+)$/, "也被 $1 覆盖");
   P(/^Hidden apps · (\d+)(?: of (\d+) · (\d+) to apply)?$/, (m, a, b, c) =>
     "已隐藏的应用 · " + a + (b ? " / " + b + " · " + c + " 个待应用" : ""));
