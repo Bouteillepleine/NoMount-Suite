@@ -261,13 +261,19 @@
     </div>
     <div id="abbody">
       <p class="note u-mt0">A module that <b>bind-mounts its own content</b> leaves a mount any scanner can read. Absorbing re-serves it as a Prism injection and unmounts the original: same content, no mount.</p>
-      <p class="note">Automatic; the chip is the result. Buttons handle late mounts.</p>
+      <p class="note">The buttons do it by hand, until the next reboot if the switch is off.</p>
       <details class="ndet">
         <summary>When it runs</summary>
         <p class="note">After each boot script, again at 45s; pre-zygote with <code>my_hookless</code>.</p>
         <p class="note">Hook-framework binds are never taken over.</p>
       </details>
-      <div class="uidbar">
+      <div class="subsec-h">Take over other modules' mounts</div>
+      <div class="seg" id="takeSeg" role="radiogroup" aria-label="Take over other modules' mounts">
+        <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="on" data-act="setTakeover" data-arg="on">On</button>
+        <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="off" data-act="setTakeover" data-arg="off">Off</button>
+      </div>
+      <div class="segstate" id="takeState">Reading...</div>
+      <div class="uidbar u-mt9">
         <button class="act u-flex1" data-act="abScan">Scan</button>
         <button class="act danger u-flex1" data-act="abAbsorb">Absorb</button>
       </div>
@@ -354,6 +360,8 @@
     </div>
     <div class="btns">
       <button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm</button>
+      <button class="act u-hide" id="gresume" data-act="resumeSuite">Resume</button>
+      <button class="act u-hide" id="gpause" data-act="pauseSuite">Pause</button>
       <button class="act u-hide" id="greboot" data-act="rebootDevice">Reboot</button>
       <button class="act u-hide" id="gbootlog" data-act="showBootLog">Boot log</button>
     </div>

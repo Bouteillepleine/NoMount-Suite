@@ -1871,6 +1871,14 @@ pub fn run_mount() -> Result<()> {
     nm.version()
         .context(engine_down_hint())?;
 
+    let takeover = crate::absorb::auto_takeover();
+    match &takeover {
+        Ok(false) => crate::absorb::release_for_boot(),
+        Ok(true) => {}
+        Err(e) => eprintln!("nomount: {e:#} - no absorbed rule is served again this boot"),
+    }
+    let takeover = matches!(takeover, Ok(true));
+
     let (mut plan, skipped, _refused) = collect_plan()?;
 
     let durable: Vec<String> = crate::whiteout::read().context(
@@ -1945,6 +1953,7 @@ pub fn run_mount() -> Result<()> {
         .context("could not clear the engine before rebuilding - rules from uninstalled or updated modules would survive the pass")?;
     let hidden = crate::cli::handlers::reapply_blocklist(&nm, true);
     let recorded = match crate::absorb::read_absorbed_pairs() {
+        Ok(_) if !takeover => Vec::new(),
         Ok(v) => v,
         Err(e) => {
             eprintln!(

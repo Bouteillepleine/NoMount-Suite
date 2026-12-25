@@ -22,7 +22,7 @@ Exit codes:
   0  done                                3  partial: mount/reload left rules unserved
   1  error, or a check FAIL/REBOOT row   4  check could not save its report
   2  not clean (check --strict, verify drift)
-  5  parked by the bootloop guard: a serving verb refused to run"
+  5  parked by the bootloop guard, or paused: a serving verb refused to run"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -59,6 +59,9 @@ pub enum Commands {
         /// The boot's last pass: drops a recorded bind its module has stopped making
         #[arg(long, hide = true, conflicts_with = "early")]
         late: bool,
+        /// Run by the boot scripts: does nothing new while `module takeover` is off
+        #[arg(long, hide = true)]
+        auto: bool,
     },
     /// The durable hide-a-path list, re-applied on every boot
     Whiteout {
@@ -177,6 +180,10 @@ pub enum GuardAction {
     Status,
     /// Clear the park and the counter (the record is kept as incident.prev); reboot after
     Rearm,
+    /// Serve and hide nothing from the next reboot on; no incident is recorded
+    Pause,
+    /// Undo a pause; reboot after, unless no reboot came in between
+    Resume,
 }
 
 #[derive(Subcommand)]
@@ -197,14 +204,25 @@ pub enum ConfigAction {
 
 #[derive(Subcommand)]
 pub enum ModuleAction {
-    /// The skip list, built-in entries included
+    /// The skip list, built-in entries included, and modules whose own mounts are taken over
+    /// or left alone
     List,
     /// Serve nothing from this module from the next Reload or boot; its scripts still run
     Skip { id: String },
     /// Take a module off the skip list
     Unskip { id: String },
+    /// Leave the module's own mounts alone from the next boot (absorb-skip.txt). Apps can see them
+    Leave { id: String },
+    /// Take a module off absorb-skip.txt, so its own mounts are taken over again
+    Unleave { id: String },
     /// Delete the module's own skip_mount marker, so the Suite serves it from the next Reload
     Serve { id: String },
+    /// Take over other modules' own mounts at boot: on (default) or off. Off leaves them
+    /// mounted from the next boot, and apps can see them. No value shows the setting
+    Takeover {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -483,7 +501,7 @@ mod tests {
         for c in [
             Commands::Mount,
             Commands::Reload,
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false, auto: false },
             Commands::Vfs {
                 action: VfsAction::Add {
                     virtual_path: "/a".into(),
@@ -504,7 +522,7 @@ mod tests {
         for c in [
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Plan { json: false },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false, auto: false },
             Commands::Export { dir: None },
             Commands::Snapshot,
             Commands::Verify,
@@ -530,6 +548,9 @@ mod tests {
             Commands::Module { action: ModuleAction::List },
             Commands::Module { action: ModuleAction::Skip { id: "m".into() } },
             Commands::Module { action: ModuleAction::Serve { id: "m".into() } },
+            Commands::Module { action: ModuleAction::Leave { id: "m".into() } },
+            Commands::Guard { action: GuardAction::Pause },
+            Commands::Guard { action: GuardAction::Resume },
             Commands::Public { action: PublicAction::Add { paths: vec!["/x".into()] } },
             Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
             Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false, force: false } },
@@ -570,7 +591,7 @@ mod tests {
             Commands::Whiteout { action: WhiteoutAction::Add { path: "/a".into(), force: false } },
             Commands::Whiteout { action: WhiteoutAction::Remove { path: "/a".into() } },
             Commands::Whiteout { action: WhiteoutAction::Apply { early: false } },
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false, auto: false },
         ] {
             assert!(changes_ghost_inputs(&c), "a mutating verb must re-derive the _ghost tables");
         }
@@ -597,7 +618,7 @@ mod tests {
             Commands::Vfs { action: VfsAction::List },
             Commands::Whiteout { action: WhiteoutAction::List },
             Commands::Whiteout { action: WhiteoutAction::Suggest },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false, auto: false },
             Commands::Mount,
             Commands::Reload,
             Commands::Plan { json: false },

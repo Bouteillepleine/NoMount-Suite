@@ -19,7 +19,8 @@ if [ -e "$NMDIR/disabled" ]; then
     "$BIN" guard status
     echo "$_now" > "$TAP"
     echo
-    echo "Tap the action button again within 15 s to re-arm."
+    if nm_paused; then echo "Tap the action button again within 15 s to resume."
+    else echo "Tap the action button again within 15 s to re-arm."; fi
     exit 0
 fi
 

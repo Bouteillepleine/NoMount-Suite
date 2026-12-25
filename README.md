@@ -137,6 +137,13 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
 - The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
   SUSFS-level traces are other tools' job.
 
+## Pausing it
+
+**Checks → Bootloop guard → Pause**, or `nomount guard pause`, then reboot. Everything
+works as usual until that reboot; after it nothing is served or hidden, so hidden apps
+lose their protection. **Resume** before the reboot cancels it. After it, **Resume**, or
+`nomount guard resume`, and another reboot bring it back.
+
 ## If your phone bootloops
 
 1. Let it boot twice more. After two boots that do not finish, the third comes up
@@ -188,8 +195,17 @@ only, without patching call sites. Delete the file to go back.
 - **One hide list for everything served.** There is no saved per-module app list. To
   stop serving one module, turn it off in your manager and tap **Reload** on
   **Status**; its `my_*` files wait for a reboot. To keep a module enabled (its
-  scripts still run) but not served, run `nomount module skip <id>` and Reload.
+  scripts still run) but not served, pick **Rules → Modules → Change → Don't serve**,
+  or run `nomount module skip <id>` and Reload. If it mounts files itself, also run
+  `nomount module leave <id>` and reboot.
   `nomount module list` shows the list, which is kept in `/data/adb/nomount/blocklist`.
+- **A module that mounts its own files.** The Suite takes such mounts over, which can
+  break an app that edits the file, like AdAway with a hosts module. Pick **Leave its
+  mounts alone** there, or run `nomount module leave <id>`, then reboot. To leave every
+  module's mounts alone, turn off **Rules → Absorbable mounts → Take over other modules'
+  mounts**, or run `nomount module takeover off`. Detectors can see a mount that is left
+  alone. Hook frameworks (Zygisk, LSPosed) are always left alone, because taking them
+  over breaks them.
 - **Two modules, one file.** The module whose id sorts last serves it, and a file wins
   over another module's deletion of it. `nomount check` lists each case as "target
   claimed twice", and `nomount plan` marks it `COLLIDED`.

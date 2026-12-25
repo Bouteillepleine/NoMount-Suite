@@ -156,7 +156,7 @@ fi
 # "late module content may not be served" up for the whole boot. $1 labels the log line.
 nm_svc_card() {
     if [ -e "$NMDIR/disabled" ]; then
-        nm_card "⛔ disabled - bootloop guard tripped, see the WebUI" \
+        nm_card "$(nm_parked_card)" \
             || nmlog "⚠ could not write the module description card (manager slow or refused)"
     elif [ -x "$BIN" ]; then
         nm_rule_counts
@@ -296,7 +296,7 @@ fi
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hookran" = 1 ]; then
     nm_stage absorb
-    _ab_all=$(nmto 90 "$BIN" absorb 2>&1)
+    _ab_all=$(nmto 90 "$BIN" absorb --auto 2>&1)
     _ab_rc=$?
     nmlog_absorb_notes "$_ab_all"
     _ab=$(printf '%s\n' "$_ab_all" | tail -1)
@@ -314,7 +314,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     [ -d /sdcard/Android ] && _unlocked=1
     _late_absorb() {
         _abw=$1; shift
-        _ab2_all=$(nmto 90 "$BIN" absorb "$@" 2>&1)
+        _ab2_all=$(nmto 90 "$BIN" absorb --auto "$@" 2>&1)
         _ab2_rc=$?
         nmlog_absorb_notes "$_ab2_all"
         _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)

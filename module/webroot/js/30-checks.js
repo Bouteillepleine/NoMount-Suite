@@ -93,6 +93,8 @@
   // a timeout or a missing bridge says nothing about the engine, and a live read beats a
   // cached report that once said engine: null.
   function engineDown(r) {
+    // A paused boot does not load an engine module, so the pause is the reason to show.
+    if (GUARD_TRIPPED === true && GUARD_PAUSED) return false;
     if (ENGINE_STATE === "absent" || ENGINE_STATE === "unreachable") return true;
     if (ENGINE_STATE === "live" || ENGINE_STATE === "refused") return false;
     return !!r && ranSection(r, "device") && r.engine === null;
@@ -157,6 +159,7 @@
       dot.className = "hl-dot info";
       txt.innerHTML = engineDown(r)
         ? "<b>The engine isn’t running</b> <span class=\"age\">· nothing is being injected</span>"
+        : GUARD_PAUSED ? "<b>Paused by you</b>"
         : "<b>The bootloop guard tripped</b> <span class=\"age\">· the Suite disabled itself</span>";
       return;
     }
@@ -471,7 +474,7 @@
     const down = engineDown(r);
 
     if (down) { chip.textContent = "engine down"; chip.className = "chip info"; }
-    else if (guardTripped(r)) { chip.textContent = "guard tripped"; chip.className = "chip info"; }
+    else if (guardTripped(r)) { chip.textContent = GUARD_PAUSED ? "paused" : "guard tripped"; chip.className = "chip info"; }
     else if (attention.length) {
       chip.textContent = attention.length + (attention.length > 1 ? " findings" : " finding");
       chip.className = "chip info";
@@ -504,17 +507,19 @@
     if (down || guardTripped(r)) {
       sub.textContent = down
         ? "The engine is not answering, so nothing here describes what is being served."
+        : GUARD_PAUSED ? "You paused NoMount, so nothing is served or hidden."
         : "The Suite disabled itself, so nothing is being injected.";
       list.innerHTML =
         '<div class="frow"><div class="fname">' +
-        (down ? "The engine isn’t running" : "The bootloop guard tripped") + "</div>" +
+        (down ? "The engine isn’t running" : GUARD_PAUSED ? "Paused by you" : "The bootloop guard tripped") + "</div>" +
         '<div class="fmean">' +
         (down
           ? "Nothing is being injected, so a clean result below says nothing about how you " +
             "look to an app."
+          : GUARD_PAUSED ? "Resume it in Bootloop guard below."
           : "Re-arm it in Bootloop guard below, then reboot.") +
         '</div><div class="fmeta"><span class="tag info">' +
-        (down ? "engine down" : "guard tripped") + "</span></div></div>" +
+        (down ? "engine down" : GUARD_PAUSED ? "paused" : "guard tripped") + "</span></div></div>" +
         groups(attention);
       return;
     }
@@ -801,7 +806,7 @@
 
   // The commands a row may offer. A report from another build must not run anything else.
   const FIX_VERBS = ["public add", "module serve", "module skip"];
-  const FIX_PLAIN = ["uid apply", "guard rearm", "reload"];
+  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload"];
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
@@ -817,7 +822,8 @@
     markDirty();
     const r = plain
       ? (verb === "uid apply" ? await nm("uid apply")
-        : verb === "guard rearm" ? await nm("guard rearm") : await nm("reload"))
+        : verb === "guard rearm" ? await nm("guard rearm")
+        : verb === "guard resume" ? await nm("guard resume") : await nm("reload"))
       : verb === "public add"
       ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
       : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
@@ -857,7 +863,8 @@
     const why = [];
     if (apk > 0) why.push(apk + " system APK" + (apk > 1 ? "s" : "") + " changed; apps over them can force-close until then");
     if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
-    if (PENDING_MY > 0) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
+    // While parked or paused a reboot alone serves nothing.
+    if (PENDING_MY > 0 && GUARD_TRIPPED !== true) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
     if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
     w.hidden = !why.length;
     if (why.length) {
@@ -901,8 +908,11 @@
       : "Saved when the bootloop guard fired. Not live state.";
     const el = $("incwarn");
     if (el) {
-      const dr = await exec("[ -e /data/adb/nomount/disabled ] && echo 1 || echo 0");
-      const off = ((dr && dr.stdout) || "").trim() === "1";
+      const dr = await exec("D=/data/adb/nomount/disabled; [ -e $D ] || { echo 0; exit 0; }; " +
+        "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1");
+      const mark = ((dr && dr.stdout) || "").trim();
+      if (mark === "paused") { el.hidden = true; return; }
+      const off = mark === "1";
       let now = false, holder = "";
       if (noEntry && !off) {
         const nr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +

@@ -14,6 +14,7 @@
   }
   // The one place the recovery step is named: the guard card lives on the Checks tab.
   const GUARD_HINT = "Re-arm it in Checks \u2192 Bootloop guard, then reboot.";
+  const PAUSE_HINT = "Resume it in Checks \u2192 Bootloop guard.";
   function expandCard(id) {
     const card = $(id);
     if (!card || !card.classList.contains("collapsed")) return;
@@ -41,7 +42,9 @@
   }
   async function exec(cmd, opts = {}) {
     if (!HOST_DECODES) HOST_DECODES = hostDecodes();
-    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : cmd, opts);
+    // A subshell: KernelSU Next runs commands in one lasting shell, where a bare `exit` ends it
+    // and the result is lost.
+    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : "(\n" + cmd + "\n)", opts);
   }
   function execRaw(cmd, opts) {
     return new Promise((resolve) => {
@@ -132,6 +135,7 @@
 
   function failText(r, fallback) {
     const e = ((r && r.stderr) || "").trim();
+    if (/you paused the Suite/.test(e)) return "Blocked. NoMount is paused. " + PAUSE_HINT;
     if ((r && r.errno === 5) || /bootloop guard has parked the Suite/.test(e)) {
       const why = (e.match(/Why: (.*?)\.(?: Hint: | `nomount guard)/) || [])[1];
       return "Blocked. The bootloop guard disabled the Suite, so nothing is injected. " +
@@ -265,6 +269,12 @@
   // This boot's id, or null while unknown.
   let BOOT_ID = null;
   let GUARD_TRIPPED = null;
+  // The marker is the user's own pause, not a guard trip.
+  let GUARD_PAUSED = false;
+  // A pause tapped since the last boot: everything still runs until the reboot.
+  let PAUSE_NEXT = false;
+  // The switch for every module: boot takes over the mounts they make. null until read.
+  let TAKEOVER = null;
   // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.
   let HIDDEN_APPS = null;
   let HERO_CLEAN = null;

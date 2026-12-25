@@ -57,6 +57,7 @@ chmod 0755 "$BIN" "$NM_BIN" 2>/dev/null
 # boot serves nothing until service.sh's post-boot reload. Costs one probe:
 # nm_lkm_boot_load returns immediately when the engine already answers, and this
 # is inside the flock guard so only one instance can reach it.
+nm_pause_take
 nm_lkm_boot_load
 
 nm_delink_ksud "susfs-action guard"
@@ -100,7 +101,7 @@ nm_notify_mounted
     _mods=${_nmods:-0}
     [ "${_wo:-0}" -gt 0 ] 2>/dev/null && _wof=" · $_wo hidden" || _wof=""
     if [ -e "$NMDIR/disabled" ]; then
-        _desc="⛔ disabled - bootloop guard tripped, see the WebUI"
+        _desc=$(nm_parked_card)
     elif [ "${_driver_ok:-1}" = 0 ] && nm_lkm_zip; then
         _desc="⛔ engine module did not load on this kernel - see the WebUI"
     elif [ "${_driver_ok:-1}" = 0 ]; then

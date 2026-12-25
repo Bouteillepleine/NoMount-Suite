@@ -203,14 +203,14 @@ fn gather(asked: &Path, as_pkg: Option<&str>) -> Result<Facts> {
             &crate::mount::load_blocklist(),
         ),
         parked: crate::mount::guard_tripped()
-            .then(|| crate::guard::park_reason(crate::guard::read_incident().as_deref())),
+            .then(crate::guard::why_parked),
     })
 }
 
 fn lines(f: &Facts) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     if let Some(why) = &f.parked {
-        out.push(("parked", format!("the bootloop guard stopped the Suite, so nothing is served: {why}")));
+        out.push(("parked", format!("nothing is served: {why}")));
     }
     if let Some(a) = &f.asked {
         out.push(("path", format!("{} is {}", a.display(), f.path.display())));

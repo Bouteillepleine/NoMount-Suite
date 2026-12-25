@@ -99,7 +99,7 @@ if _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.
 fi
 
 if _has_entries "$NMDIR/absorbed.list" && nm_pass_ran; then
-    _abs_all=$(nmto 60 "$BIN" absorb 2>&1)
+    _abs_all=$(nmto 60 "$BIN" absorb --auto 2>&1)
     _abs_rc=$?
     nmlog_absorb_notes "$_abs_all"
     if [ "$_abs_rc" -eq 124 ]; then

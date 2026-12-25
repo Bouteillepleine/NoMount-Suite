@@ -16,7 +16,7 @@
       'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); ' +
       '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; ' +
       '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; ' +
-      'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; ' +
+      'st=on; [ -f "$d/skip_mount" ] && st=nomnt; { [ -f "$d/disable" ] || [ -f "$d/remove" ]; } && st=off; ' +
       'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
     ));
     const probed = /(^|\n)done=1$/.test((r.stdout || "").trim());
@@ -33,11 +33,18 @@
     if (!out) { box.innerHTML = '<div class="empty">No modules installed.</div>'; $("modcount").textContent = "0"; $("mMod").textContent = "0"; return; }
     const byModule = await planByModule();
     // Ids on the module skip list: "yours" can be taken off it, "built in" cannot.
-    const skipBy = Object.create(null);
+    // leftBy: its own mounts are left alone. ownBy: they are taken over.
+    const skipBy = Object.create(null), leftBy = Object.create(null), ownBy = Object.create(null);
+    TAKEOVER = null;
     ((await nm("module list")).stdout || "").split("\n").forEach(function (l) {
+      const t = /^take over other modules' mounts: (on|off)$/.exec(l);
+      if (t) TAKEOVER = t[1] === "on";
       const m = /^([A-Za-z0-9._-]+)\t(yours|built in)\b/.exec(l);
       if (m) skipBy[m[1]] = m[2];
+      const o = /^([A-Za-z0-9._-]+)\t(own mounts taken over|mounts left alone(?: by a path)?|mounts always left alone)\b/.exec(l);
+      if (o) (o[2] === "own mounts taken over" ? ownBy : leftBy)[o[1]] = o[2];
     });
+    paintTakeover();
     // Served means the engine holds a live rule from the module, not that the plan lists
     // files: with the engine down or the Suite parked the plan still has them.
     const dump = await ruleDump();
@@ -67,10 +74,11 @@
       let label, cls, showCnt = false, tip = "";
       if (p[1] === "suite") { label = "suite"; cls = "suite"; tip = "The NoMount Suite metamodule itself."; }
       else if (p[1] === "su") { label = "su backend"; cls = "su"; served++; planned++; tip = "Provides su; not injected by the Suite."; }
-      else if (p[1] === "off") { label = "skipped"; cls = "off"; tip = "Has a disable / remove / skip_mount marker, so the Suite leaves it alone."; }
+      else if (p[1] === "off" || (p[1] === "nomnt" && !leftBy[id] && !ownBy[id])) { label = "skipped"; cls = "off"; tip = "Has a disable / remove / skip_mount marker, so the Suite leaves it alone."; }
       else if (skipBy[id]) {
         label = skipBy[id] === "yours" ? "skipped by you" : "skipped"; cls = "off";
-        tip = skipBy[id] === "yours" ? "On your module skip list, so the Suite serves none of its files."
+        tip = skipBy[id] === "yours" ? (ownBy[id] ? "The files it mounts itself are served until the next reboot."
+                                                 : "On your module skip list, so the Suite serves none of its files.")
                                      : "The Suite never serves this module.";
       }
       else if (!plan) { label = "?"; cls = "off"; tip = "The plan could not be read, so what this module contributes is unknown."; }
@@ -88,11 +96,24 @@
       else if (plan.vfs) { label = "vfs"; cls = "vfs"; served++; planned++; showCnt = true; }
       else if (plan.bind) { label = "bind"; cls = "off"; served++; planned++; showCnt = true;
                             tip = "Served by a real bind mount, not an injection: a my_* target is bound unless the my_hookless trial is on."; }
+      else if (leftBy[id] && leftBy[id] !== "mounts always left alone") {
+        label = "left alone"; cls = "off";
+        tip = ownBy[id] ? "From the next reboot this module mounts its files itself, and apps can see that."
+                        : "This module mounts its files itself, and apps can see that.";
+      }
+      else if (ownBy[id] && !isLive(id)) {
+        label = "not live"; cls = "info"; planned++;
+        tip = !dump.ok ? "The engine's rule list could not be read, so whether it is served is unknown."
+          : "NoMount took over its mounts, but the engine holds no rule from it. Reboot to serve them again.";
+      }
+      else if (ownBy[id]) { label = "mounts taken over"; cls = "vfs"; served++; planned++; tip = "This module mounts files itself. NoMount serves them instead, without a mount."; }
       else { label = "nothing to inject"; cls = "off"; tip = "This module ships no files the Suite can serve: scripts, zygisk, binaries, or an empty partition directory."; }
+      // A new choice takes its taken-over files away only at the reboot.
+      if (ownBy[id] && isLive(id) && (label === "left alone" || label === "skipped by you")) { served++; planned++; }
       // A module that contributes nothing says so in the left slot, where a file
       // count would be. As a chip it sat where `mountless` sits on every other
       // row, and the column stopped being a column.
-      const quiet = label === "skipped" || label === "skipped by you" || label === "nothing to inject";
+      const quiet = label === "skipped" || label === "skipped by you" || label === "left alone" || label === "nothing to inject";
       const files = (showCnt && cnt > 0)
         ? `<span class="files">${cnt} file${cnt > 1 ? "s" : ""}</span>`
         : quiet
@@ -122,27 +143,110 @@
         : `<div class="mname">${esc(id)}</div>`;
       return `<div class="mrow${uns ? " unserved" : ""}">${head}${why}` +
              `<div class="mmeta">${files}${kind}${vis}` +
-             (label === "skipped by you"
-               ? `<button class="act u-btn-tight" data-act="unskipModule" data-nmm="${esc(id)}">Serve again</button>` : "") +
-             `</div></div>`;
+             `</div>` +
+             moduleChoice(id, p[1], skipBy[id], leftBy[id], mnt > 0 || !!ownBy[id]) +
+             `</div>`;
     }).join("");
     MOD_SERVED = dump.ok ? served : -1;
     MOD_PLANNED = planned;
     paintModuleMetric();
   }
 
-  async function unskipModule(btn) {
-    const id = btn.getAttribute("data-nmm") || "";
-    if (!/^[A-Za-z0-9._-]+$/.test(id)) return;
+  // Serve, leave its own mounts alone, or don't serve, worked out from both lists.
+  function moduleChoice(id, st, skip, left, own) {
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || (st !== "on" && st !== "nomnt") || skip === "built in") return "";
+    const always = left === "mounts always left alone", byPath = left === "mounts left alone by a path";
+    const listed = left === "mounts left alone";
+    const cur = skip ? "skip" : listed ? "leave" : "serve";
+    const opts = [["serve", "Serve"]];
+    if (!always) opts.push(["leave", "Leave its mounts alone"]);
+    opts.push(["skip", "Don't serve"]);
+    const notes = [];
+    if (always) notes.push("Its own mounts are always left alone: taking them over breaks its hooks.");
+    else if (byPath) notes.push("A path in absorb-skip.txt already leaves its mounts alone. Only editing that file changes it.");
+    else if (!own) notes.push("It has no mounts of its own now.");
+    else if (cur === "skip" && !listed) {
+      notes.push("Its own mounts are still taken over. Tap Don't serve again to leave them alone.");
+    }
+    if (TAKEOVER === false && !always) {
+      notes.push("Taking over mounts is off for all modules, so its mounts are left alone whatever you pick.");
+    }
+    return `<details class="ndet"><summary>Change</summary><div class="seg u-mt9" role="radiogroup" aria-label="What NoMount does with this module">` +
+      opts.map((o) => `<button type="button" class="seg-b${o[0] === cur ? " on" : ""}" role="radio" ` +
+        `aria-checked="${o[0] === cur}" data-act="setModule" data-arg="${o[0]}" data-cur="${cur}" ` +
+        `data-left="${listed ? 1 : 0}" data-own="${own && !always && !byPath ? 1 : 0}" data-nmm="${esc(id)}">${o[1]}</button>`).join("") +
+      `</div>` + notes.map((n) => `<p class="note">${n}</p>`).join("") + `</details>`;
+  }
+
+  function paintTakeover() {
+    const seg = $("takeSeg");
+    seg.classList.toggle("unknown", TAKEOVER === null);
+    seg.querySelectorAll(".seg-b").forEach(function (b) {
+      const on = TAKEOVER !== null && (b.dataset.v === "on") === TAKEOVER;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    $("takeState").textContent = TAKEOVER === null ? "Could not read the saved setting."
+      : TAKEOVER ? "Done at every boot. Change a single module under Modules."
+      : "Every module's own mounts are left alone. Apps and detectors can see them.";
+  }
+  async function setTakeover(btn, to) {
+    if ((to !== "on" && to !== "off") || (TAKEOVER !== null && (to === "on") === TAKEOVER)) return;
+    if (to === "off" && !(await confirmAction("Stop taking over mounts?",
+      "After a reboot, modules that mount their own files do it themselves again. Apps and " +
+      "detectors can see those mounts. The choice you made for each module is kept.",
+      "Turn off"))) return;
     const done = busy(btn);
     markDirty();
-    const r = await nm("module unskip " + shq(id));
-    const rl = r.errno === 0 ? await nm("reload") : null;
-    const ok = !!rl && rl.errno === 0;
-    toast(ok ? "Reloaded. If it has my_* files, reboot to serve them" : rl ? "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim()) : failText(r),
-          ok ? "ok" : "bad");
+    const r = await nm("module takeover " + shq(to));
+    done();
+    toast(r.errno === 0 ? "Saved · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    await refreshModules();
+    if (r.errno === 0) rebootDevice(null, "Your choice is saved.");
+  }
+
+  async function setModule(btn, to) {
+    const id = btn.getAttribute("data-nmm") || "", cur = btn.getAttribute("data-cur");
+    const left = btn.getAttribute("data-left") === "1", own = btn.getAttribute("data-own") === "1";
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || (to === cur && (to !== "skip" || left))) return;
+    if (to === "leave" && !(await confirmAction("Leave its mounts alone?",
+      own ? "The module mounts its files itself again, as it does without NoMount. Apps and " +
+            "detectors can see those mounts. This needs a reboot."
+          : "It has no mounts of its own now. If it makes some later, they stay, and apps and " +
+            "detectors can see them.", "Leave alone"))) return;
+    if (to === "skip" && !(await confirmAction("Stop serving this module?",
+      own ? "NoMount serves none of its files. The module stays on and its scripts still run, " +
+            "so it mounts its own files again after a reboot, and detectors can see those mounts."
+          : "NoMount serves none of its files. The module stays on and its scripts still run. " +
+            "If it mounts files later, they stay, and detectors can see them.",
+      "Don't serve"))) return;
+    const done = busy(btn);
+    markDirty();
+    // `skip` last: until it is saved the page still offers Don't serve, so a failure can be
+    // tried again.
+    // Mounts already taken over stay served until a reboot, also when an earlier tap saved `leave`.
+    let r = { errno: 0 }, reboot = own && to !== "serve";
+    if (cur === "skip" && to !== "skip") r = await nm("module unskip " + shq(id));
+    if (r.errno === 0 && !left && to !== "serve") {
+      r = await nm("module leave " + shq(id));
+    } else if (r.errno === 0 && left && to === "serve") {
+      r = await nm("module unleave " + shq(id)); reboot = own;
+    }
+    if (r.errno === 0 && to === "skip") r = await nm("module skip " + shq(id));
+    let ok = r.errno === 0, msg = ok ? "Saved · reboot to finish" : failText(r);
+    // Not before a reboot that is needed anyway: a Reload would drop its files until then.
+    if (ok && !reboot) {
+      const rl = await nm("reload");
+      ok = rl.errno === 0;
+      msg = ok ? "Saved. Files on my_* partitions change at the next reboot"
+               : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
+    }
+    toast(msg, ok ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
     done();
     await refreshAll();
+    if (ok && reboot) rebootDevice(null, "Your choice is saved.");
   }
 
   async function refreshRuleSummary() {
@@ -492,13 +596,13 @@
       $("mMod").textContent = "?";
       return;
     }
+    if (GUARD_TRIPPED === true) {
+      $("mMod").innerHTML = "0<small>paused · " + MOD_PLANNED + " planned</small>";
+      return;
+    }
     // Planned is not served: with the engine down or the Suite parked, nothing is.
     if (ENGINE_STATE && ENGINE_STATE !== "live") {
       $("mMod").innerHTML = "0<small>engine down · " + MOD_PLANNED + " planned</small>";
-      return;
-    }
-    if (GUARD_TRIPPED === true) {
-      $("mMod").innerHTML = "0<small>paused · " + MOD_PLANNED + " planned</small>";
       return;
     }
     // "0 unserved" is the strongest claim this page makes: the module set is
@@ -833,6 +937,30 @@
     PLAN_BY_MODULE = null;
     done();
     refreshAll().catch(refreshFailed);
+  }
+  async function pauseSuite(btn) {
+    if (!(await confirmAction("Pause NoMount?",
+      "After the next reboot NoMount serves nothing and hides nothing, so your hidden apps lose " +
+      "their protection. Until then everything works as usual. " +
+      "You can resume here at any time.", "Pause"))) return;
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("guard pause");
+    done();
+    toast(r.errno === 0 ? "Pauses at the next reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
+    await refreshGuard(); refreshIncident();
+    if (r.errno === 0) rebootDevice(null, "NoMount pauses at the next reboot.");
+  }
+  async function resumeSuite(btn) {
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("guard resume");
+    const now = /no reboot needed/.test(r.stdout || "");
+    done();
+    toast(r.errno !== 0 ? failText(r) : now ? "Resumed. Nothing had stopped yet" : "Resumed · reboot to finish",
+          r.errno === 0 ? "ok" : "bad");
+    await refreshGuard(); refreshIncident();
+    if (r.errno === 0 && !now) rebootDevice(null, "NoMount is resumed. It comes back on at the next boot.");
   }
   async function rearm(btn) {
     if (!(await confirmAction(

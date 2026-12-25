@@ -17,8 +17,41 @@ fn incident_field<'a>(incident: &'a str, key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
+/// First word of a marker `guard pause` wrote. The guard's own is empty, and so is one made by
+/// hand with touch, so an old incident.log is never read as the reason for a pause.
+const PAUSED: &str = "paused";
+const PAUSED_WHY: &str = "paused by you";
+/// A pause waiting for the reboot. lib.sh's nm_pause_take turns it into `disabled` before
+/// anything loads; until then the Suite runs as usual.
+const PAUSE_NEXT: &str = "pause-next";
+
+fn is_pause(marker: &str) -> bool {
+    marker.split_whitespace().next() == Some(PAUSED)
+}
+
+pub fn is_paused() -> bool {
+    read("disabled").is_some_and(|m| is_pause(&m))
+}
+
+fn pause_pending() -> bool {
+    Path::new(NMDIR).join(PAUSE_NEXT).exists()
+}
+
+/// Why nothing is injected, for a Suite that has the marker.
+pub fn why_parked() -> String {
+    if is_paused() {
+        PAUSED_WHY.to_string()
+    } else {
+        park_reason(read_incident().as_deref())
+    }
+}
+
+fn boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().to_string()
+}
+
 /// What the incident says caused the park, in one sentence.
-pub fn park_reason(incident: Option<&str>) -> String {
+fn park_reason(incident: Option<&str>) -> String {
     match incident.and_then(|i| incident_field(i, "reason")) {
         Some(r) => r.to_string(),
         None if incident.is_some() => "the incident record names no reason".to_string(),
@@ -26,7 +59,17 @@ pub fn park_reason(incident: Option<&str>) -> String {
     }
 }
 
-pub fn refusal(incident: Option<&str>) -> String {
+pub fn refusal_now() -> String {
+    if is_paused() {
+        return format!(
+            "you paused the Suite ({}). Run `nomount guard resume` and reboot to undo it.",
+            crate::mount::DISABLED_MARKER
+        );
+    }
+    refusal(read_incident().as_deref())
+}
+
+fn refusal(incident: Option<&str>) -> String {
     let hint = incident
         .and_then(|i| incident_field(i, "hint"))
         .map(|h| format!(" Hint: {h}."))
@@ -44,7 +87,7 @@ fn read(name: &str) -> Option<String> {
     std::fs::read_to_string(Path::new(NMDIR).join(name)).ok()
 }
 
-pub fn read_incident() -> Option<String> {
+fn read_incident() -> Option<String> {
     read("incident.log")
 }
 
@@ -56,7 +99,10 @@ fn armed_this_boot() -> Option<bool> {
 pub fn run_status() -> Result<()> {
     let parked = crate::mount::guard_tripped();
     let count = read("bootcount").map(|c| c.trim().to_string()).unwrap_or_else(|| "0".into());
-    let state = if parked {
+    let paused = is_paused();
+    let state = if paused {
+        "paused by you: `nomount guard resume` and a reboot undo it"
+    } else if parked {
         "parked: nothing is being injected"
     } else {
         match armed_this_boot() {
@@ -66,16 +112,19 @@ pub fn run_status() -> Result<()> {
         }
     };
     println!("guard: {state}");
+    if !parked && pause_pending() {
+        println!("pauses at the next reboot (`nomount guard resume` cancels it)");
+    }
     println!("boot counter: {count} (parks at 3)");
     if !parked && read("probation").is_some() {
         println!("probation: re-armed or installed since the last clean boot, so one failed boot parks it");
     }
     let incident = read_incident();
-    if parked {
+    if parked && !paused {
         println!("why: {}", park_reason(incident.as_deref()));
     }
     if let Some(i) = incident.as_deref() {
-        if !parked {
+        if !parked || paused {
             println!(
                 "last incident: {} ({})",
                 park_reason(Some(i)),
@@ -93,10 +142,49 @@ pub fn run_status() -> Result<()> {
     Ok(())
 }
 
+/// The next boot serves nothing. incident.log is the guard's record and stays as it is.
+pub fn run_pause() -> Result<()> {
+    if is_paused() {
+        println!("ok: already paused");
+        return Ok(());
+    }
+    if crate::mount::guard_tripped() {
+        bail!("the guard already parked the Suite; `nomount guard status` says why");
+    }
+    crate::statefile::write_atomic(Path::new(NMDIR).join(PAUSE_NEXT), format!("{PAUSED} boot={}\n", boot_id()))?;
+    println!(
+        "ok: pauses at the next reboot - after it nothing is served and nothing is hidden. \
+         Until then everything works as usual"
+    );
+    Ok(())
+}
+
+pub fn run_resume() -> Result<()> {
+    if is_paused() {
+        return clear_park("ok: resumed - reboot to serve again.");
+    }
+    if crate::mount::guard_tripped() {
+        bail!("the Suite was parked by the guard, not paused; `nomount guard rearm` re-arms it");
+    }
+    // Resumed or re-armed earlier in this boot, which had started parked.
+    let boot = boot_id();
+    let not_served = !boot.is_empty() && read("probation").is_some_and(|p| p.trim() == boot);
+    match std::fs::remove_file(Path::new(NMDIR).join(PAUSE_NEXT)) {
+        Ok(()) if not_served => println!("ok: resumed - reboot to serve again"),
+        Ok(()) => println!("ok: resumed - nothing had stopped yet, no reboot needed"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("ok: not paused"),
+        Err(e) => bail!("could not remove {NMDIR}/{PAUSE_NEXT} ({e}); the next reboot still pauses"),
+    }
+    Ok(())
+}
+
 /// Clears the marker and starts a probation: counter 1, so one failed boot parks it again
 /// rather than two. A clean boot clears both. The record moves to incident.prev so the next
 /// incident cannot overwrite the only copy of this one.
 pub fn run_rearm() -> Result<()> {
+    if is_paused() {
+        return run_resume();
+    }
     let dir = Path::new(NMDIR);
     let log = dir.join("incident.log");
     if log.exists() {
@@ -104,7 +192,12 @@ pub fn run_rearm() -> Result<()> {
             bail!("could not move incident.log to incident.prev ({e}); the guard is still parked");
         }
     }
-    for name in ["disabled", "bootcount"] {
+    clear_park("guard re-armed - reboot to re-enable the Suite.")
+}
+
+fn clear_park(said: &str) -> Result<()> {
+    let dir = Path::new(NMDIR);
+    for name in ["disabled", PAUSE_NEXT, "bootcount"] {
         let p = dir.join(name);
         let gone = match std::fs::symlink_metadata(&p) {
             Err(_) => Ok(()),
@@ -117,16 +210,11 @@ pub fn run_rearm() -> Result<()> {
     }
     // After `disabled` is gone, so a failure here leaves an armed guard, only without the
     // shorter fuse. probation holds this boot's id: the WebUI reads it as "reboot pending".
-    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
     let probation = crate::statefile::write_atomic(dir.join("bootcount"), b"1\n")
-        .and_then(|()| crate::statefile::write_atomic(dir.join("probation"), boot_id.trim().as_bytes()));
+        .and_then(|()| crate::statefile::write_atomic(dir.join("probation"), boot_id()));
     match probation {
-        Ok(()) => println!(
-            "guard re-armed - reboot to re-enable the Suite. If that boot fails, the next one parks it again."
-        ),
-        Err(e) => println!(
-            "guard re-armed - reboot to re-enable the Suite (could not start the one-boot probation: {e})"
-        ),
+        Ok(()) => println!("{said} If that boot fails, the next one parks it again."),
+        Err(e) => println!("{said} Could not start the one-boot probation: {e}"),
     }
     Ok(())
 }
@@ -158,6 +246,14 @@ mod tests {
         assert!(r.contains("Why: system_server restarted 3 times."));
         assert!(r.contains("Hint: system_server crashed in code another module loaded."));
         assert!(!r.contains("three times in a row"));
+    }
+
+    #[test]
+    fn only_a_pause_marker_reads_as_a_pause() {
+        assert!(is_pause("paused boot=ab-1\n") && is_pause("paused\n"));
+        for not in ["", "\n", "pausedx boot=1", "1\n"] {
+            assert!(!is_pause(not), "{not:?}");
+        }
     }
 
     #[test]

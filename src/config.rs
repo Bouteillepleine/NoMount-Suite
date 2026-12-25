@@ -24,6 +24,7 @@ pub const INTENT: &[&str] = &[
     "public.txt",
     "accepted.list",
     "absorb-skip.txt",
+    "absorb.conf",
     "my_hookless",
     "blocklist",
 ];
@@ -75,6 +76,9 @@ fn parse(raw: &str) -> Result<Vec<(String, String)>> {
     for (name, body) in &out {
         if body.contains('\0') {
             bail!("'{name}' holds a NUL byte");
+        }
+        if name == "absorb.conf" && crate::absorb::parse_auto(body).is_none() {
+            bail!("'{name}' holds neither on nor off");
         }
         // A line starting with the marker would split the file on the next export.
         if body.lines().any(|l| l.starts_with(MARK)) {
@@ -256,6 +260,9 @@ mod tests {
         assert!(parse("hello\n").is_err());
         assert!(parse(&format!("{HEADER}\n=== ../../etc/passwd\nx\n")).is_err());
         assert!(parse(&format!("{HEADER}\n=== disabled\n")).is_err(), "runtime state");
+        assert!(parse(&format!("{HEADER}\n=== pause-next\n")).is_err(), "a pending pause");
+        assert!(parse(&format!("{HEADER}\n=== absorb.conf\noff\n")).is_ok());
+        assert!(parse(&format!("{HEADER}\n=== absorb.conf\nmaybe\n")).is_err());
         assert!(parse(&format!("{HEADER}\n=== uidhide\na\n=== uidhide\nb\n")).is_err());
         assert!(parse(&format!("{HEADER}\nstray\n=== uidhide\n")).is_err());
         assert!(parse(&format!("{HEADER}\n=== uidhide\na\0b\n")).is_err());

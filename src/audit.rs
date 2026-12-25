@@ -387,8 +387,16 @@ fn check_zero_mount() -> Check {
         .collect();
     // Keyed by the layer that is not ROM content: an overlay has no source the test above sees.
     hits.extend(crate::absorb::foreign_overlays(&rows));
-    let (by_design, leaked): (Vec<_>, Vec<_>) = hits.iter().partition(|(_, src)| {
+    let (by_design, rest): (Vec<_>, Vec<_>) = hits.iter().partition(|(_, src)| {
         crate::absorb::module_dir_of(src).is_some_and(|d| crate::absorb::is_hook_framework(&d))
+    });
+    // Unread, it cannot tell the Suite's own binds from a mount left by choice.
+    let binds = crate::bind::tracked_result();
+    let known = binds.is_ok();
+    let own: std::collections::HashSet<_> = binds.unwrap_or_default().into_iter().collect();
+    let kept = crate::absorb::Kept::read(&rows, &roots);
+    let (chosen, leaked): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, src)| {
+        known && !own.contains(&(r.target.clone(), src.clone())) && kept.covers(src, &r.target)
     });
     let show = |v: &[&(&crate::absorb::MountRow, std::path::PathBuf)]| -> String {
         v.iter()
@@ -408,6 +416,26 @@ fn check_zero_mount() -> Check {
     };
     let oracle = "any app can read /proc/self/mountinfo and see a module mounted over the ROM in \
                   this namespace";
+    let chosen_why = format!(
+        "{} module mount(s) are left alone because {}. Any app can see them in its own mount table.",
+        chosen.len(),
+        if kept.off {
+            "taking over other modules' mounts is off"
+        } else {
+            "absorb-skip.txt or a built-in hook path lists them"
+        }
+    );
+    if leaked.is_empty() && !chosen.is_empty() {
+        let all: Vec<_> = by_design.iter().chain(&chosen).copied().collect();
+        return chk(
+            N_ZERO_MOUNT,
+            Verdict::Note,
+            format!("0 unexpected module mounts; {} left by design or by your choice: {}", all.len(), show(&all)),
+        )
+        .oracle(oracle)
+        .meaning(chosen_why)
+        .owner(owners_of(&all).join(", "));
+    }
     if leaked.is_empty() {
         if by_design.is_empty() {
             return pass(N_ZERO_MOUNT, "0 module mounts in this namespace".into()).meaning(
@@ -530,6 +558,10 @@ fn check_zero_mount() -> Check {
             ));
         }
 
+        if !chosen.is_empty() {
+            why.push(' ');
+            why.push_str(&chosen_why);
+        }
         let evidence = format!("{} module mount(s) visible: {}", leaked.len(), show(&leaked));
         let c = if mine == leaked.len() {
             chk(N_ZERO_MOUNT, Verdict::Note, evidence).oracle(oracle)
@@ -1964,6 +1996,17 @@ fn check_no_rom_tmpfs() -> Check {
             hits.push(target.to_string());
         }
     }
+    let kept = crate::absorb::Kept::read(&[], &Default::default());
+    if !hits.is_empty() && hits.iter().all(|t| kept.covers(Path::new("/"), Path::new(t))) {
+        return chk(
+            N_ROM_TMPFS,
+            Verdict::Note,
+            format!("{} ROM path(s) emptied by a tmpfs, left alone by your choice: {}", hits.len(), hits.join(", ")),
+        )
+        .oracle("any app can read it from its own mountinfo")
+        .meaning("A module emptied these ROM folders with a mount, and your settings leave it in place. Any app can see it.")
+        .owner("another module's installer");
+    }
     if hits.is_empty() {
         pass(N_ROM_TMPFS, "no tmpfs mounted inside a ROM partition".into())
             .meaning("No ROM folder has been emptied by mounting scratch space over it.")
@@ -2956,7 +2999,7 @@ mod tests {
             );
             sites += 1;
         }
-        assert_eq!(sites, 2, "expected exactly the two by-design arms of check_zero_mount");
+        assert_eq!(sites, 3, "expected exactly the three by-design arms of check_zero_mount");
 
         let name = N_ZERO_MOUNT;
         let by_design = chk(name, Verdict::Note, "1 module mount(s) visible: /my_product/x".into())

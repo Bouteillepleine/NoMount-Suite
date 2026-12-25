@@ -99,7 +99,6 @@
     "Filter files...": "筛选文件...",
     "Mounts and modules": "挂载与模块",
     "Absorbable mounts": "可吸收的挂载",
-    "Automatic; the chip is the result. Buttons handle late mounts.": "自动进行；标签显示结果。按钮用于处理较晚出现的挂载。",
     "When it runs": "何时运行",
     "Hook-framework binds are never taken over.": "Hook 框架的 bind 挂载永远不会被接管。",
     "Scan": "扫描",
@@ -243,8 +242,75 @@
     "· re-checking…": "· 正在重新检查…",
     "before this boot": "本次开机前",
     "Not checked since the reboot": "重启后尚未检查",
-    "Serve again": "重新提供",
-    "Reloaded. If it has my_* files, reboot to serve them": "已重新加载。如果它有 my_* 文件，请重启以提供",
+    "Change": "更改",
+    "What NoMount does with this module": "NoMount 如何处理此模块",
+    "Serve": "提供",
+    "Leave its mounts alone": "不接管它的挂载",
+    "The buttons do it by hand, until the next reboot if the switch is off.": "按钮用于手动接管；开关关闭时，只持续到下次重启。",
+    "Take over other modules' mounts": "接管其他模块的挂载",
+    "On": "开",
+    "Off": "关",
+    "Turn off": "关闭",
+    "Done at every boot. Change a single module under Modules.": "每次开机自动进行。单个模块可在“模块”中更改。",
+    "Every module's own mounts are left alone. Apps and detectors can see them.": "不接管任何模块自己的挂载。应用和检测工具能看到它们。",
+    "Stop taking over mounts?": "停止接管挂载？",
+    "After a reboot, modules that mount their own files do it themselves again. Apps and detectors can see those mounts. The choice you made for each module is kept.":
+      "重启后，自己挂载文件的模块会重新自行挂载。应用和检测工具能看到这些挂载。你为每个模块做的选择会保留。",
+    "It has no mounts of its own now. If it makes some later, they stay, and apps and detectors can see them.":
+      "它现在没有自己的挂载。如果以后有了，会保留，应用和检测工具能看到它们。",
+    "It has no mounts of its own now.": "它现在没有自己的挂载。",
+    "Its own mounts are always left alone: taking them over breaks its hooks.": "它自己的挂载始终不接管：接管会破坏它的钩子。",
+    "A path in absorb-skip.txt already leaves its mounts alone. Only editing that file changes it.":
+      "absorb-skip.txt 中的一条路径已让它的挂载不被接管。只有编辑该文件才能更改。",
+    "Taking over mounts is off for all modules, so its mounts are left alone whatever you pick.":
+      "已对所有模块关闭接管，所以无论怎么选，都不会接管它的挂载。",
+    "Your settings leave these in place. Change that in Rules, under Mounts and modules.": "这是按你的设置保留的。可在“规则”的“挂载与模块”中更改。",
+    "apps and detectors can see them": "应用和检测工具能看到它们",
+    "apps and detectors can see it": "应用和检测工具能看到它",
+    "Pauses at the next reboot": "下次重启后暂停",
+    "pauses at the next reboot": "下次重启后暂停",
+    "You paused NoMount, so nothing is served or hidden.": "你暂停了 NoMount，所以不提供也不隐藏任何内容。",
+    "After the next reboot NoMount serves nothing and hides nothing, so your hidden apps lose their protection. Until then everything works as usual. You can resume here at any time.":
+      "下次重启后 NoMount 不提供也不隐藏任何内容，因此你隐藏的应用会失去保护。在那之前一切照常。你可以随时在这里恢复。",
+    "NoMount pauses at the next reboot. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "NoMount 将在下次重启后暂停。手机会立即重启；其他应用中未保存的内容会丢失。",
+    "Don't serve": "不提供",
+    "mounts taken over": "挂载已接管",
+    "From the next reboot this module mounts its files itself, and apps can see that.": "下次重启后，此模块会自行挂载文件，应用可以看到这些挂载。",
+    "This module mounts its files itself, and apps can see that.": "此模块自行挂载文件，应用可以看到这些挂载。",
+    "This module mounts files itself. NoMount serves them instead, without a mount.": "此模块会自行挂载文件。NoMount 改为以无挂载方式提供它们。",
+    "Leave its mounts alone?": "不接管它的挂载？",
+    "The module mounts its files itself again, as it does without NoMount. Apps and detectors can see those mounts. This needs a reboot.":
+      "此模块会重新自行挂载文件，就像没有 NoMount 时一样。应用和检测工具可以看到这些挂载。需要重启。",
+    "Leave alone": "不接管",
+    "Stop serving this module?": "停止提供此模块？",
+    "NoMount serves none of its files. The module stays on and its scripts still run. If it mounts files later, they stay, and detectors can see them.":
+      "NoMount 不再提供它的任何文件。模块保持启用，脚本照常运行。如果它之后挂载文件，这些挂载会保留，检测工具能看到它们。",
+    "NoMount took over its mounts, but the engine holds no rule from it. Reboot to serve them again.":
+      "NoMount 已接管它的挂载，但引擎中没有来自它的规则。重启即可重新提供。",
+    "The files it mounts itself are served until the next reboot.": "它自己挂载的文件会继续提供到下次重启。",
+    "Its own mounts are still taken over. Tap Don't serve again to leave them alone.": "它自己的挂载仍被接管。再点一次“不提供”即可不再接管。",
+    "NoMount serves none of its files. The module stays on and its scripts still run, so it mounts its own files again after a reboot, and detectors can see those mounts.":
+      "NoMount 不再提供它的任何文件。模块保持启用，脚本照常运行，因此重启后它会重新自行挂载文件，检测工具可以看到这些挂载。",
+    "Saved · reboot to finish": "已保存 · 重启以完成",
+    "Saved. Files on my_* partitions change at the next reboot": "已保存。my_* 分区上的文件在下次重启时变更",
+    "Your choice is saved. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "你的选择已保存。手机会立即重启；其他应用中未保存的内容会丢失。",
+    "Pause": "暂停",
+    "Resume": "恢复",
+    "Paused": "已暂停",
+    "paused": "已暂停",
+    "Paused by you": "由你暂停",
+    "nothing is served or hidden": "不提供也不隐藏任何内容",
+    "until you resume": "直到你恢复",
+    "Resume it in Checks → Bootloop guard.": "请在 检查 → 开机循环保护 中恢复。",
+    "Resume it in Bootloop guard below.": "请在下方的开机循环保护中恢复。",
+    "Blocked. NoMount is paused. Resume it in Checks → Bootloop guard.": "已阻止。NoMount 已暂停。请在 检查 → 开机循环保护 中恢复。",
+    "Pause NoMount?": "暂停 NoMount？",
+    "Resumed. Nothing had stopped yet": "已恢复，期间没有停止任何内容",
+    "Resumed · reboot to finish": "已恢复 · 重启以完成",
+    "NoMount is resumed. It comes back on at the next boot. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "NoMount 已恢复，会在下次开机时重新启用。手机会立即重启；其他应用中未保存的内容会丢失。",
     "skipped by you": "已被你跳过",
     "· tap to run a check": "· 点击运行检查",
     "Only your plan was checked": "只检查了你的计划",
@@ -701,6 +767,8 @@
   P(/^(\d+) module updates? staged$/, "$1 个模块更新待生效");
   P(/^(\d+) my_\* files? wait for the boot pass$/, "$1 个 my_* 文件等待开机处理");
   P(/^(\d+) findings? in Checks finish at reboot$/, "检查中的 $1 项发现在重启后完成");
+  P(/^(\d+) module mounts? left alone$/, "$1 个模块挂载未接管");
+  P(/^none of ours · (\d+) left alone$/, "没有我们的 · $1 个未接管");
   P(/^safety check: (.*)$/, (m, a) => "安全检查：" + a);
   P(/^(?:It covers (\d+) apps? right now\. )?Every app it covers that is not also on your own hide list sees your injected files again the moment it next looks\.$/,
     (m, n) => (n ? "它当前覆盖 " + n + " 个应用。" : "") + "它覆盖的每个应用，只要不在你自己的隐藏列表中，下次查看时都会重新看到你注入的文件。");

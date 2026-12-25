@@ -268,7 +268,7 @@ fresh; boot foreground; rm -f "$WORK/bin.calls"; BIN="$WORK/stub"; : > "$NMDIR/m
 nm_early_absorb
 check "another metamodule's boot runs no early absorb" "$(cat "$WORK/bin.calls" 2>/dev/null)" ""
 cat "$NM_BOOT_ID" > "$NMDIR/mountpass.ts"; nm_early_absorb
-check "  while this boot's own pass does" "$(cat "$WORK/bin.calls" 2>/dev/null)" "absorb --early"
+check "  while this boot's own pass does" "$(cat "$WORK/bin.calls" 2>/dev/null)" "absorb --early --auto"
 unset BIN
 
 echo
@@ -362,6 +362,37 @@ timeout() { return 3; }
 nmto 1 true; check "  and any other status passes through" "$?" "3"
 unset -f timeout
 nmto 1 sleep 5; check "a real timeout says 124" "$?" "124"
+
+echo
+echo "a pause is not a guard trip"
+fresh; boot clean; echo 'reason=old' > "$NMDIR/incident.log"; echo "paused boot=boot-1-$$" > "$NMDIR/disabled"
+boot foreground; boot foreground; boot foreground; boot foreground
+check "failed boots while paused record no incident" "$(cat "$NMDIR/incident.log")" "reason=old"
+check "  keep the pause marker" "$(nm_paused && echo paused || echo tripped)" "paused"
+check "  and the card says who did it" "$(nm_parked_card | cut -d' ' -f2-4)" "paused by you"
+check "  and raise no boot counter" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "none"
+pending() { fresh; echo "boot-now-$$" > "$NM_BOOT_ID"; echo "paused boot=boot-now-$$" > "$NMDIR/pause-next"; }
+left() { [ -e "$NMDIR/pause-next" ] && echo pending || echo gone; }
+pending; nm_pause_take
+check "a pause waits for the reboot" "$(tripped) $(left)" "armed pending"
+echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take
+check "  and the next boot takes it" "$(nm_paused && echo paused) $(left)" "paused gone"
+nm_guard_bump test >/dev/null; rc=$?
+check "  which stops the mount pass and counts nothing" "$rc $(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1 none"
+pending; echo 2 > "$NMDIR/bootcount"; echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take; nm_guard_bump test
+check "a guard trip wins over it" "$(nm_paused && echo paused || tripped) $(left)" "tripped gone"
+pending; : > "$NMDIR/.install-insmod"; echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take
+check "  and so does an install that took the kernel down" "$(tripped) $(left)" "armed gone"
+rm -f "$NMDIR/.install-insmod"
+fresh
+: > "$NMDIR/disabled"
+check "an empty marker is the guard's" "$(nm_paused && echo paused || echo tripped)" "tripped"
+check "  and its card says so" "$(nm_parked_card)" "⛔ disabled - bootloop guard tripped, see the WebUI"
+fresh; cat "$NM_BOOT_ID" > "$NMDIR/probation"; echo 1 > "$NMDIR/bootcount"
+nm_guard_fg_done; nm_guard_late_release
+check "a resume during a paused boot keeps its probation for the next one" "$(on_probation) $(cat "$NMDIR/bootcount")" "on 1"
+echo other-boot > "$NMDIR/probation"; nm_guard_late_release
+check "  and that one ends it" "$(on_probation)" "off"
 
 echo
 echo "the guard's card on Magisk"
