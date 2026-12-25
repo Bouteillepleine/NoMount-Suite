@@ -29,7 +29,7 @@
     if (langActive() !== before) location.reload();
   }
 
-  const CLEAR_ZH = "你的模块在 my_* 分区之外添加的所有文件会立即消失，应用在这些位置将看到原厂 ROM；任何依赖注入文件的东西在恢复前都可能异常。my_* 规则会保留到下次开机，因为这些路径只在开机时变更。不会卸载任何东西：重新加载会恢复其余文件，已吸收的规则会在下次吸收时恢复，重启即可全部恢复。";
+  const CLEAR_ZH = "你的模块在 my_* 分区之外添加的所有文件会立即消失，应用在这些位置将看到原厂 ROM；任何依赖注入文件的东西在恢复前都可能异常。my_* 规则会保留到下次开机，因为这些路径只在开机时变更。不会卸载任何东西：重新加载会恢复其余文件，已接管的挂载会在下次接管时恢复，重启即可全部恢复。";
   const ZH = {
     "Not hiding from any app yet": "尚未对任何应用隐藏",
     "· Choose apps": "· 选择应用",
@@ -52,7 +52,6 @@
     "Reload": "重新加载",
     "Installed or removed a module? Tap Reload, no reboot needed.": "装了或删了模块？点重新加载即可，无需重启。",
     "Clear rules": "清除规则",
-    "Posture": "隐蔽性",
     "What apps can see": "应用能看到什么",
     "Checking what apps can see...": "正在检查应用能看到什么...",
     "Apps to hide from": "要隐藏的应用",
@@ -63,8 +62,8 @@
     "Scan for candidates": "扫描候选应用",
     "Show candidates": "显示候选",
     "Collapse": "收起",
-    "Add detector globs": "对检测器隐藏",
-    "Scan finds what is installed now; globs keep matching what installs later.":
+    "Hide from detectors": "对检测器隐藏",
+    "Scan finds what is installed now; patterns keep matching what installs later.":
       "扫描只找出当前已安装的应用；通配符会继续匹配之后安装的应用。",
     "What hiding covers": "隐藏的范围",
     "Whether the hide list follows KernelSU's DenyList": "隐藏列表是否跟随 KernelSU 的 DenyList",
@@ -73,14 +72,14 @@
     "Reading...": "读取中...",
     "Why not automatic": "为什么不是自动的",
     "Extra source; the list above still applies.": "额外来源；上面的列表仍然生效。",
-    "Isolated processes": "隔离进程",
-    "Which isolated-process pools hiding covers": "隐藏覆盖哪些隔离进程池",
+    "Helper processes without an app name": "不显示所属应用的辅助进程",
+    "Which helper processes hiding covers": "隐藏覆盖哪些辅助进程",
     "All": "全部",
     "Platform": "平台",
     "None": "无",
     "The trade-off": "取舍",
-    "Isolated UIDs don't name their app, so one hidden app hides all. Unhidden apps can spot that.":
-      "隔离 UID 不标明所属应用，所以隐藏一个应用就会隐藏全部。未被隐藏的应用能察觉到这一点。",
+    "Android does not say which app they belong to, so hiding one app hides from all of them. Unhidden apps can spot that.":
+      "Android 不说明它们属于哪个应用，所以隐藏一个应用就会对全部这类进程隐藏。未被隐藏的应用能察觉到这一点。",
     "Hide a ROM file from all apps": "对所有应用隐藏 ROM 文件",
     "Show a module file to all apps": "向所有应用显示模块文件",
     "Hidden paths": "隐藏路径",
@@ -98,11 +97,11 @@
     "Clear filter": "清除筛选",
     "Filter files...": "筛选文件...",
     "Mounts and modules": "挂载与模块",
-    "Absorbable mounts": "可吸收的挂载",
+    "Other modules' mounts": "其他模块的挂载",
     "When it runs": "何时运行",
     "Hook-framework binds are never taken over.": "Hook 框架的 bind 挂载永远不会被接管。",
     "Scan": "扫描",
-    "Absorb": "吸收",
+    "Take over": "接管",
     "Modules": "模块",
     "Diagnosis": "诊断",
     "Checks": "检查",
@@ -113,8 +112,8 @@
     "Developer tools": "开发者工具",
     "What Export writes": "导出包含什么",
     "Hidden app names are omitted when sharing.": "分享时会省略被隐藏的应用名称。",
-    "Snapshot": "快照",
-    "Verify": "校验",
+    "Save a baseline": "保存基线",
+    "Compare": "比较",
     "Export": "导出",
     "Raw report": "原始报告",
     "Device and safety": "设备与安全",
@@ -207,11 +206,11 @@
     "Paused by the bootloop guard": "已被开机循环保护暂停",
     "The guard parked the Suite, so there is nothing being served to look at. Re-arm it in Checks → Bootloop guard, then reboot.":
       "保护机制停用了 Suite，所以没有可查看的内容。请在 检查 → 开机循环保护 中重新启用，然后重启。",
-    "Posture not measured": "隐蔽性未测量",
+    "Could not check what apps can see": "无法检查应用能看到什么",
     "the probe could not read this device": "探测无法读取此设备",
     "Something is mounting over the ROM": "有东西挂载在 ROM 之上",
     "Our own my_* binds are visible": "我们自己的 my_* bind 挂载可见",
-    "Mount posture not measured": "挂载隐蔽性未测量",
+    "Mounts not checked yet": "尚未检查挂载",
     "no check has read the mount table yet": "还没有检查读取过挂载表",
     "Residual tells present": "仍有残留特征",
     "these are served by a real bind, by design": "它们由真实 bind 挂载提供，属于设计如此",
@@ -370,17 +369,17 @@
     "⚠️ An earlier boot recorded an incident. The Suite is running now — this is a saved record, not current state.":
       "⚠️ 之前的一次开机记录了故障。Suite 现在正在运行 — 这是保存的记录，不是当前状态。",
     "Replace the saved baseline?": "替换已保存的基线？",
-    "Verify compares this device against the snapshot you took when you were happy with it. A new one overwrites that reference with today's state, including anything that has drifted since. The old baseline cannot be recovered.":
-      "校验会把本设备与你满意时拍下的快照进行比较。新快照会用今天的状态覆盖这个参照，包括此后发生的任何偏差。旧基线无法恢复。",
+    "Compare checks this device against the baseline you saved when you were happy with it. A new one overwrites that reference with today's state, including anything that has drifted since. The old baseline cannot be recovered.":
+      "“比较”会把本设备与你满意时保存的基线对照。新基线会用今天的状态覆盖它，包括此后发生的任何变化。旧基线无法恢复。",
     "Replace": "替换",
-    "Snapshot saved as baseline": "快照已保存为基线",
-    "Snapshot failed": "快照失败",
-    "Verify did not run": "校验未运行",
-    "Drift from snapshot · see output": "与快照存在偏差 · 查看输出",
+    "Baseline saved": "基线已保存",
+    "Could not save the baseline": "无法保存基线",
+    "Compare did not run": "比较未运行",
+    "Changed since the baseline · see output": "与基线相比有变化 · 查看输出",
     "Not every field was compared · see output": "并非每个字段都已比较 · 查看输出",
-    "No baseline yet. Take a snapshot first": "还没有基线。请先拍摄快照",
-    "Matches snapshot": "与快照一致",
-    "Verify gave no verdict · see output": "校验没有给出结论 · 查看输出",
+    "No baseline yet. Save one first": "还没有基线。请先保存一个",
+    "Matches the baseline": "与基线一致",
+    "Compare gave no verdict · see output": "比较没有给出结论 · 查看输出",
     "Write diagnostics to /sdcard/Download?": "将诊断信息写入 /sdcard/Download？",
     "Any app with storage permission can read that folder. The check report, the fingerprint, your rule list and your mount table go there. The apps you hide from, and what is being spoofed, are deliberately left out of a shared destination.":
       "任何拥有存储权限的应用都能读取该文件夹。检查报告、指纹、规则列表和挂载表会写到那里。你隐藏的应用以及被伪装的内容，会被刻意排除在共享位置之外。",
@@ -408,6 +407,11 @@
     "No backup found. To use one from another phone, put it in Download.": "没有找到备份。要使用其他手机的备份，请把它放到 Download。",
     "This file was in Download, where other apps can change it. Check the entries first.": "该文件来自 Download，其他应用可以改动它。请先检查各条目。",
     "Saved, but Restore will refuse it until you fix one entry.": "已保存，但有一个条目需要修正，否则恢复时会被拒绝。",
+    "Undo": "撤销",
+    "Hidden again": "已重新隐藏",
+    "Put back": "已放回",
+    "Put back · reboot to finish": "已放回 · 重启后完成",
+    "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "Pick a backup": "选择一个备份",
     "Open": "打开",
     "Nothing to restore. It matches your settings": "无需恢复，它与当前设置相同",
@@ -486,13 +490,12 @@
     "my_* paths change only at boot, so it stays hidden until the next boot and is visible to every app after that, unless a module still hides it. The entry is removed from your list.":
       "my_* 路径只在开机时变更，所以它会保持隐藏到下次开机，之后对所有应用可见，除非仍有模块隐藏它。该条目会从你的列表中移除。",
     "No longer hidden": "已不再隐藏",
-    "Unknown: the absorbed list could not be read.": "未知：无法读取已吸收列表。",
-    "absorbed": "已吸收",
+    "Unknown: the list of mounts taken over could not be read.": "未知：无法读取已接管挂载的列表。",
+    "taken over": "已接管",
     "(other)": "（其他）",
     "stale entry": "过期条目",
-    "absorbed unknown": "吸收情况未知",
+    "taken over unknown": "接管情况未知",
     "coverage unchecked": "覆盖未检查",
-    "none left": "无剩余",
     "none": "无",
     "Reloaded": "已重新加载",
     "needs --include-dirs": "需要 --include-dirs",
@@ -503,22 +506,22 @@
     "vfs + overlay": "vfs + 叠加层",
     "suite": "Suite",
     "clean": "无问题",
-    "No answer from absorb.": "absorb 没有应答。",
+    "No answer from the scan.": "扫描没有应答。",
     "left alone": "保持不动",
     "already served": "已在提供",
-    "would absorb": "将被吸收",
+    "would take over": "将被接管",
     "would empty": "将被清空",
     "would unmount": "将被卸载",
     "would unhide": "将取消隐藏",
-    "absorb cannot fix": "absorb 无法修复",
+    "cannot be taken over": "无法接管",
     "deferred to next boot": "推迟到下次开机",
-    "Nothing to absorb (per the last Scan)": "没有可吸收的内容（根据上次扫描）",
-    "Absorb other modules' mounts?": "吸收其他模块的挂载？",
+    "Nothing to take over (per the last Scan)": "没有可接管的内容（根据上次扫描）",
+    "Take over other modules' mounts?": "接管其他模块的挂载？",
     "Each bind another module made is re-served as a Prism injection and then unmounted. The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. If something depended on the mount itself rather than its contents, reboot to restore it.":
       "其他模块创建的每个 bind 挂载都会改为 Prism 注入提供，然后卸载。文件仍会送达应用；挂载本身不再存在。Hook 框架的 bind 挂载保持不动。如果有东西依赖挂载本身而不是其内容，重启即可恢复。",
-    "Deferred: my_* mounts cannot be absorbed while Android is running": "已推迟：Android 运行期间无法吸收 my_* 挂载",
-    "Absorbed, with my_* mounts deferred": "已吸收，my_* 挂载已推迟",
-    "Absorb complete": "吸收完成",
+    "Deferred: my_* mounts cannot be taken over while Android is running": "已推迟：Android 运行期间无法接管 my_* 挂载",
+    "Taken over, with my_* mounts deferred": "已接管，my_* 挂载已推迟",
+    "Mounts taken over": "挂载已接管",
     "Scan did not run": "扫描未运行",
     "the command failed": "命令失败",
     "the script failed": "脚本失败",
@@ -529,7 +532,7 @@
     "⚠️ A system APK changed.": "⚠️ 有系统 APK 发生了变化。",
     ". Until then, apps over those APKs can force-close.": "。在此之前，基于这些 APK 的应用可能会强制关闭。",
     "Clear every injection rule?": "清除所有注入规则？",
-    "Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at the next Absorb, and a reboot restores all of it.":
+    "Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, mounts taken over come back at the next Take over, and a reboot restores all of it.":
       CLEAR_ZH,
     "Rules cleared": "规则已清除",
     "Rules cleared, but the hide list could not be re-applied: those apps are not hidden": "规则已清除，但无法重新应用隐藏列表：这些应用没有被隐藏",
@@ -552,7 +555,7 @@
     "Armed · on probation, one failed boot parks it": "已启用 · 试用期内，一次开机失败即暂停",
 
     "Enter a package name, e.g. com.bank.app": "请输入包名，例如 com.bank.app",
-    "Letters, digits, dots, underscores, and * for a glob": "只能使用字母、数字、点、下划线，以及用作通配符的 *",
+    "Letters, digits, dots, underscores, and * for a pattern": "只能使用字母、数字、点、下划线，以及用作通配符的 *",
     "That entry is a pattern. Every app it matches stops being hidden, including any that install later, and the pattern itself is deleted from your list.":
       "该条目是一个通配符。它匹配的所有应用都会取消隐藏，包括之后安装的应用，通配符本身也会从列表中删除。",
     "This app sees your injected files again the moment it next looks, and the entry is removed from your list.":
@@ -595,10 +598,10 @@
     "These apps are not installed. Each is hidden as soon as it is.": "这些应用尚未安装。每个应用一旦安装就会被隐藏。",
     "That entry has characters nomount won't take": "该条目包含 nomount 不接受的字符",
     "No matching installed app": "没有匹配的已安装应用",
-    "Hiding covers every isolated process.": "隐藏覆盖所有隔离进程。",
+    "Hiding covers every helper process.": "隐藏覆盖所有辅助进程。",
     "Hiding covers the app-zygote pool only.": "隐藏仅覆盖 app-zygote 进程池。",
     "Hiding covers the platform pool (99000-99999) only.": "隐藏仅覆盖平台进程池（99000-99999）。",
-    "Isolated processes are not hidden from.": "不对隔离进程隐藏。",
+    "Helper processes are not hidden from.": "不对辅助进程隐藏。",
     "Engine not responding. This is the saved policy, not what the kernel is doing.": "引擎无响应。这是已保存的策略，不是内核当前的行为。",
     "Could not read the saved policy.": "无法读取已保存的策略。",
     "Could not read the saved setting.": "无法读取已保存的设置。",
@@ -609,8 +612,8 @@
     "Follow anyway (hides from every app)": "仍然跟随（对所有应用隐藏）",
     "Stop following the KernelSU DenyList?": "停止跟随 KernelSU DenyList？",
     "Stop following": "停止跟随",
-    "Isolated services your hidden apps run there see your injected files again the moment they next look. Detectors often run as one.":
-      "你隐藏的应用在那里运行的隔离服务，下次查看时会重新看到你注入的文件。检测器常以这种方式运行。",
+    "Helper processes your hidden apps run there see your injected files again the moment they next look. Detectors often run as one.":
+      "你隐藏的应用在那里运行的辅助进程，下次查看时会重新看到你注入的文件。检测器常以这种方式运行。",
     "Updated": "已更新",
     "known detector": "已知检测器",
     "looks for root": "检测 root",
@@ -628,7 +631,7 @@
     "engine version unreadable": "无法读取引擎版本",
     "engine unreachable from this page": "此页面无法访问引擎",
 
-    "Absorbing...": "吸收中...",
+    "Taking over...": "接管中...",
     "Adding...": "添加中...",
     "Applying...": "应用中...",
     "Clearing...": "清除中...",
@@ -637,7 +640,7 @@
     "Hiding...": "隐藏中...",
     "Saving...": "保存中...",
     "Scanning...": "扫描中...",
-    "Verifying...": "校验中...",
+    "Comparing...": "比较中...",
     "Always visible": "始终可见",
     "Keep visible": "保持可见",
     "Nothing kept visible.": "没有保持可见的文件。",
@@ -647,7 +650,6 @@
     "Hidden apps stop seeing it after the reload this runs. Apps already running keep their view until they restart.":
       "此操作会重新加载，之后被隐藏的应用将看不到它。已在运行的应用在重启前保持原来的视图。",
     "Kept visible. Apps already running keep their view until they restart.": "已保持可见。已在运行的应用在重启前保持原来的视图。",
-    "No longer kept visible. Apps already running keep their view until they restart.": "已不再保持可见。已在运行的应用在重启前保持原来的视图。",
     "This fix is no longer offered. Run the check again.": "已不再提供此修复。请重新运行检查。",
     "Keep them visible": "保持它们可见",
     "Serve it": "提供它",
@@ -658,7 +660,7 @@
     "Shows the app the stock filesystem. Use its <b>package name</b>, e.g. <code>com.bank.app</code>.":
       "让应用看到原厂文件系统。请使用它的<b>包名</b>，例如 <code>com.bank.app</code>。",
     "<b>Scan</b> suggests; you pick.": "<b>扫描</b>给出建议，由你挑选。",
-    "<b>Globs</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.":
+    "<b>Patterns</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.":
       "<b>通配符</b>：<code>*.duckdetector</code>。* 只能放在名称开头或结尾；其余字符至少 4 个。",
     "Injections aren't mounts, so the DenyList does nothing alone. <b>Follow</b> asks the kernel per app.":
       "注入不是挂载，所以 DenyList 本身不起作用。<b>跟随</b>会按应用询问内核。",
@@ -668,12 +670,12 @@
       "让某个<b>原厂 ROM 文件</b>消失，适用于路径本身就是特征的情况，比如 <code>install-recovery.sh</code>。",
     "<b>Scan</b> finds root leftovers in the ROM. Mountless finds none, correct.":
       "<b>扫描</b>会找出 ROM 中的 root 残留。无挂载时找不到任何残留，这是正常的。",
-    "A module that <b>bind-mounts its own content</b> leaves a mount any scanner can read. Absorbing re-serves it as a Prism injection and unmounts the original: same content, no mount.":
-      "<b>自行 bind 挂载内容</b>的模块会留下任何扫描器都能读到的挂载。吸收会改用 Prism 注入来提供它，并卸载原挂载：内容不变，没有挂载。",
+    "A module that <b>bind-mounts its own content</b> leaves a mount any scanner can read. NoMount can take it over: apps get the same files, without the mount.":
+      "<b>自行 bind 挂载内容</b>的模块会留下任何扫描器都能读到的挂载。NoMount 可以接管它：应用得到相同的文件，但没有挂载。",
     "After each boot script, again at 45s; pre-zygote with <code>my_hookless</code>.":
       "在每个开机脚本之后运行，45 秒时再运行一次；开启 <code>my_hookless</code> 时在 zygote 之前运行。",
-    "<b>Snapshot</b> freezes today’s fingerprint as the baseline. <b>Verify</b> diffs the live system against it. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.":
-      "<b>快照</b>把今天的指纹固定为基线。<b>校验</b>会将当前系统与之比对。<b>导出</b>会把问题报告 zip 写入 <code>/sdcard/Download</code>。",
+    "<b>Save a baseline</b> records how this device looks now. <b>Compare</b> shows what changed since. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.":
+      "<b>保存基线</b>会记录设备现在的样子。<b>比较</b>会显示此后的变化。<b>导出</b>会把问题报告 zip 写入 <code>/sdcard/Download</code>。",
     "Report, fingerprint, rules, mount table, as one zip to attach to an issue. For most reports, <b>Copy report</b> above and paste it is enough.":
       "报告、指纹、规则、挂载表，打包成一个 zip 附到 issue 中。多数情况下，用上面的<b>复制报告</b>再粘贴就够了。",
     "unknown <small>probe did not run</small>": "未知 <small>探测未运行</small>",
@@ -816,8 +818,13 @@
       "在你点击重新加载之前会对所有应用可见。");
   P(/^Rules cleared \(kept (\d+) my_\* rule\(s\) until the next boot\), but the hide list could not be re-applied: those apps are not hidden$/,
     "规则已清除（保留 $1 条 my_* 规则到下次开机），但无法重新应用隐藏列表：这些应用没有被隐藏");
-  P(/^Already absorbed · (\d+)$/, "已吸收 · $1");
-  P(/^(\d+) absorbed$/, "已吸收 $1");
+  P(/^Taken over · (\d+)$/, "已接管 · $1");
+  P(/^(\d+) taken over$/, "已接管 $1");
+  P(/^Removed (\S+) from the list$/, "已将 $1 移出列表");
+  P(/^Removed (\S+) from the list · reboot to finish$/, "已将 $1 移出列表 · 重启后完成");
+  P(/^Removed (.+)\. Apps already running keep their view until they restart\.$/, "已移除 $1。正在运行的应用在重启前保持原样。");
+  P(/^Removed (.+)$/, "已移除 $1");
+  P(/^Could not undo\. (.+)$/, (m, a) => "无法撤销。" + t(a));
   P(/^(\d+) unserved$/, "未提供 $1");
   P(/^Scan did not run: (.*)$/, (m, a) => "扫描未运行：" + t(a));
   P(/^Found · (\d+)$/, "已找到 · $1");
@@ -904,7 +911,7 @@
     if (!s) return "";
     let m = s.match(/^The exception is <code>my_\*<\/code>: served by a real bind unless the <code>my_hookless<\/code> trial is on, so apps reading <code>mountinfo<\/code> see (them|it)\. Default here, nothing broken\.$/);
     if (m) return "例外是 <code>my_*</code>：除非开启 <code>my_hookless</code> 试验，否则它由真实 bind 挂载提供，所以读取 <code>mountinfo</code> 的应用能看到" + them(m[1]) + "。这是默认行为，没有任何问题。";
-    m = s.match(/^What is left is a hook framework's own bind, which <code>absorb<\/code> never takes over: a broken hook fails at the next app install, not at boot\. Apps can see (them|it)\.$/);
+    m = s.match(/^What is left is a hook framework's own bind, which NoMount never takes over: a broken hook fails at the next app install, not at boot\. Apps can see (them|it)\.$/);
     if (m) return "剩下的是 hook 框架自己的 bind 挂载，<code>absorb</code> 永远不会接管它：hook 损坏只会在下次安装应用时出问题，而不是在开机时。应用能看到" + them(m[1]) + "。";
     return null;
   }

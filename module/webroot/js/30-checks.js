@@ -736,30 +736,30 @@
     const had = (await exec("[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0")).stdout.trim() === "1";
     if (had && !(await confirmAction(
       "Replace the saved baseline?",
-      "Verify compares this device against the snapshot you took when you were happy with it. " +
+      "Compare checks this device against the baseline you saved when you were happy with it. " +
       "A new one overwrites that reference with today's state, including anything that has " +
       "drifted since. The old baseline cannot be recovered.",
       "Replace"))) return;
     const done = busy(btn, "Saving...");
     const r = await nm("snapshot");
     _healthShow((r.stdout || "") + (r.stderr || ""));
-    toast(r.errno === 0 ? "Snapshot saved as baseline" : "Snapshot failed", r.errno === 0 ? "ok" : "bad");
+    toast(r.errno === 0 ? "Baseline saved" : "Could not save the baseline", r.errno === 0 ? "ok" : "bad");
     done();
   }
   async function runVerify(btn) {
-    const done = busy(btn, "Verifying...");
+    const done = busy(btn, "Comparing...");
     const r = await nm("verify");
     const txt = (r.stdout || "") + (r.stderr || "");
     _healthShow(txt);
     // A newer CLI exits 2 on drift; an older one exits 0 and only says so.
     const drift = /DRIFT|\b[1-9]\d* field\(s\) drifted/.test(txt);
     const incomplete = /^verify: incomplete/m.test(txt);
-    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete || /no snapshot yet/.test(txt)))) || !txt.trim()) toast("Verify did not run", "bad");
-    else if (drift) toast("Drift from snapshot · see output", "bad");
+    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete || /no snapshot yet/.test(txt)))) || !txt.trim()) toast("Compare did not run", "bad");
+    else if (drift) toast("Changed since the baseline · see output", "bad");
     else if (incomplete) toast("Not every field was compared · see output", "");
-    else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Take a snapshot first", "");
-    else if (/no drift/.test(txt)) toast("Matches snapshot", "ok");
-    else toast("Verify gave no verdict · see output", "");
+    else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Save one first", "");
+    else if (/no drift/.test(txt)) toast("Matches the baseline", "ok");
+    else toast("Compare gave no verdict · see output", "");
     done();
   }
   async function runExport(btn) {

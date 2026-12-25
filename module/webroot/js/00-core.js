@@ -176,6 +176,21 @@
     const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length) : 2400;
     clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, ms);
   }
+  // "Removed X · Undo". `undo` puts back exactly what was removed.
+  function toastUndo(msg, kind, undo) {
+    toast(msg, kind);
+    const t = $("toast"), b = document.createElement("button");
+    b.className = "undo";
+    b.textContent = "Undo";
+    b.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      clearTimeout(t._t); t.className = "";
+      b.disabled = true;
+      undo();
+    });
+    t.append(" \u00b7 ", b);
+    clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, 8000);
+  }
   document.getElementById("toast").addEventListener("click", function () {
     const t = $("toast");
     clearTimeout(t._t); t.className = "";
