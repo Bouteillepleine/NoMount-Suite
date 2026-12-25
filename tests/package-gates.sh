@@ -120,7 +120,7 @@ check "a binary reporting another version is fatal" "$(refused 'does not report 
 echo "the tag gate's engine label (scripts/engine-label-gate.sh)"
 L="$WORK/lg"
 mkdir -p "$L/scripts" "$L/hookless/src" "$L/hookless/patches" "$L/lkm"
-cp "$HERE/scripts/engine-label-gate.sh" "$L/scripts/"
+cp "$HERE/scripts/engine-label-gate.sh" "$HERE/scripts/engine-label-bump.sh" "$L/scripts/"
 lg() { git -C "$L" -c user.name=t -c user.email=t@example.invalid "$@"; }
 llabel() { printf '#define NOMOUNT_VERSION 36\n#define NM_MODULE_VERSION "%s"\n' "$1" > "$L/hookless/src/nomount.h"; }
 lhead() {
@@ -154,6 +154,29 @@ check "  the LKM Makefile counts" "$(lrefused 'must go above' 1.36.14 1.36.14 lk
 check "  the built-in integration patches count" "$(lrefused 'must go above' 1.36.14 1.36.14 hookless/patches/x.patch)" "1"
 check "  the LKM README does not" "$(lgate 1.36.14 1.36.14 lkm/README.md)" "0"
 check "the label goes up by version, not by string (1.36.14 -> 1.36.100)" "$(lgate 1.36.100 1.36.100 lkm/nm_bl.c)" "0"
+
+echo "the engine number on each change (scripts/engine-label-bump.sh)"
+# $1 the label nomount.h builds, $2 a file the change touches, $3 the base it is compared with.
+bump() {
+	lgate "$1" "$1" "$2" > /dev/null
+	(cd "$L" && sh scripts/engine-label-bump.sh "${3:-HEAD^}") > "$WORK/out" 2>&1
+	echo $?
+}
+bump_refused() {
+	_rc=$(bump "$2" "$3" "${4:-}")
+	if [ "$_rc" = 1 ] && grep -qF -- "$1" "$WORK/out"; then echo 1
+	else echo "rc $_rc: $(grep -m1 . "$WORK/out")"; fi
+}
+check "an engine change with a higher number passes" "$(bump 1.36.15 lkm/nm_bl.c)" "0"
+check "an engine change under the same number is fatal" "$(bump_refused 'must go above 1.36.14, not 1.36.14' 1.36.14 lkm/nm_bl.c)" "1"
+check "  under a lower number too" "$(bump_refused 'must go above 1.36.14, not 1.36.13' 1.36.13 lkm/nm_bl.c)" "1"
+check "a change without engine files needs no new number" "$(bump 1.36.14 lkm/README.md)" "0"
+check "a base that is not there is fatal" "$(bump_refused 'no commit' 1.36.15 lkm/nm_bl.c 0000000000000000000000000000000000000000)" "1"
+# The first of two pull requests with the same number is merged, then the second.
+lgate 1.36.15 1.36.15 lkm/nm_bl.c > /dev/null
+echo second >> "$L/lkm/Makefile"; lg add -A; lg commit -qm second
+(cd "$L" && sh scripts/engine-label-bump.sh HEAD^) > "$WORK/out" 2>&1
+check "a second merge under a number already taken is fatal" "$?" "1"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
