@@ -241,12 +241,29 @@
       msg = ok ? "Saved. Files on my_* partitions change at the next reboot"
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
-    toast(msg, ok ? "ok" : "bad");
+    // Back to Serve takes it off a list, so that one gets an Undo, and no popup over it.
+    const undo = r.errno === 0 && to === "serve";
+    if (undo) {
+      toastUndo(!ok ? msg : "Removed " + id + " from the list" + (reboot ? " · reboot to finish" : ""), ok ? "ok" : "bad",
+        function () { moduleBack(id, cur === "skip", left, own); });
+    } else toast(msg, ok ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
     done();
     await refreshAll();
-    if (ok && reboot) rebootDevice(null, "Your choice is saved.");
+    if (ok && reboot && !undo) rebootDevice(null, "Your choice is saved.");
+  }
+  // Undo of Serve: back on the lists it was on.
+  async function moduleBack(id, skip, left, own) {
+    markDirty();
+    let r = skip ? await nm("module skip " + shq(id)) : { errno: 0 };
+    if (r.errno === 0 && left) r = await nm("module leave " + shq(id));
+    if (r.errno === 0 && skip && !own) r = await nm("reload");
+    toast(r.errno !== 0 ? "Could not undo. " + failText(r)
+          : own ? "Put back · reboot to finish" : "Put back", r.errno === 0 ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
+    await refreshAll();
   }
 
   async function refreshRuleSummary() {
@@ -447,9 +464,13 @@
     const r = await nm(`whiteout remove ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
     const said = woSaid(r);
-    toast(r.errno !== 0 ? "Failed: " + (txt || "error")
-          : !said || / no longer hidden$/.test(said) ? "No longer hidden" : said,
-          r.errno === 0 ? "ok" : "bad");
+    if (r.errno !== 0) toast("Failed: " + (txt || "error"), "bad");
+    else toastUndo(!said || / no longer hidden$/.test(said) ? "Removed " + path : said, "ok", async function () {
+      await woApply(path);
+      RULES = null;
+      PLAN_BY_MODULE = null;
+      refreshWhiteouts(); refreshStatus();
+    });
     RULES = null;
     PLAN_BY_MODULE = null;
     done(); refreshWhiteouts(); refreshStatus();
@@ -504,11 +525,13 @@
       const row = ok && verb === "add" ? (await publicRows() || []).find(function (e) { return e.path === path; }) : null;
       msg = ok && row && /^stays hidden/.test(row.state) ? "Saved, but it stays hidden: it replaces a stock file"
                : ok && row && /reboot$/.test(row.state) ? "Saved. It applies at the next boot"
-               : ok ? (verb === "add" ? "Kept visible" : "No longer kept visible") +
+               : ok ? (verb === "add" ? "Kept visible" : "Removed " + path) +
                  ". Apps already running keep their view until they restart."
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
-    toast(msg, ok ? "ok" : "bad");
+    if (r.errno === 0 && verb === "remove") {
+      toastUndo(msg, ok ? "ok" : "bad", function () { pubEdit("add", path, null); });
+    } else toast(msg, ok ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
     done(); refreshPublic(); refreshStatus();
@@ -560,7 +583,7 @@
     ABSORBED_N = r.errno === 0 ? rows.length : -1;
     paintModuleMetric();
     if (r.errno !== 0) {
-      box.innerHTML = '<div class="empty">Unknown: the absorbed list could not be read.</div>';
+      box.innerHTML = '<div class="empty">Unknown: the list of mounts taken over could not be read.</div>';
       return;
     }
     if (!rows.length) { box.innerHTML = ""; return; }
@@ -568,7 +591,7 @@
       const m = s.match(/\/data\/adb\/modules(?:_update)?\/([^/]+)/);
       return m ? m[1] : s;
     };
-    box.innerHTML = `<div class="blk-head">Already absorbed · ${rows.length}</div>` +
+    box.innerHTML = `<div class="blk-head">Taken over · ${rows.length}</div>` +
       rows.map(function (l) {
         const p = l.split("\t"), tgt = p[0] || "", src = p[1] || "", live = p[2] === "live";
         return `<div class="row abrow"><span class="ab-main">` +
@@ -576,7 +599,7 @@
                `<div class="ab-why">from ${esc(owner(src))}` +
                (live ? "" : " · module no longer installed") + `</div>` +
                `</span><span class="tag ${live ? "vfs" : "off"}">` +
-               (live ? "absorbed" : "stale entry") + `</span></div>`;
+               (live ? "taken over" : "stale entry") + `</span></div>`;
       }).join("");
   }
 
@@ -623,8 +646,8 @@
       : -1;
     // the bare number needs its word, or "4 0 unserved" reads as two figures
     const rest = [];
-    if (ABSORBED_N > 0) rest.push(ABSORBED_N + " absorbed");
-    else if (ABSORBED_N < 0) rest.push("absorbed unknown");
+    if (ABSORBED_N > 0) rest.push(ABSORBED_N + " taken over");
+    else if (ABSORBED_N < 0) rest.push("taken over unknown");
     rest.push(unserved < 0 ? "coverage unchecked" : unserved + " unserved");
     $("mMod").innerHTML = MOD_SERVED +
       "<small>of " + MOD_PLANNED + " live · " + rest.join(" · ") + "</small>";
@@ -654,7 +677,7 @@
     const scanned = ABSORB_SCAN_N !== null;
     const n = scanned ? ABSORB_SCAN_N : absorbable(CHECK);
     if (n < 0) { chip.textContent = " - "; chip.className = "chip"; return; }
-    chip.textContent = n === 0 ? (ABSORBED_N > 0 ? "none left" : "none") : String(n);
+    chip.textContent = n === 0 ? "none" : String(n);
     chip.className = n > 0 ? "chip info" : scanned ? "chip ok" : "chip";
   }
 
@@ -667,7 +690,7 @@
     box.dataset.from = "scan";
     const lines = out.split("\n").map(x => x.trim()).filter(Boolean);
     if (!lines.length) {
-      box.innerHTML = '<div class="empty">No answer from absorb.</div>';
+      box.innerHTML = '<div class="empty">No answer from the scan.</div>';
     } else {
       if (r.errno === 0) {
         // Everything a real absorb would change. The "redundant" survey line names a mount
@@ -684,9 +707,9 @@
         [/^would drop redundant mount /, "info", "would unmount"],
         [/^would release the hide on /, "info", "would unhide"],
         [/^redundant /,               "vfs",  "already served"],
-        [/^would absorb /,            "info", "would absorb"],
+        [/^would absorb /,            "info", "would take over"],
         [/^would empty /,             "info", "would empty"],
-        [/^nomount: LEAK /,           "info", "absorb cannot fix"],
+        [/^nomount: LEAK /,           "info", "cannot be taken over"],
         [/^nomount absorb: \d+ my_\* mount\(s\) deferred/, "info", "deferred to next boot"],
       ];
       const owner = (s) => {
@@ -701,7 +724,7 @@
             return `<div class="empty">${esc(l.replace(/^nomount absorb:\s*/, ""))}</div>`;
           return `<div class="empty">${esc(l)}</div>`;
         }
-        if (kind[2] === "absorb cannot fix" || kind[2] === "deferred to next boot")
+        if (kind[2] === "cannot be taken over" || kind[2] === "deferred to next boot")
           return `<div class="row abrow"><span class="ab-main">` +
                  `<div class="ab-why">` +
                  esc(l.replace(/^nomount: LEAK /, "").replace(/^nomount absorb: /, "")) +
@@ -726,14 +749,14 @@
 
   async function abAbsorb(btn) {
     // Only a Scan's zero is a reason to refuse; the cached report's is not.
-    if (ABSORB_SCAN_N === 0) { toast("Nothing to absorb (per the last Scan)", "ok"); return; }
+    if (ABSORB_SCAN_N === 0) { toast("Nothing to take over (per the last Scan)", "ok"); return; }
     if (!(await confirmAction(
-      "Absorb other modules' mounts?",
+      "Take over other modules' mounts?",
       "Each bind another module made is re-served as a Prism injection and then unmounted. " +
       "The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. " +
       "If something depended on the mount itself rather than its contents, reboot to restore it.",
-      "Absorb"))) return;
-    const done = busy(btn, "Absorbing...");
+      "Take over"))) return;
+    const done = busy(btn, "Taking over...");
     markDirty();
     const r = await nm("absorb");
     const out = ((r.stdout || "") + (r.stderr || "")).trim();
@@ -750,9 +773,9 @@
     toast(r.errno !== 0 ? failText(r)
           : deferred
             ? (absorbedNone
-                ? "Deferred: my_* mounts cannot be absorbed while Android is running"
-                : "Absorbed, with my_* mounts deferred")
-            : "Absorb complete",
+                ? "Deferred: my_* mounts cannot be taken over while Android is running"
+                : "Taken over, with my_* mounts deferred")
+            : absorbedNone ? "Nothing taken over · see output" : "Mounts taken over",
           r.errno === 0 ? "ok" : "bad");
     forgetAbsorbScan();
     forgetStealthProbe();
@@ -917,8 +940,8 @@
       "Every file your modules add outside my_* partitions disappears straight away and apps " +
       "see the stock ROM there; anything relying on an injected file may misbehave until you " +
       "put them back. my_* rules stay until the next boot, because those paths change only at " +
-      "boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at " +
-      "the next Absorb, and a reboot restores all of it." +
+      "boot. Nothing is uninstalled: Reload brings the rest back, mounts taken over come back at " +
+      "the next Take over, and a reboot restores all of it." +
       (n > 0 ? "\n\nThe " + n + " path" + (n === 1 ? "" : "s") + " you hid in Hiding → Hidden paths " +
                (n === 1 ? "becomes" : "become") + " visible to every app until you tap Reload."
        : n < 0 ? "\n\nAny path you hid in Hiding → Hidden paths becomes visible to every app " +

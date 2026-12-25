@@ -436,7 +436,7 @@
     } else if (!probe.ok) {
       // Ahead of every "clean" arm on purpose: without this, a probe that read nothing
       // fell through to "Fully mountless".
-      say("info", "Posture not measured", "the probe could not read this device",
+      say("info", "Could not check what apps can see", "the probe could not read this device",
         "None of the readings on this card ran here, so this says nothing either way - " +
         "it is not a clean result. This is usually a shell with no <code>PATH</code>. The " +
         "check in Checks runs outside this page and measures the same thing.");
@@ -453,7 +453,7 @@
         esc(redactUids((mrows[0] && (mrows[0].meaning || mrows[0].evidence)) || "")) +
         " Open <b>Checks</b>.");
     } else if (fmnt < 0) {
-      say("info", "Mount posture not measured", "no check has read the mount table yet",
+      say("info", "Mounts not checked yet", "no check has read the mount table yet",
         "Nothing has read the mount table here yet, so this says nothing either " +
         "way. Open <b>Checks</b>.");
     } else if (tells.length) {
@@ -481,7 +481,7 @@
       } else if (byDesign > 0) {
         say("clean", "Mountless · " + byDesign + " mount" + (byDesign > 1 ? "s" : "") + " by design",
           "the Suite adds none it can avoid; " + byDesign + " left in place on purpose",
-          how + " What is left is a hook framework's own bind, which <code>absorb</code> never " +
+          how + " What is left is a hook framework's own bind, which NoMount never " +
           "takes over: a broken hook fails at the next app install, not at boot. Apps can see " +
           (byDesign > 1 ? "them" : "it") + ".");
       } else {

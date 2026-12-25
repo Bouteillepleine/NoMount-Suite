@@ -126,8 +126,8 @@ Module files are injected, not mounted (OnePlus `my_*` partitions excepted). App
 the hide list also get the stock files. The `my_*` binds are real mounts the hide list
 does not cover; on KernelSU, its DenyList unmounts them per app.
 
-- WebUI → **Hiding**: add a package, a glob (`*.duckdetector`), or **Add detector
-  globs** for 5 detector globs. `nomount uid preset detectors` adds those plus 43
+- WebUI → **Hiding**: add a package, a pattern (`*.duckdetector`), or **Hide from
+  detectors** for 5 detector patterns. `nomount uid preset detectors` adds those plus 43
   named detectors. One entry covers the app in every user and work profile.
 - Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
   profiles do nothing here until you pick **Follow** under **Hiding → Apps set to
@@ -202,7 +202,7 @@ only, without patching call sites. Delete the file to go back.
 - **A module that mounts its own files.** The Suite takes such mounts over, which can
   break an app that edits the file, like AdAway with a hosts module. Pick **Leave its
   mounts alone** there, or run `nomount module leave <id>`, then reboot. To leave every
-  module's mounts alone, turn off **Rules → Absorbable mounts → Take over other modules'
+  module's mounts alone, turn off **Rules → Other modules' mounts → Take over other modules'
   mounts**, or run `nomount module takeover off`. Detectors can see a mount that is left
   alone. Hook frameworks (Zygisk, LSPosed) are always left alone, because taking them
   over breaks them.

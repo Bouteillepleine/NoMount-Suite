@@ -113,12 +113,33 @@
     const after = before && await liveHides();
     if (after) offerRestart([...after].filter(function (p) { return !before.has(p); }));
   }
+  // Undo of an unhide: the same entry, a pattern as the pattern. --force, because an entry that
+  // was on the list was accepted when it went on.
+  async function hideAgain(target) {
+    markDirty();
+    const r = await nm(`uid block ${shq(target)} --force`);
+    toast(r.errno === 0 ? "Hidden again" : "Could not undo. " + failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    refreshKsuSource();
+    if (r.errno === 0) offerRestart(justHidden(r.stdout).filter(function (p) { return p === target; }));
+  }
+  function unhidden(target, r) {
+    const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
+      .split("\n").find(l => /\bstays? hidden\b/.test(l));
+    // Nothing came off the list, so there is nothing to put back.
+    if (/\bwas not in the hide list\b/.test(r.stdout || "")) {
+      toast((still || r.stdout || "").replace(/^ok:\s*/, "").trim(), still ? "bad" : "ok");
+      return;
+    }
+    toastUndo(still ? still.replace(/^ok:\s*/, "") : "Removed " + (LABELS[target] || target),
+      still ? "bad" : "ok", function () { hideAgain(target); });
+  }
   async function uidOp(op, btn) {
     // op reaches the command line unquoted, so only the two literal ops pass.
     if (op !== "block" && op !== "unblock") return;
     const v = $("uid").value.trim();
     if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
-    if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a glob", "bad"); return; }
+    if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a pattern", "bad"); return; }
     if (op === "unblock" && !(await confirmAction(
       "Stop hiding " + v + "?",
       v.indexOf("*") >= 0
@@ -129,12 +150,17 @@
       "Stop hiding"))) return;
     const done = busy(btn, op === "block" ? "Hiding..." : "Unhiding...");
     markDirty();
+    const listed = HIDE_NAMES && HIDE_NAMES.has(v);
     const r = await nm(`uid ${op} ${shq(v)}`);
     // The row's Unhide already reads this line: a glob or the DenyList still covering the
     // app exits 0, and a green toast there says the opposite of what happened.
     const still = op === "unblock" && ((r.stdout || "") + "\n" + (r.stderr || ""))
       .split("\n").find(l => /\bstays? hidden\b/.test(l));
-    if (r.errno === 0 && still) {
+    if (r.errno === 0 && op === "unblock" && listed) {
+      unhidden(v, r);
+      refreshBlocked();
+      refreshKsuSource();
+    } else if (r.errno === 0 && still) {
       toast(still.replace(/^ok:\s*/, ""), "bad");
       refreshBlocked();
       refreshKsuSource();
@@ -393,10 +419,10 @@
     }
   }
   const ISO_MODES = {
-    both:      "Hiding covers every isolated process.",
+    both:      "Hiding covers every helper process.",
     appzygote: "Hiding covers the app-zygote pool only.",
     platform:  "Hiding covers the platform pool (99000-99999) only.",
-    off:       "Isolated processes are not hidden from.",
+    off:       "Helper processes are not hidden from.",
   };
   // Pool bits, as `nomount uid isolated` numbers them.
   const ISO_POOLS = { both: 3, appzygote: 1, platform: 2, off: 0 };
@@ -430,7 +456,7 @@
     if (dropped && !(await confirmAction(
       "Stop hiding from the " + (dropped === 3 ? "app-zygote and platform pools"
         : dropped === 1 ? "app-zygote pool" : "platform pool") + "?",
-      "Isolated services your hidden apps run there see your injected files again the moment " +
+      "Helper processes your hidden apps run there see your injected files again the moment " +
       "they next look. Detectors often run as one.",
       "Stop hiding"))) return;
     const seg = $("isoSeg");
@@ -795,10 +821,7 @@
     btn.disabled = true;
     markDirty();
     const r = await nm(`uid unblock ${shq(target)}`);
-    const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
-      .split("\n").find(l => /\bstays? hidden\b/.test(l));
-    if (r.errno === 0 && still) toast(still.replace(/^ok:\s*/, ""), "bad");
-    else if (r.errno === 0) toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${target} unhidden`, "ok");
+    if (r.errno === 0) unhidden(target, r);
     else toast(failText(r), "bad");
     refreshBlocked();
     refreshKsuSource();

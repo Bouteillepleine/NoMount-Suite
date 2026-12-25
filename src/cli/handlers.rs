@@ -34,6 +34,19 @@ fn unblock_message(target: &str, uid: Option<u32>, existed: bool, unhid: bool) -
     }
 }
 
+fn covered_message(target: &str, uid: u32, existed: bool, other: &str) -> String {
+    let did = if existed { "removed from the hide list" } else { "was not in the hide list" };
+    format!("ok: {target} {did} - uid {uid} stays hidden, because {other} still covers it")
+}
+
+fn glob_absent_message(target: &str) -> String {
+    format!("ok: {target} was not in the hide list")
+}
+
+fn glob_unchecked_message(target: &str) -> String {
+    format!("ok: {target} removed - whether its apps are still hidden could not be checked")
+}
+
 /// What became of the apps a removed glob matched. `cover` names what still hides an appid.
 fn glob_unblock_message(
     target: &str,
@@ -833,14 +846,10 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                             }),
                             rep.fail_note()
                         ),
-                        _ => println!(
-                            "ok: {target} removed - whether its apps are still hidden could not \
-                             be checked{}",
-                            rep.fail_note()
-                        ),
+                        _ => println!("{}{}", glob_unchecked_message(&target), rep.fail_note()),
                     }
                 } else {
-                    println!("ok: {target} was not in the hide list");
+                    println!("{}", glob_absent_message(&target));
                 }
                 if rep.failed > 0 {
                     bail!("{} hide-list entr(ies) could not be re-applied", rep.failed);
@@ -904,15 +913,9 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         }
                     }
                     match kept {
-                        Some(other) => println!(
-                            "ok: {target} {} - uid {uid} stays hidden, because {other} still \
-                             covers it",
-                            if existed {
-                                "removed from the hide list"
-                            } else {
-                                "was not in the hide list"
-                            }
-                        ),
+                        Some(other) => {
+                            println!("{}", covered_message(&target, uid, existed, &other.to_string()));
+                        }
                         None => {
                             let unhid = was_live || retired_old;
                             println!("{}", unblock_message(&target, Some(uid), existed, unhid));
@@ -1519,6 +1522,36 @@ mod tests {
         );
         assert_eq!(still_covered_by(&e(&["com.other*"]), &installed, 10500), None);
         assert_eq!(still_covered_by(&[], &installed, 10500), None);
+    }
+
+    /// The WebUI offers Undo unless `uid unblock` says the entry was not there.
+    #[test]
+    fn every_unblock_line_says_whether_an_entry_was_removed() {
+        const ABSENT: &str = "was not in the hide list";
+        assert!(include_str!("../../module/webroot/js/50-apps.js")
+            .contains(&format!("if (/\\b{ABSENT}\\b/.test(")));
+        let apps = [("com.x.a".to_string(), 10_101), ("com.x.b".to_string(), 10_102)];
+        let by = |_| Some("*.y".to_string());
+        let mut lines = vec![
+            (glob_absent_message("com.x.*"), false),
+            (glob_unchecked_message("com.x.*"), true),
+            (glob_unblock_message("com.x.*", &[], &[], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101], by), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101, 10_102], by), true),
+        ];
+        for existed in [true, false] {
+            lines.push((covered_message("com.a", 10_123, existed, "*.y"), existed));
+            for uid in [Some(10_123), None] {
+                for unhid in [true, false] {
+                    lines.push((unblock_message("com.a", uid, existed, unhid), existed));
+                }
+            }
+        }
+        for (line, removed) in lines {
+            assert_eq!(!line.contains(ABSENT), removed, "{line}");
+        }
     }
 
     #[test]

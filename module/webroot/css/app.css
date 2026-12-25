@@ -659,9 +659,14 @@
     background: var(--sc-max); border: 1px solid var(--outlv); color: var(--on);
     padding: 13px 19px; border-radius: 16px; font-size: 13px; font-weight: 600;
     box-shadow: var(--shadow);
-    transition: .28s cubic-bezier(.2,.8,.2,1); max-width: 90vw; z-index: 80; text-align: center;
+    transition: .28s cubic-bezier(.2,.8,.2,1); width: max-content; max-width: 90vw; z-index: 80; text-align: center;
   }
   #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
+  #toast .undo {
+    border: 0; background: none; color: var(--pri); font: inherit; font-weight: 700; cursor: pointer;
+    padding: 6px 8px; margin: -6px -8px -6px 0;
+  }
+  #toast:not(.show) .undo { visibility: hidden; }
   #toast.ok  { border-color: rgba(87,230,195,0.45); }
   #toast.bad { border-color: var(--infobd); }
 
