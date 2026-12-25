@@ -326,9 +326,21 @@ impl Nm {
 
     /// Remove this exact live rule: the delete key is its whole scope (uid, range, exclusions).
     pub fn del_rule(&self, r: &LiveRule) -> Result<()> {
-        let path = path_str(&r.target)?;
+        self.on_rule("del", r, &[path_str(&r.target)?])
+    }
+
+    /// Add a live rule again exactly as it was listed, its scope and public flag included.
+    pub fn add_again(&self, r: &LiveRule) -> Result<()> {
+        let Some(source) = &r.source else { bail!("{} serves no file", r.target.display()) };
+        self.on_rule("add", r, &[path_str(&r.target)?, path_str(source)?])
+    }
+
+    fn on_rule(&self, verb: &str, r: &LiveRule, paths: &[&str]) -> Result<()> {
+        let public = (verb == "add" && r.public).then_some("--public");
         if r.uid == 0 && r.uid_end == 0 && r.deny.is_empty() {
-            return self.run(&["del", path]).map(drop);
+            let args: Vec<&str> =
+                std::iter::once(verb).chain(public).chain(paths.iter().copied()).collect();
+            return self.run(&args).map(drop);
         }
         let uid = r.uid.to_string();
         let range = if r.uid == 0 && r.uid_end == u32::MAX {
@@ -337,7 +349,8 @@ impl Nm {
             format!("{}-{}", r.uid, r.uid_end)
         };
         let deny = r.deny.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let mut args = vec!["rule", "del"];
+        let mut args = vec!["rule", verb];
+        args.extend(public);
         if r.uid_end != 0 {
             args.extend(["--uid-range", range.as_str()]);
         } else if r.uid != 0 {
@@ -346,7 +359,7 @@ impl Nm {
         if !r.deny.is_empty() {
             args.extend(["--uid-excluded", deny.as_str()]);
         }
-        args.push(path);
+        args.extend(paths);
         self.run(&args).map(drop)
     }
 
