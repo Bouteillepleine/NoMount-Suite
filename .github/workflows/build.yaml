@@ -82,7 +82,7 @@ jobs:
           sudo apt-get install -y shellcheck >/dev/null 2>&1 || true
           shellcheck -x -s sh -S info -f gcc module/*.sh
           shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh
+          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh
 
       - name: Workflow lint and release wiring
         run: |
@@ -139,6 +139,23 @@ jobs:
 
       - name: WebUI string contracts
         run: python3 scripts/contract-sweep.py links
+
+      # A pull request is compared with the branch it merges into (the merge commit's first
+      # parent). The push repeats it: two open pull requests can both pass with one number.
+      - name: Engine changes raise the engine number
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+              base="$(git rev-parse HEAD^1)"
+          elif git merge-base --is-ancestor "$BEFORE" HEAD 2>/dev/null; then
+              base="$BEFORE"
+          else
+              base="$(git describe --tags --abbrev=0 --match 'v*' HEAD^)"
+          fi
+          sh scripts/engine-label-bump.sh "$base"
 
       - name: Case-only-change sweep
         if: github.event_name == 'push' || github.event_name == 'pull_request'
