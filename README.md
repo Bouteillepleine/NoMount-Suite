@@ -230,9 +230,12 @@ rest.
 
 - `nomount explain <path> [--as <pkg>]` says why one path is or is not served, and
   what that app sees.
-- `nomount config export <file>` writes your settings (hide list, hidden paths, skip
-  lists) to one file; `config import <file>` loads them on a new install. The file
-  names the apps you hide from, so keep it private.
+- **Checks → Backup** in the WebUI saves your settings (hide list, hidden paths, skip
+  lists) to one file only root can read. Uninstalling the Suite deletes it, so use
+  **Copy to Download** first if you want to keep it. **Restore** shows what would change
+  before it writes anything.
+- `nomount config export|import <file>` does the same from a shell. The file names the
+  apps you hide from, so keep it private.
 - `plan`, `uid list` and `explain` take `--json`.
 - Exit codes: 1 error or a failed check, 2 not clean (`check --strict`, `verify`
   drift), 3 partial pass, 4 report not saved, 5 parked by the guard.

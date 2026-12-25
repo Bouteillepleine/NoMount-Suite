@@ -8,7 +8,7 @@
      The CSP is the backstop, and it only works because nothing here is inline:
      no <script>, no style=, no on*= handler. Keep it that way. -->
 
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: ksu:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" />
 <title>NoMount Suite</title>
 <link rel="icon" type="image/png" href="icon.png" />
 <link rel="stylesheet" href="css/app.css" />
@@ -115,7 +115,7 @@
     <div class="uidbar">
       <div class="pkgwrap">
         <input id="uid" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
-               placeholder="App package, or a pattern like *.duckdetector"
+               placeholder="App name or package, or *.duckdetector"
                data-act-input="pkgFilter" data-act-focus="pkgFilter" data-act-blur="pkgBlur" data-act-key="pkgKey" />
         <div id="pkgdd" class="pkgdd"></div>
       </div>
@@ -375,6 +375,20 @@
     <p class="note" id="incnote">Saved when the bootloop guard fired. Not live state.</p>
     <pre class="rules" id="incidentout">...</pre>
     <div class="btns"><button class="act" data-act="copyIncident">Copy incident</button><button class="act danger" data-act="clearIncident">Clear incident</button></div>
+  </div>
+
+  <div class="card" id="cardBackup">
+    <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleCard" data-act-key="activateOnEnter">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
+      <h2>Backup</h2><span class="chev">›</span>
+    </div>
+    <p class="note">Your settings in one file, readable by root only. Uninstalling the Suite deletes it.</p>
+    <div class="btns">
+      <button class="act" data-act="backupSettings">Back up</button>
+      <button class="act" data-act="restoreList">Restore</button>
+      <button class="act" data-act="copyBackup">Copy to Download</button>
+    </div>
+    <div class="blocklist u-hide" id="restorebox"></div>
   </div>
 
   <details class="ndet u-m8x" id="appearance">

@@ -2,6 +2,69 @@
 
   const UID_TARGET_RE = /^[A-Za-z0-9._*]+$/;
   const PKG_RE = /^[A-Za-z]\w*(?:\.[A-Za-z]\w*)+$/;
+  // App names from the manager (ksu.getPackagesInfo). Without that call, or for an app it
+  // does not know, the package name is shown alone. A name is the app's own text: control and
+  // direction characters go, and every use is escaped.
+  const LABELS = Object.create(null);
+  function loadLabels(pkgs) {
+    const want = pkgs.filter(function (p) { return PKG_RE.test(p) && !(p in LABELS); });
+    if (!want.length || !KSU || typeof KSU.getPackagesInfo !== "function") return;
+    try {
+      JSON.parse(KSU.getPackagesInfo(JSON.stringify(want))).forEach(function (a) {
+        const l = String((a && !a.error && a.appLabel) || "")
+          .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
+          .replace(/\s+/g, " ").trim().slice(0, 60);
+        if (l && l !== a.packageName) LABELS[a.packageName] = l;
+      });
+    } catch (e) {}
+    if (!Object.keys(LABELS).length) retryLabels(want);
+  }
+  // KernelSU Next loads its app list after the page opens and knows no name until then.
+  const NO_LABEL = new Set();
+  let _labelT = 0, _labelTries = 0;
+  function retryLabels(pkgs) {
+    pkgs.forEach(function (p) { NO_LABEL.add(p); });
+    if (_labelT || _labelTries >= 15) return;
+    _labelTries++;
+    _labelT = setTimeout(function () {
+      _labelT = 0;
+      loadLabels([...NO_LABEL]);
+      if (!Object.keys(LABELS).length) return;
+      sortPkgs();
+      refreshBlocked();
+      if (US.size) usRender();
+    }, 1000);
+  }
+  function appName(pkg) {
+    const l = LABELS[pkg];
+    return l ? esc(l) + `<span class="apk">${esc(pkg)}</span>` : esc(pkg);
+  }
+  // The manager serves an app's icon at ksu://icon/<package>. One that does not leaves the
+  // plain box, and only rows on screen ask.
+  const NO_ICON = new Set();
+  function appIcon(pkg) {
+    return '<span class="ai" aria-hidden="true"' + (PKG_RE.test(pkg) ? ' data-ic="' + esc(pkg) + '"' : "") + "></span>";
+  }
+  function loadIcon(box) {
+    const pkg = box.getAttribute("data-ic") || "";
+    if (!PKG_RE.test(pkg) || NO_ICON.has(pkg)) return;
+    const img = new Image();
+    img.alt = "";
+    img.addEventListener("load", function () { box.replaceChildren(img); });
+    img.addEventListener("error", function () { NO_ICON.add(pkg); });
+    img.src = "ksu://icon/" + pkg;
+  }
+  const ICON_SEEN = !KSU || typeof IntersectionObserver !== "function" ? null
+    : new IntersectionObserver(function (seen) {
+        seen.forEach(function (e) {
+          if (!e.isIntersecting) return;
+          ICON_SEEN.unobserve(e.target);
+          loadIcon(e.target);
+        });
+      });
+  function watchIcons(root) {
+    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]").forEach(function (b) { ICON_SEEN.observe(b); });
+  }
   // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
   // "already hidden" counts when an earlier line of the same run hid that appid (a shared uid),
   // or for any line when `saved` asks what was saved rather than what changed.
@@ -144,6 +207,7 @@
     const diag = raw.filter(l => l.indexOf("\t") === -1 && l !== SENTINEL);
     const none = !lines.length && !diag.length;
     const uc = $("uidchip");
+    loadLabels(lines.map(function (l) { return l.split("\t")[0].trim(); }));
     HIDE_NAMES = new Set(lines.map(function (l) { return l.split("\t")[0].trim(); }));
     paintKsuGap();
     if (none && uc) uc.textContent = "0";
@@ -195,8 +259,9 @@
                key: uidM ? uidM[1] : name,
                html: `<div class="blk ${cls}">
         <span class="dot"></span>
+        ${appIcon(name)}
         <span class="bmid">
-          <span class="btop"><span class="bn">${esc(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
+          <span class="btop"><span class="bn">${appName(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
         </span>
         ${save}
@@ -233,6 +298,7 @@
             "later is hidden the moment it appears."
           : "These apps are not installed. Each is hidden as soon as it is."}</div>` +
         htmlOf(waiting) : "");
+    watchIcons(box);
   }
 
   document.getElementById("blocked").addEventListener("click", ev => {
@@ -284,6 +350,11 @@
       return m ? { name: m[1], uid: m[2] } : null;
     }).filter(Boolean);
     if (_pkgs.length) _pkgsLoaded = true;
+    loadLabels(_pkgs.map(function (p) { return p.name; }));
+    sortPkgs();
+  }
+  function sortPkgs() {
+    _pkgs.sort(function (a, b) { return (LABELS[a.name] || a.name).localeCompare(LABELS[b.name] || b.name); });
   }
   function pkgHide() { const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
   function pkgBlur() { setTimeout(pkgHide, 130); }
@@ -292,16 +363,18 @@
     const d = $("pkgdd"); _pkgSel = -1;
     if (!_pkgs.length) { pkgHide(); return; }
     const matches = q
-      ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 || p.uid.indexOf(q) !== -1; })
+      ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 ||
+          (LABELS[p.name] || "").toLowerCase().indexOf(q) !== -1 || p.uid.indexOf(q) !== -1; })
       : _pkgs;
     if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
     d.innerHTML = head + matches.map(function (p) {
       return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
-             '<span class="pn">' + esc(p.name) + '</span>' +
+             appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
              '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
     }).join("");
+    watchIcons(d);
     d.classList.add("show");
   }
   function pkgPick(el) { $("uid").value = el.getAttribute("data-nm"); pkgHide(); }
@@ -613,6 +686,7 @@
       box.innerHTML = '<div class="blk-none">Nothing left to pick. Scan again after installing apps.</div>';
       return;
     }
+    loadLabels([...US.keys()]);
     const order = ["detector", "queries-root", "su-perm", "queries-all"];
     const rank = (e) => Math.min.apply(null, e.reasons.map(function (r) {
       const i = order.indexOf(r); return i < 0 ? 9 : i;
@@ -626,9 +700,10 @@
       }).join("");
       return `<div class="usrow${e.pick ? " on" : ""}" data-act="uspick" data-nmt="${esc(pkg)}"
         role="checkbox" tabindex="0" aria-checked="${e.pick ? "true" : "false"}"
-        aria-label="${esc(pkg)}">
+        aria-label="${esc((LABELS[pkg] ? LABELS[pkg] + " " : "") + pkg)}">
         <span class="uscb">${e.pick ? "✓" : ""}</span>
-        <span class="usn">${esc(pkg)}</span>
+        ${appIcon(pkg)}
+        <span class="usn">${appName(pkg)}</span>
         <span class="usr">${chips}</span>
       </div>`;
     }).join("");
@@ -640,6 +715,7 @@
           manager. Apps that merely request superuser are left unpicked - those are usually your own
           root tools, and hiding shows them the stock tree instead of your module content.</span>
       </div>`;
+    watchIcons(box);
   }
   async function usApply(btn) {
     const all = [...US.entries()].filter(function ([, e]) { return e.pick; }).map(function ([p]) { return p; });

@@ -473,6 +473,13 @@
   .pkgdd .opt:first-child { border-top: none; }
   .pkgdd .opt.sel, .pkgdd .opt:hover { background: rgba(255,255,255,0.08); }
   .pkgdd .opt .pn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 8px; background: rgba(127,140,170,0.18); overflow: hidden; }
+  .ai img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .cfgd {
+    display: block; margin-top: 4px; max-height: 180px; overflow-y: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--onv);
+  }
+  .apk { display: block; font-family: var(--mono); font-size: 11px; color: var(--onv); overflow: hidden; text-overflow: ellipsis; }
   .pkgdd .opt .pu { flex: 0 0 auto; font-size: 11px; color: var(--onv); font-variant-numeric: tabular-nums; font-family: var(--mono); }
   .pkgdd .none { padding: 11px 14px; font-size: 12.5px; color: var(--onv); }
   .pkgdd .pkghead {
