@@ -180,9 +180,20 @@ pub enum Declined {
     MustBind,
 }
 
+/// The live rule that keeps serving a path another module also mounts a file on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shadow {
+    pub by: String,
+    pub own: String,
+    pub at: PathBuf,
+    pub serves: PathBuf,
+}
+
 pub enum Disposition {
     Absorb,
     Redundant,
+    /// Another module ships this file, and its copy is the one served.
+    Shadowed(Shadow),
     Declined(Declined),
     Leaking(&'static str),
 }
@@ -599,6 +610,40 @@ impl Redundancy {
     }
 }
 
+/// The module that ships `src` as its own file for `target` and may serve it.
+fn shipped_by(src: &Path, target: &Path, skip: &HashSet<String>) -> Option<String> {
+    let dir = module_dir_of(src)?;
+    let id = dir.file_name()?.to_str()?.to_string();
+    (crate::mount::resolve_target_path(src.strip_prefix(&dir).ok()?).as_deref() == Some(target)
+        && !skip.contains(&id)
+        && src.exists()
+        && crate::mount::module_enabled(&dir))
+    .then_some(id)
+}
+
+/// The module `src` belongs to, when it is not `by`. A module may ship a base file and mount a
+/// newer one, and a source outside the modules tree names no module.
+fn other_module(src: &Path, by: &str) -> Option<String> {
+    owning_module(src).filter(|id| id != by)
+}
+
+/// Files only: a directory bind is split into files later, if at all.
+fn shadow_of(
+    red: &Redundancy,
+    src: &Path,
+    target: &Path,
+    shipped: impl Fn(&Path, &Path) -> Option<String>,
+) -> Option<Shadow> {
+    if src.is_dir() {
+        return None;
+    }
+    red.reachable(target).into_iter().find_map(|at| {
+        let serves = red.live.get(&at).filter(|s| s.as_path() != src)?;
+        let by = shipped(serves, &at)?;
+        Some(Shadow { own: other_module(src, &by)?, by, serves: serves.clone(), at })
+    })
+}
+
 /// serve_mode refuses all of /data, but an installed APK is the one /data target absorb serves.
 fn reserve_mode(target: &Path) -> crate::mount::Serve {
     if is_app_apk(target) {
@@ -664,6 +709,7 @@ fn survey_with(mountinfo: &str, live: &str) -> Result<Vec<Surveyed>> {
     let (skips, skip_src, _) = skip_list();
     let hookers = hooking_modules(&rows, &roots, &skips);
     let red = Redundancy::new(live, &rows);
+    let not_served = crate::mount::load_blocklist();
 
     let mut out: Vec<Surveyed> = rows
         .iter()
@@ -681,7 +727,13 @@ fn survey_with(mountinfo: &str, live: &str) -> Result<Vec<Surveyed>> {
             if r.target.components().count() <= 1 {
                 return None;
             }
-            let disposition = classify(&src, &r.target, &skips, skip_src, &hookers, &red)?;
+            let mut disposition = classify(&src, &r.target, &skips, skip_src, &hookers, &red)?;
+            if matches!(disposition, Disposition::Absorb) {
+                let by = |s: &Path, t: &Path| shipped_by(s, t, &not_served);
+                if let Some(s) = shadow_of(&red, &src, &r.target, by) {
+                    disposition = Disposition::Shadowed(s);
+                }
+            }
             Some(Surveyed { target: r.target.clone(), source: src, disposition })
         })
         .collect();
@@ -693,6 +745,7 @@ pub struct Candidate {
     pub target: PathBuf,
     pub source: PathBuf,
     pub redundant: bool,
+    pub shadow: Option<Shadow>,
 }
 
 fn foreign_mount(r: &MountRow) -> bool {
@@ -1022,6 +1075,25 @@ fn prune_absorbed_pairs(
         })
         .collect();
     (kept, gone)
+}
+
+/// Rows recorded before a module's own file took the path back, or by an older version.
+fn drop_shadowed_rows(nm: &Nm) {
+    let Ok(all) = read_absorbed_pairs() else { return };
+    if all.is_empty() {
+        return;
+    }
+    let Ok(list) = nm.list_retry() else { return };
+    let red = Redundancy::new(&list, &read_mountinfo(MOUNTINFO).unwrap_or_default());
+    let skip = crate::mount::load_blocklist();
+    let before = all.len();
+    let kept: Vec<_> = all
+        .into_iter()
+        .filter(|(t, s)| shadow_of(&red, s, t, |f, at| shipped_by(f, at, &skip)).is_none())
+        .collect();
+    if kept.len() != before {
+        set_absorbed_pairs(&kept);
+    }
 }
 
 fn prune_absorbed_record(early: bool) {
@@ -1886,7 +1958,7 @@ fn umount_detach_in(pid: &str, p: &Path) -> bool {
     }
 }
 
-/// The only cross-namespace mount absorb may unmount. A `Redundant` one is already served by
+/// The only cross-namespace mounts absorb may unmount. A `Redundant` or `Shadowed` path is served by
 /// a live injection, so removing it changes nothing an app can read; every other disposition
 /// names a mount whose content the owning module is the only source of, and taking that away
 /// in a namespace the owner cannot see would break it with no way to notice.
@@ -1901,20 +1973,103 @@ pub(crate) fn droppable_elsewhere(
     aliases: &[(PathBuf, PathBuf)],
     early: bool,
 ) -> bool {
-    matches!(d, Disposition::Redundant) && (early || runtime_droppable(target, aliases))
+    matches!(d, Disposition::Redundant | Disposition::Shadowed(_)) && (early || runtime_droppable(target, aliases))
 }
 
-/// Fails closed: an unreadable mount table reads as "still mounted", so a path absorb cannot
-/// confirm it removed is reported as a leak rather than silently counted as handled.
-fn mounted_in(pid: &str, target: &Path) -> bool {
-    read_mountinfo(&format!("/proc/{pid}/mountinfo"))
-        .map(|rows| rows.iter().any(|r| r.target == target))
-        .unwrap_or(true)
+/// How many unmounts clear `target`, or None when one of its mounts is not in `droppable`:
+/// an unmount takes the top one, whichever that is.
+fn elsewhere_pops(
+    rows: &[MountRow],
+    target: &Path,
+    droppable: &HashSet<(PathBuf, PathBuf)>,
+) -> Option<usize> {
+    let roots = fs_roots(rows);
+    let here: Vec<&MountRow> = rows.iter().filter(|r| r.target == target).collect();
+    let ours = |r: &&MountRow| {
+        source_of(r, &roots).is_some_and(|s| droppable.contains(&(target.to_path_buf(), s)))
+    };
+    (here.iter().all(ours) && mounted_inside(rows, target).is_none()).then_some(here.len())
+}
+
+/// Fails closed: an unreadable mount table counts as "still mounted". Re-read before each
+/// unmount, since a mount can land on top in between.
+fn drop_elsewhere(pid: &str, target: &Path, droppable: &HashSet<(PathBuf, PathBuf)>) -> bool {
+    let left = || {
+        let rows = read_mountinfo(&format!("/proc/{pid}/mountinfo")).ok()?;
+        elsewhere_pops(&rows, target, droppable)
+    };
+    let Some(n) = left() else { return false };
+    for _ in 0..n {
+        match left() {
+            Some(0) => return true,
+            Some(_) if umount_detach_in(pid, target) => {}
+            _ => return false,
+        }
+    }
+    left() == Some(0)
 }
 
 fn already_serving(target: &Path, source: &Path) -> bool {
     let (Ok(t), Ok(s)) = (fs::metadata(target), fs::metadata(source)) else { return false };
     t.len() == s.len()
+}
+
+/// Delete a live rule and add it again with the exclusions it has.
+fn refresh_rule(nm: &Nm, target: &Path, source: &Path) -> bool {
+    let Ok(list) = nm.list_retry() else { return false };
+    let live = crate::nm::parse_list(&list)
+        .into_iter()
+        .find(|r| r.uid == 0 && r.target == target && r.source.as_deref() == Some(source));
+    if let Some(r) = &live {
+        // A uid range the Suite never sets, and could not put back.
+        if !matches!(r.uid_end, 0 | u32::MAX) {
+            eprintln!(
+                "nomount: {} is unmounted, but its rule covers only some uids, so it was not \
+                 refreshed",
+                target.display()
+            );
+            return false;
+        }
+        let _ = nm.del_rule(r);
+    }
+    let deny = live.map(|r| r.deny).unwrap_or_default();
+    let back = (0..2).any(|_| {
+        restore_rule(nm, target, source, &deny)
+            .map_err(|e| eprintln!("nomount: absorb: could not serve {}: {e:#}", target.display()))
+            .is_ok()
+    });
+    if !back {
+        eprintln!(
+            "nomount: {} is unmounted, but its rule could not be put back, so it may show the \
+             stock file",
+            target.display()
+        );
+    }
+    back
+}
+
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    // Opening a FIFO would wait for a writer.
+    if ![a, b].iter().all(|p| p.is_file()) {
+        return false;
+    }
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(a), fs::File::open(b)) else { return false };
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    loop {
+        x.clear();
+        y.clear();
+        let part = 1 << 20;
+        if a.by_ref().take(part).read_to_end(&mut x).is_err()
+            || b.by_ref().take(part).read_to_end(&mut y).is_err()
+            || x != y
+        {
+            return false;
+        }
+        if x.is_empty() {
+            return true;
+        }
+    }
 }
 
 fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
@@ -2935,6 +3090,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
 
     if !dry_run {
         prune_absorbed_record(early);
+        drop_shadowed_rows(&nm);
     }
 
     if !dry_run {
@@ -3000,6 +3156,26 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
                     s.source.display()
                 );
             }
+            Disposition::Shadowed(w) if early || runtime_droppable(&s.target, &aliases) => {
+                println!(
+                    "unused {} <- {} ({} ships this file, so the one from {} is not used)",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by,
+                    w.own
+                )
+            }
+            Disposition::Shadowed(w) => {
+                leaking += 1;
+                eprintln!(
+                    "nomount: LEAK {} <- {} stays mounted: a my_* path cannot be changed on a \
+                     running system. {} ships the same file, so remove the mount from one of the \
+                     two modules",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by
+                );
+            }
             Disposition::Declined(Declined::Framework(id)) => println!(
                 "skipping {} ({id} is a hook framework)",
                 s.target.display()
@@ -3031,13 +3207,28 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
         eprintln!("nomount: absorb: other mount namespaces were not surveyed: {e:#}");
         Vec::new()
     });
+    let mut droppable: HashMap<String, HashSet<(PathBuf, PathBuf)>> = HashMap::new();
+    for e in &elsewhere {
+        if droppable_elsewhere(&e.mount.disposition, &e.mount.target, &aliases, early) {
+            droppable
+                .entry(e.pid.clone())
+                .or_default()
+                .insert((e.mount.target.clone(), e.mount.source.clone()));
+        }
+    }
     for e in elsewhere {
         // Zygote's namespace is the one every app inherits, so a bind there is in every app's
         // own mount table no matter how clean ours is. Only a mount a live injection already
         // serves can be dropped from it: unmounting anything else would take away content the
         // owning module is the only source of.
-        if droppable_elsewhere(&e.mount.disposition, &e.mount.target, &aliases, early) {
-            if dry_run {
+        let set = droppable.get(&e.pid);
+        let pair = (e.mount.target.clone(), e.mount.source.clone());
+        if let Some(set) = set.filter(|s| s.contains(&pair)) {
+            let clear = || {
+                let rows = read_mountinfo(&format!("/proc/{}/mountinfo", e.pid)).ok()?;
+                elsewhere_pops(&rows, &e.mount.target, set)
+            };
+            if dry_run && clear().is_some() {
                 println!(
                     "would drop redundant mount {} in {} (already served by an injection)",
                     e.mount.target.display(),
@@ -3046,9 +3237,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
                 elsewhere_dropped += 1;
                 continue;
             }
-            if umount_detach_in(&e.pid, &e.mount.target)
-                && !mounted_in(&e.pid, &e.mount.target)
-            {
+            if !dry_run && drop_elsewhere(&e.pid, &e.mount.target, set) {
                 println!(
                     "dropped redundant mount {} in {} (already served by an injection)",
                     e.mount.target.display(),
@@ -3087,11 +3276,17 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
                     false
                 }
             }
-            Disposition::Redundant => early || runtime_droppable(&s.target, &aliases),
+            Disposition::Redundant | Disposition::Shadowed(_) => {
+                early || runtime_droppable(&s.target, &aliases)
+            }
             _ => false,
         })
         .map(|s| Candidate {
-            redundant: matches!(s.disposition, Disposition::Redundant),
+            redundant: !matches!(s.disposition, Disposition::Absorb),
+            shadow: match s.disposition {
+                Disposition::Shadowed(w) => Some(w),
+                _ => None,
+            },
             target: s.target,
             source: s.source,
         })
@@ -3165,7 +3360,11 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
             continue;
         }
         let is_dir_bind = c.source.is_dir();
-        let at = if c.redundant { servable(&c.target, &aliases) } else { c.target.clone() };
+        let (at, serves) = match &c.shadow {
+            Some(w) => (w.at.clone(), &w.serves),
+            None if c.redundant => (servable(&c.target, &aliases), &c.source),
+            None => (c.target.clone(), &c.source),
+        };
         let pops = match live_unmounts_needed(&c.target, &c.source, &at, &binds) {
             Ok(n) => n,
             Err(h @ Hold::Covered(_)) => {
@@ -3230,8 +3429,20 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
             dropped += 1;
             let mut refreshed = Vec::new();
             let mut refused = 0u32;
+            // A rule added while the mount was up can miss the file under it, and a stock file of
+            // the same length would pass for the served one.
+            // An app's APK is left to `inject`, which knows whose exclusions its rule has.
+            if live_map.get(&at) == Some(serves)
+                && !is_dir_bind
+                && !is_app_apk(&at)
+                && crate::mount::absorb_refusal(serves).is_none()
+                && !same_bytes(&at, serves)
+            {
+                failed += u32::from(!refresh_rule(&nm, &at, serves));
+                continue;
+            }
             let fails =
-                inject(&nm, &c.source, &at, &mut refreshed, &live_map, &live_scopes, &mut refused);
+                inject(&nm, serves, &at, &mut refreshed, &live_map, &live_scopes, &mut refused);
             if fails > 0 {
                 eprintln!(
                     "nomount: {} unmounted but re-asserting {fails} of its rule(s) failed - that content may have reverted to the stock file",
@@ -4480,6 +4691,16 @@ mod tests {
             "the same bind made twice is popped twice, so the target really comes free"
         );
 
+        let foreign = PathBuf::from("/data/local/tmp/hosts");
+        let elsewhere = |extra: &str| elsewhere_pops(&table(extra), hosts, &binds);
+        assert_eq!(elsewhere(""), Some(0));
+        assert_eq!(elsewhere(&alone), Some(1));
+        assert_eq!(elsewhere(&(row(900, 58, &mine) + &row(901, 900, &other))), Some(2));
+        for (low, top) in [(&mine, &foreign), (&foreign, &mine), (&mine, &declined)] {
+            let two = row(900, 58, low) + &row(901, 900, top);
+            assert_eq!(elsewhere(&two), None, "{} under {}", low.display(), top.display());
+        }
+
         let two_modules = row(900, 58, &mine) + &row(901, 900, &other);
         assert!(
             matches!(count(&two_modules, &mine), Err(Hold::Covered(ref s)) if *s == other),
@@ -4626,6 +4847,30 @@ mod tests {
         assert!(!red.covers(&src, Path::new("/system/etc/f")));
         let red = Redundancy::new(&format!("/system/etc/f -> {}", src.display()), &[]);
         assert!(red.covers(&src, Path::new("/system/etc/f")));
+    }
+
+    #[test]
+    fn a_file_another_module_ships_keeps_serving() {
+        let d = tempfile::tempdir().unwrap();
+        let ships = "/data/adb/modules/ads/system/etc/hosts";
+        let at = Path::new("/system/etc/hosts");
+        let own = Path::new("/data/adb/modules/own/hosts");
+        let red = Redundancy::new(&format!("{} -> {ships}", at.display()), &[]);
+        let yes = |s: &Path, t: &Path| {
+            assert_eq!((s, t), (Path::new(ships), at));
+            Some("ads".to_string())
+        };
+        let w = shadow_of(&red, own, at, yes).unwrap();
+        assert_eq!((w.by.as_str(), w.own.as_str()), ("ads", "own"));
+        assert_eq!((w.at.as_path(), w.serves.as_path()), (at, Path::new(ships)));
+        let none = |src: &Path, why: &str| assert!(shadow_of(&red, src, at, yes).is_none(), "{why}");
+        none(Path::new("/data/adb/modules/ads/new/hosts"), "the same module's second copy");
+        none(Path::new("/data/adb/ads/hosts"), "no module owns the source");
+        none(Path::new(ships), "the same source");
+        none(d.path(), "a directory bind");
+        assert!(shadow_of(&red, own, at, |_, _| None).is_none(), "its module no longer serves it");
+        assert!(shadow_of(&Redundancy::new("", &[]), own, at, yes).is_none(), "no live rule");
+        assert!(droppable_elsewhere(&Disposition::Shadowed(w), at, &[], false));
     }
 
     #[test]

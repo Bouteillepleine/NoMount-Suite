@@ -325,7 +325,25 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         else
             nmlog "$_abw absorb pass: $_ab2"
         fi
+        # By line start: a LEAK line can quote "nothing to absorb".
+        if printf '%s\n' "$_ab2_all" | grep -q -e '^released ' -e '^dropped ' -e '^re-served ' \
+            -e '^nomount absorb: [0-9]* ROM director' ||
+            ! printf '%s\n' "$_ab2_all" | grep -q -e '^nomount absorb: nothing ' -e '^nomount absorb: off '; then
+            _recheck=1
+        fi
     }
+    # The saved check ran before the late passes, so it can name what they have changed.
+    _late_check() {
+        for _lc_try in 1 2; do
+            [ "$_recheck" = 1 ] && [ ! -e "$NMDIR/disabled" ] || return 0
+            [ "$_lc_try" = 1 ] || sleep 20
+            nmto 60 "$BIN" check --write >/dev/null 2>&1
+            _lc_rc=$?
+            nmlog "check run again after the $1 (exit $_lc_rc)"
+            case $_lc_rc in 4|124) ;; *) _recheck=0 ;; esac
+        done
+    }
+    _recheck=0
     (
         sleep 45
         nm_guard_late_hold "$_guard_count" "$$"
@@ -364,6 +382,8 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
             _cw=$((_cw + 1))
         done
         _rl_rc=$_rl2_rc
+        case $(_rl_summary "$_rl2_all") in *"+0 ~0 -0 rules"*) ;; *) _recheck=1 ;; esac
+        _late_check "late passes"
         nm_svc_card "after the late passes"
         [ "$_unlocked" = 1 ] && exit 0
         while [ ! -d /sdcard/Android ]; do sleep 10; done
@@ -371,6 +391,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
             sleep "$_uw"
             [ -e "$NMDIR/disabled" ] && exit 0
             if [ "$_uw" = 45 ]; then _late_absorb after-unlock --late; else _late_absorb after-unlock; fi
+            _late_check "after-unlock pass"
         done
     ) &
     _late_owns_reset=1

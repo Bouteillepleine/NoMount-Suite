@@ -169,7 +169,7 @@ fn is_real_partition(name: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn resolve_target_path(relative: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_target_path(relative: &Path) -> Option<PathBuf> {
     let s = relative.to_str()?;
     if s.is_empty() {
         return None;
@@ -1219,8 +1219,7 @@ fn report_absorbed_overlap(plan: &[PlanEntry]) {
                     continue;
                 }
                 eprintln!(
-                    "nomount: {} is served from {} by {}, replacing the absorbed rule for {} on \
-                     every pass. Drop it from the module, or from absorbed.list.",
+                    "nomount: {} is served from {} by {}, not from the file taken over earlier, {}",
                     e.target.display(),
                     e.source.display(),
                     e.module,
@@ -3266,6 +3265,7 @@ mod tests {
             (r#"[/^would skip directory bind /"#, r#""would skip directory bind {} <- {}"#),
             (r#"[/^would drop redundant mount /"#, r#""would drop redundant mount {} <- {}"#),
             (r#"[/^would absorb /"#, r#""would absorb {} <- {}""#),
+            (r#"[/^unused /"#, r#""unused {} <- {} ("#),
             (r#"[/^would empty /"#, r#""would empty {} mountlessly"#),
             (r#"[/^redundant /"#, r#""redundant {} <- {}"#),
             (r#"[/^nomount: LEAK /"#, r#""nomount: LEAK "#),

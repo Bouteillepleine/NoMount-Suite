@@ -2477,6 +2477,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         let (level, check, detail) = match &s.disposition {
             crate::absorb::Disposition::Absorb
             | crate::absorb::Disposition::Redundant
+            | crate::absorb::Disposition::Shadowed(_)
             | crate::absorb::Disposition::Leaking(_)
                 if takeover_off && s.source.starts_with("/data/adb") =>
             (
@@ -2544,6 +2545,33 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     "{} <- {} is still a real mount and visible to any app, but its content is already served by live injections, so the mount is redundant; `nomount absorb` just unmounts it. The owning module is bind-mounting content NoMount already injects; dropping that bind from its post-fs-data.sh stops it coming back at boot",
                     s.target.display(),
                     s.source.display()
+                ),
+            ),
+            crate::absorb::Disposition::Shadowed(w)
+                if crate::absorb::on_my_partition(&s.target)
+                    || crate::absorb::on_my_partition(&w.at) =>
+            (
+                Level::Warn,
+                "module mount not absorbed",
+                format!(
+                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
+                     file, and a my_* path cannot be changed on a running system, so remove the \
+                     mount from one of the two modules",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by
+                ),
+            ),
+            crate::absorb::Disposition::Shadowed(w) => (
+                Level::Warn,
+                "module mount not absorbed",
+                format!(
+                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
+                     file, so `nomount absorb` takes the mount down and that module's file is \
+                     served",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by
                 ),
             ),
             crate::absorb::Disposition::Absorb if crate::absorb::is_hiding_bind(&s.source) => (

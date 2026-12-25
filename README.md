@@ -206,6 +206,9 @@ only, without patching call sites. Delete the file to go back.
   mounts**, or run `nomount module takeover off`. Detectors can see a mount that is left
   alone. Hook frameworks (Zygisk, LSPosed) are always left alone, because taking them
   over breaks them.
+- **Two modules with the same file.** If one module ships a file and another mounts its own
+  copy over it, the shipped file is served and the mount is removed. To use the mounted copy
+  instead, choose **Don't serve** for the module that ships the file, then reboot.
 - **Two modules, one file.** The module whose id sorts last serves it, and a file wins
   over another module's deletion of it. `nomount check` lists each case as "target
   claimed twice", and `nomount plan` marks it `COLLIDED`.

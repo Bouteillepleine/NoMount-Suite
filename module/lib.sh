@@ -25,7 +25,7 @@ nmlog() {
 }
 
 nmlog_absorb_notes() {
-    printf '%s\n' "$1" | grep -i -e 'uninstalled module' -e 'released [0-9]* absorbed rule' -e 'absorbed row(s) whose' -e 'held [0-9]* absorbed rule' | while IFS= read -r _l; do
+    printf '%s\n' "$1" | grep -i -e 'uninstalled module' -e 'released [0-9]* absorbed rule' -e 'absorbed row(s) whose' -e 'held [0-9]* absorbed rule' -e '^unused /' | while IFS= read -r _l; do
         [ -n "$_l" ] && nmlog "$_l"
     done
 }

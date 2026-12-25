@@ -138,6 +138,7 @@ echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 - **没有回退方案。** 没有引擎时不提供任何内容。此时安装程序最后会显示“INSTALLED BUT INACTIVE”。
 - **一个隐藏列表覆盖全部内容。** 没有可保存的“按模块指定应用”列表。要停止提供某个模块，在管理器中关闭它，然后在 **状态** 中点 **重新加载**（Reload）；它在 `my_*` 上的文件要等重启后才撤下。如果想让模块保持启用（它的脚本照常运行）但不由 Suite 提供，选择 **规则 → 模块 → 更改 → 不提供**，或运行 `nomount module skip <id>`，然后重新加载。如果它会自行挂载文件，还要运行 `nomount module leave <id>` 并重启。`nomount module list` 显示该列表，它保存在 `/data/adb/nomount/blocklist`。
 - **自行挂载文件的模块。** Suite 会接管这类挂载，这可能让需要修改该文件的应用失效，例如使用 hosts 模块的 AdAway。为它选择 **不接管它的挂载**，或运行 `nomount module leave <id>`，然后重启。要让所有模块的挂载都不被接管，关闭 **规则 → 其他模块的挂载 → 接管其他模块的挂载**，或运行 `nomount module takeover off`。钩子框架（Zygisk、LSPosed）始终不接管，因为接管会破坏它们。检测工具可以看到未接管的挂载。
+- **两个模块提供同一文件。** 如果一个模块自带某个文件，另一个模块又在上面挂载自己的副本，则提供自带的文件，并卸载该挂载。要改用挂载的副本，请为自带文件的模块选择 **不提供**，然后重启。
 - **两个模块提供同一个文件。** 由 ID 排序靠后的模块提供；一个模块提供的文件优先于另一个模块对它的删除。`nomount check` 会把每处冲突列为“target claimed twice”，`nomount plan` 中标为 `COLLIDED`。
 - **KernelSU 的开机时间限制。** KernelSU 3.3.1 及以后版本给 post-fs-data 和 post-mount 脚本合计 35 秒，之后继续开机。挂载流程本身无论用多久都会等它完成，但用时计入这 35 秒，所以挂载流程较慢时，接管其他模块脚本挂载的那一步可能在应用启动后才完成。`/data/adb/nomount/boot.log` 每行都带时间戳，可据此查看用时。在 KernelSU 的 late-load 模式下，该流程在开机后才运行，应用会在任何内容提供之前启动。Suite 目前还不能检测这两种情况。
 - **Magisk。** 除非模块带有 `skip_mount` 文件（Suite 同样会跳过这类模块），Magisk 会在应用启动前自行挂载每个模块的文件。这些是真实挂载。开机后 Suite 会接管能接管的部分，剩余的显示在 **状态 → 真实挂载**（Status → Real mounts）。尚未在 Magisk 手机上测试。
