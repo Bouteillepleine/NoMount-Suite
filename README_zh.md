@@ -147,7 +147,8 @@ echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 WebUI 可完成全部操作。Shell 中：`nomount check`、`reload`、`uid block <包名>`、`whiteout add <路径>`、`export`，其余见 `nomount --help`。
 
 - `nomount explain <路径> [--as <包名>]` 说明某个路径为何被提供或未被提供，以及该应用看到的内容。
-- `nomount config export <文件>` 把你的设置（隐藏列表、隐藏路径、跳过列表）写入一个文件；在新安装上用 `config import <文件>` 载入。该文件列出了你对其隐藏的应用，请勿公开。
+- WebUI 中的 **检查 → 备份**（Backup）把你的设置（隐藏列表、隐藏路径、跳过列表）保存为一个仅 root 可读的文件。卸载 Suite 会删除它，想保留请先点 **复制到 Download**（Copy to Download）。**恢复备份**（Restore）会先显示将要更改的内容，再写入。
+- 在 Shell 中用 `nomount config export|import <文件>` 也可以。该文件列出了你对其隐藏的应用，请勿公开。
 - `plan`、`uid list` 和 `explain` 支持 `--json`。
 - 退出码：1 出错或检查失败，2 不干净（`check --strict`、`verify` 漂移），3 部分完成，4 报告未保存，5 被守护暂停。
 

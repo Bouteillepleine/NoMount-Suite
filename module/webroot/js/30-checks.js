@@ -779,6 +779,146 @@
           path ? "ok" : "bad");
     done();
   }
+  // ---- backup and restore, on `nomount config` ----
+  const CFG_NAMES = {
+    "uidhide": "Hidden apps",
+    "uidhide.conf": "Hiding options",
+    "whiteouts.txt": "Hidden paths",
+    "public.txt": "Always visible files",
+    "blocklist": "Modules not served",
+    "absorb-skip.txt": "Mounts left alone",
+    "absorb.conf": "Take over other modules' mounts",
+    "accepted.list": "Accepted findings",
+  };
+  const BACKUP_DIR = "/data/adb/nomount/backup/", COPY_DIR = "/sdcard/Download/";
+  const BACKUP_RE = /^settings-backup-\d{8}-\d{6}\.txt$/;
+  // Any app with storage access can write Download, so the file is read once: what the dry
+  // run showed is what is imported.
+  const RESTORE_TMP = "/data/adb/nomount/.restore.txt";
+  let RESTORE_FILES = [];
+  let RESTORE_BUSY = false;
+  // Newest first, each a full path.
+  async function backupFiles() {
+    const r = await exec("for f in " + shq(BACKUP_DIR) + "settings-backup-*.txt " + shq(COPY_DIR) +
+      'settings-backup-*.txt; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done; true');
+    const base = function (f) { return f.replace(/^.*\//, ""); };
+    return (r.stdout || "").split("\n").filter(function (f) {
+      return (f.indexOf(BACKUP_DIR) === 0 || f.indexOf(COPY_DIR) === 0) && BACKUP_RE.test(base(f));
+    }).sort(function (a, b) { return base(a) < base(b) ? 1 : base(a) > base(b) ? -1 : 0; });
+  }
+  async function backupSettings(btn) {
+    const done = busy(btn, "Saving...");
+    const d = new Date(), two = function (n) { return String(n).padStart(2, "0"); };
+    const file = BACKUP_DIR + "settings-backup-" + d.getFullYear() + two(d.getMonth() + 1) +
+      two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + ".txt";
+    const m = await exec("umask 077; /system/bin/mkdir -p " + shq(BACKUP_DIR));
+    const r = m.errno === 0 ? await nm("config export " + shq(file)) : m;
+    done();
+    const warn = ((r.stdout || "").match(/^warning: .*$/m) || [])[0];
+    if (r.errno !== 0) toast(failText(r), "bad");
+    else if (warn) toast("Saved, but Restore will refuse it until you fix one entry.\n" + warn, "bad");
+    else toast("Backup saved", "ok");
+  }
+  async function copyBackup(btn) {
+    const file = (await backupFiles()).filter(function (f) { return f.indexOf(BACKUP_DIR) === 0; })[0];
+    if (!file) { toast("No backup yet. Tap Back up first."); return; }
+    if (!(await confirmAction("Copy the newest backup to Download?",
+      "The private backup is deleted if you uninstall the Suite. A copy in Download stays, but any app " +
+      "with storage access can read it, and it lists the apps you hide from. Move it somewhere " +
+      "private, then delete the copy.", "Copy"))) return;
+    const done = busy(btn, "Saving..."), copy = COPY_DIR + file.replace(/^.*\//, "");
+    const r = await exec("/system/bin/cp " + shq(file) + " " + shq(copy));
+    done();
+    if (r.errno !== 0) { toast(failText(r), "bad"); return; }
+    RESTORE_FILES = [copy];
+    const box = $("restorebox");
+    box.classList.remove("u-hide");
+    box.innerHTML = '<div class="blk-head">Copied to Download</div>' + backupRow(copy, 0, false);
+  }
+  function backupRow(f, i, open) {
+    const copy = f.indexOf(COPY_DIR) === 0;
+    return '<div class="blk"><span class="bmid"><span class="bn">' + esc(f.replace(/^.*\//, "")) + "</span>" +
+      (open ? '<span class="bs">' + (copy ? "In Download" : "Private") + "</span>" : "") + "</span>" +
+      (copy ? '<button class="act u-btn-tight" data-act="deleteCopy" data-arg="' + i + '">' +
+        (open ? "Delete" : "Delete the copy") + "</button>" : "") +
+      (open ? '<button class="act u-btn-tight" data-act="restorePick" data-arg="' + i + '">Open</button>' : "") + "</div>";
+  }
+  async function deleteCopy(btn, i) {
+    const file = RESTORE_FILES[Number(i)];
+    if (!file || file.indexOf(COPY_DIR) !== 0) return;
+    const kept = (await backupFiles()).indexOf(file.replace(COPY_DIR, BACKUP_DIR)) >= 0;
+    if (!kept && !(await confirmAction("Delete this backup?",
+      "There is no private backup with this name, so this may be your only one.", "Delete"))) return;
+    const r = await exec("/system/bin/rm -f " + shq(file));
+    toast(r.errno === 0 ? "Copy deleted" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno === 0) restoreClose();
+  }
+  async function restoreList(btn) {
+    const box = $("restorebox"), done = busy(btn, "Looking...");
+    RESTORE_FILES = await backupFiles();
+    done();
+    box.classList.remove("u-hide");
+    box.innerHTML = RESTORE_FILES.length
+      ? '<div class="blk-head">Pick a backup</div>' +
+        RESTORE_FILES.map(function (f, i) { return backupRow(f, i, true); }).join("")
+      : '<div class="blk-none">No backup found. To use one from another phone, put it in Download.</div>';
+  }
+  async function restorePick(btn, i) {
+    const file = RESTORE_FILES[Number(i)];
+    // One preview or restore at a time: they share one file.
+    if (!file || RESTORE_BUSY) return;
+    RESTORE_BUSY = true;
+    const box = $("restorebox"), done = busy(btn);
+    // One byte over the limit `config import` takes, so a larger file is refused, not cut.
+    const c = await exec("umask 077; /system/bin/rm -f " + shq(RESTORE_TMP) + "; /system/bin/head -c 1048577 " +
+      shq(file) + " > " + shq(RESTORE_TMP));
+    const r = c.errno === 0 ? await nm("config import " + shq(RESTORE_TMP) + " --dry-run") : c;
+    done();
+    RESTORE_BUSY = false;
+    const rows = [];
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const m = /^(\S+)\twould be (replaced|created|removed)$/.exec(l);
+      if (m) rows.push({ name: m[1], how: m[2] === "created" ? "added" : m[2], lines: [] });
+      else if (rows.length && /^ {2}[+-] /.test(l)) rows[rows.length - 1].lines.push(l.trim());
+    });
+    if (r.errno !== 0 || !rows.length) {
+      await exec("/system/bin/rm -f " + shq(RESTORE_TMP));
+      toast(r.errno !== 0 ? failText(r) : "Nothing to restore. It matches your settings", r.errno !== 0 ? "bad" : "ok");
+      return;
+    }
+    box.innerHTML = '<div class="blk-head">This would change</div>' + rows.map(function (m) {
+      const known = Object.prototype.hasOwnProperty.call(CFG_NAMES, m.name);
+      return '<div class="blk"><span class="bmid"><span' + (known ? ">" + CFG_NAMES[m.name] : ' class="bn">' + esc(m.name)) +
+        '</span><span class="bs">' + m.how + "</span>" +
+        (m.lines.length ? '<span class="cfgd">' + esc(m.lines.join("\n")) + "</span>" : "") + "</span></div>";
+    }).join("") +
+      '<p class="note">Settings not listed stay as they are. This needs a reboot.</p>' +
+      (file.indexOf(COPY_DIR) === 0
+        ? '<p class="note">This file was in Download, where other apps can change it. Check the entries first.</p>' : "") +
+      '<div class="btns"><button class="act" data-act="restoreCancel">Cancel</button>' +
+      '<button class="act primary" data-act="restoreApply">Restore</button></div>';
+  }
+  function restoreClose() {
+    if (RESTORE_BUSY) return;
+    $("restorebox").classList.add("u-hide");
+    $("restorebox").innerHTML = "";
+    return exec("/system/bin/rm -f " + shq(RESTORE_TMP));
+  }
+  async function restoreApply(btn) {
+    if (RESTORE_BUSY) return;
+    RESTORE_BUSY = true;
+    const done = busy(btn, "Restoring...");
+    markDirty();
+    const r = await nm("config import " + shq(RESTORE_TMP));
+    done();
+    RESTORE_BUSY = false;
+    toast(r.errno === 0 ? "Restored · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno !== 0) return;
+    await restoreClose();
+    await refreshAll();
+    rebootDevice(null, "Your settings are restored.");
+  }
+
   async function copyIncident(btn) {
     const t = ($("incidentout").textContent || "").trim();
     if (!t) { toast("No incident to copy."); return; }

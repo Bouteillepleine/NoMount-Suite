@@ -57,7 +57,7 @@
     "Checking what apps can see...": "正在检查应用能看到什么...",
     "Apps to hide from": "要隐藏的应用",
     "Hidden apps": "已隐藏的应用",
-    "App package, or a pattern like *.duckdetector": "应用包名，或类似 *.duckdetector 的通配符",
+    "App name or package, or *.duckdetector": "应用名称或包名，或 *.duckdetector",
     "Hide from app": "对应用隐藏",
     "Unhide": "取消隐藏",
     "Scan for candidates": "扫描候选应用",
@@ -385,6 +385,45 @@
     "Any app with storage permission can read that folder. The check report, the fingerprint, your rule list and your mount table go there. The apps you hide from, and what is being spoofed, are deliberately left out of a shared destination.":
       "任何拥有存储权限的应用都能读取该文件夹。检查报告、指纹、规则列表和挂载表会写到那里。你隐藏的应用以及被伪装的内容，会被刻意排除在共享位置之外。",
     "Export failed": "导出失败",
+    "Backup": "备份",
+    "Back up": "备份",
+    "Restore": "恢复备份",
+    "Saving...": "正在保存...",
+    "Looking...": "正在查找...",
+    "Restoring...": "正在恢复...",
+    "Your settings in one file, readable by root only. Uninstalling the Suite deletes it.": "把你的设置保存为一个仅 root 可读的文件。卸载 Suite 会删除它。",
+    "Copy to Download": "复制到 Download",
+    "Copy the newest backup to Download?": "把最新的备份复制到 Download？",
+    "The private backup is deleted if you uninstall the Suite. A copy in Download stays, but any app with storage access can read it, and it lists the apps you hide from. Move it somewhere private, then delete the copy.": "卸载 Suite 会删除私密备份。Download 中的副本会保留，但任何拥有存储权限的应用都能读取它，而且它列出了你对其隐藏的应用。请把它移到私密的位置，然后删除副本。",
+    "Copy": "复制",
+    "Copied to Download": "已复制到 Download",
+    "Delete the copy": "删除副本",
+    "Delete this backup?": "删除这个备份？",
+    "There is no private backup with this name, so this may be your only one.": "没有同名的私密备份，这可能是唯一的一份。",
+    "Copy deleted": "副本已删除",
+    "Backup saved": "备份已保存",
+    "No backup yet. Tap Back up first.": "还没有备份。请先点“备份”。",
+    "Private": "私密",
+    "In Download": "在 Download 中",
+    "No backup found. To use one from another phone, put it in Download.": "没有找到备份。要使用其他手机的备份，请把它放到 Download。",
+    "This file was in Download, where other apps can change it. Check the entries first.": "该文件来自 Download，其他应用可以改动它。请先检查各条目。",
+    "Saved, but Restore will refuse it until you fix one entry.": "已保存，但有一个条目需要修正，否则恢复时会被拒绝。",
+    "Pick a backup": "选择一个备份",
+    "Open": "打开",
+    "Nothing to restore. It matches your settings": "无需恢复，它与当前设置相同",
+    "This would change": "以下内容将被更改",
+    "Hiding options": "隐藏选项",
+    "Always visible files": "始终可见的文件",
+    "Modules not served": "不提供的模块",
+    "Mounts left alone": "不接管的挂载",
+    "Accepted findings": "已接受的发现",
+    "replaced": "替换",
+    "added": "新增",
+    "removed": "移除",
+    "Settings not listed stay as they are. This needs a reboot.": "未列出的设置保持不变。需要重启。",
+    "Restored · reboot to finish": "已恢复 · 重启以完成",
+    "Your settings are restored. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "你的设置已恢复。手机会立即重启；其他应用中未保存的内容会丢失。",
     "No incident to copy.": "没有可复制的故障记录。",
     "Incident copied.": "故障记录已复制。",
     "Clipboard unavailable. Long-press the text in the card to select it.": "剪贴板不可用。请长按卡片中的文字来选择。",
@@ -910,7 +949,7 @@
     return apply(RE_HTML, k) || told(k, function (h) { return trHtml(h) || tr(h); });
   }
 
-  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .mname, .mid, .usn, .kgn, .rmname:not(.rmother), .ev, [translate=no]";
+  const SKIP = "script, style, pre, code, textarea, input, svg, .mono, .ab-path, .pn, .pu, .bn, .apk, .mname, .mid, .usn, .kgn, .rmname:not(.rmother), .ev, [translate=no]";
   const INLINE = { B: 1, CODE: 1, I: 1, EM: 1, STRONG: 1, BR: 1, SMALL: 1 };
   const ATTRS = ["title", "placeholder", "aria-label"];
 

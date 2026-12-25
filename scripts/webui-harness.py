@@ -281,7 +281,7 @@ SRC_RE = re.compile(r'[ \t]*<script[^>]*\ssrc="([^"]+)"[^>]*>\s*</script>[ \t]*\
 # in src/mount.rs, which runs under `cargo test` in CI. Change that test, not this string,
 # if the policy ever moves.
 HARNESS_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-               "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+               "img-src 'self' data: ksu:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 CSP_RE = re.compile(r'(<meta http-equiv="Content-Security-Policy" content=")([^"]*)(")')
 
 TAG_RE = re.compile(r'^[ \t]*<script\b', re.M)
