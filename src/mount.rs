@@ -37,7 +37,7 @@ use anyhow::{Context, Result};
 use crate::nm::Nm;
 
 pub(crate) const MODULES_DIR: &str = "/data/adb/modules";
-const SELF_ID: &str = "meta-nomount";
+pub(crate) const SELF_ID: &str = "meta-nomount";
 const PASS_LOCK: &str = "/data/adb/nomount/pass.lock";
 
 pub(crate) struct PassLock(std::fs::File);

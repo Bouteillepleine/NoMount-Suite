@@ -164,6 +164,7 @@
     clearIncident: (el) => clearIncident(el),
     copyIncident: (el) => copyIncident(el),
     rearm: (el) => rearm(el),
+    turnOff: (el, ev, arg) => turnOff(el, arg),
     pauseSuite: (el) => pauseSuite(el),
     resumeSuite: (el) => resumeSuite(el),
     rebootDevice: (el) => rebootDevice(el),

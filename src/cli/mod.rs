@@ -179,7 +179,13 @@ pub enum GuardAction {
     /// Armed or parked, the boot counter, and the incident's reason and hint
     Status,
     /// Clear the park and the counter (the record is kept as incident.prev); reboot after
-    Rearm,
+    Rearm {
+        /// Turn this module off first. Only one that `guard suspects` lists
+        #[arg(long, value_name = "MODULE")]
+        turn_off: Option<String>,
+    },
+    /// Modules that are new or updated since the last good boot, when one may be the cause
+    Suspects,
     /// Serve and hide nothing from the next reboot on; no incident is recorded
     Pause,
     /// Undo a pause; reboot after, unless no reboot came in between

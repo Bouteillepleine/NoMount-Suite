@@ -92,7 +92,9 @@ fn main() -> Result<()> {
         }
         Commands::Guard { action } => match action {
             cli::GuardAction::Status => guard::run_status(),
-            cli::GuardAction::Rearm => guard::run_rearm(),
+            cli::GuardAction::Rearm { turn_off: None } => guard::run_rearm(),
+            cli::GuardAction::Rearm { turn_off: Some(id) } => guard::run_turn_off(&id),
+            cli::GuardAction::Suspects => guard::run_suspects(),
             cli::GuardAction::Pause => guard::run_pause(),
             cli::GuardAction::Resume => guard::run_resume(),
         },

@@ -239,6 +239,9 @@ for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWit
 
 // ---- 3. templated strings, one instance each --------------------------------------------------
 const SAMPLES = [
+  'Turn off Example Fonts?',
+  'New · another update is waiting',
+  'Could not turn the module off. x',
   '3 apps match · type to filter',
   '12 apps · type to filter',
   'Hidden apps · 2 of 3 · 1 to apply',

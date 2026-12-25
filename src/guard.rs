@@ -187,17 +187,156 @@ pub fn run_rearm() -> Result<()> {
     }
     let dir = Path::new(NMDIR);
     let log = dir.join("incident.log");
-    if log.exists() {
+    let moved = log.exists();
+    if moved {
         if let Err(e) = std::fs::rename(&log, dir.join("incident.prev")) {
             bail!("could not move incident.log to incident.prev ({e}); the guard is still parked");
         }
     }
-    clear_park("guard re-armed - reboot to re-enable the Suite.")
+    let done = clear_park("guard re-armed - reboot to re-enable the Suite.");
+    if done.is_err() && moved {
+        let _ = std::fs::rename(dir.join("incident.prev"), &log);
+    }
+    done
+}
+
+#[derive(Debug, PartialEq)]
+struct Suspect {
+    id: String,
+    name: String,
+    /// "new", or "<old versionCode> -> <new>".
+    change: String,
+}
+
+/// Why no module is offered: a word for the WebUI, and the sentence.
+type NoSuspect = (&'static str, &'static str);
+
+/// The modules an incident points at: new or updated since the last good boot. `name_of` answers
+/// for one that is installed and on. None at all when the record points at the Suite or the kernel.
+fn suspects_in(
+    incident: &str,
+    name_of: impl Fn(&str) -> Option<String>,
+) -> std::result::Result<Vec<Suspect>, NoSuspect> {
+    if incident_field(incident, "reason").is_some_and(|r| r.contains("live load of the engine module")) {
+        return Err(("engine", "the phone stopped while the installer loaded the engine module"));
+    }
+    if incident_field(incident, "crash_in_nomount") == Some("yes") {
+        return Err(("crash", "the kernel crashed in the Suite's own engine"));
+    }
+    let Some(line) = incident_field(incident, "since_last_good") else {
+        return Err(("no-good-boot", "no good boot is on record to compare with"));
+    };
+    let changes: Vec<(&str, &str)> = line.split("; ").filter_map(|c| c.split_once(' ')).collect();
+    if changes.iter().any(|(k, _)| *k == "suite") {
+        return Err(("suite", "the Suite itself changed since the last good boot"));
+    }
+    if changes.iter().any(|(k, _)| *k == "kernel") {
+        return Err(("kernel", "the kernel changed since the last good boot"));
+    }
+    let changed: Vec<(&str, &str)> = changes
+        .into_iter()
+        .filter_map(|(k, c)| Some((k.strip_prefix("module.")?, c)))
+        .filter(|(id, c)| *c != "gone" && *id != crate::mount::SELF_ID)
+        .collect();
+    if changed.is_empty() {
+        return Err(("nothing", "no module is new or updated since the last good boot"));
+    }
+    let found: Vec<Suspect> = changed
+        .into_iter()
+        .filter_map(|(id, change)| {
+            Some(Suspect { id: id.to_string(), name: name_of(id)?, change: change.to_string() })
+        })
+        .collect();
+    if found.is_empty() {
+        return Err(("off", "the modules that changed are already off or removed"));
+    }
+    Ok(found)
+}
+
+/// The name of a module that is installed and on.
+fn enabled_module(id: &str) -> Option<String> {
+    let dir = Path::new(crate::mount::MODULES_DIR).join(id);
+    let real = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+    if id.contains('/') || id.starts_with('.') || !real || dir.join("disable").exists() || dir.join("remove").exists() {
+        return None;
+    }
+    let prop = std::fs::read_to_string(dir.join("module.prop")).ok()?;
+    let name = prop.lines().find_map(|l| l.strip_prefix("name=")).map(|n| n.replace('\t', " "));
+    Some(name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()))
+}
+
+fn suspects_now() -> std::result::Result<Vec<Suspect>, NoSuspect> {
+    if !crate::mount::guard_tripped() {
+        return Err(("running", "the Suite is not parked"));
+    }
+    if is_paused() {
+        return Err(("paused", PAUSED_WHY));
+    }
+    let Some(incident) = read_incident() else {
+        return Err(("no-record", "there is no record of the failed boots"));
+    };
+    suspects_in(&incident, enabled_module)
+}
+
+/// One line each for the WebUI: `suspect`, id, change, 1 when an update is waiting, name.
+pub fn run_suspects() -> Result<()> {
+    match suspects_now() {
+        Err((word, why)) => println!("none\t{word}\t{why}"),
+        Ok(found) => {
+            for s in &found {
+                let waiting = Path::new("/data/adb/modules_update").join(&s.id).is_dir();
+                println!("suspect\t{}\t{}\t{}\t{}", s.id, s.change, u8::from(waiting), s.name);
+            }
+            let android = read_incident().is_some_and(|i| {
+                incident_field(&i, "since_last_good")
+                    .is_some_and(|l| l.split("; ").any(|c| c.starts_with("fingerprint ") || c.starts_with("art ")))
+            });
+            if android {
+                println!("android\tAndroid changed too since the last good boot");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Turn one suspect off the way a root manager does, then re-arm. The guard stays parked when
+/// the module cannot be turned off, and the module stays on when the guard cannot be re-armed.
+pub fn run_turn_off(id: &str) -> Result<()> {
+    // Two at once would turn two modules off in one try.
+    let Some(_lock) = crate::mount::pass_lock() else {
+        bail!("another NoMount command is still running; nothing was changed");
+    };
+    let found = suspects_now().map_err(|(_, why)| anyhow::anyhow!("no module to turn off: {why}"))?;
+    let Some(s) = found.iter().find(|s| s.id == id) else {
+        bail!("{id} is not one of the modules `nomount guard suspects` lists; nothing was changed");
+    };
+    let flag = Path::new(crate::mount::MODULES_DIR).join(&s.id).join("disable");
+    let made = match std::fs::OpenOptions::new().write(true).create_new(true).open(&flag) {
+        Ok(f) => {
+            let _ = f.sync_all();
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && flag.exists() => false,
+        Err(e) => bail!("could not turn {} off ({e}); the guard is still parked", s.name),
+    };
+    if let Err(e) = run_rearm() {
+        if made {
+            let _ = std::fs::remove_file(&flag);
+        }
+        return Err(e);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(Path::new(NMDIR).join("incident.prev")) {
+        use std::io::Write;
+        let _ = writeln!(f, "turned_off={}", s.id);
+    }
+    println!("ok: {} is off. Turn it on again in your root manager's module list.", s.name);
+    Ok(())
 }
 
 fn clear_park(said: &str) -> Result<()> {
     let dir = Path::new(NMDIR);
-    for name in ["disabled", PAUSE_NEXT, "bootcount"] {
+    // `disabled` last: until it is gone, a failure leaves the guard parked.
+    for name in [PAUSE_NEXT, "bootcount", "disabled"] {
         let p = dir.join(name);
         let gone = match std::fs::symlink_metadata(&p) {
             Err(_) => Ok(()),
@@ -254,6 +393,42 @@ mod tests {
         for not in ["", "\n", "pausedx boot=1", "1\n"] {
             assert!(!is_pause(not), "{not:?}");
         }
+    }
+
+    #[test]
+    fn suspects_are_the_modules_that_changed() {
+        let on = |id: &str| (id != "gone_now").then(|| format!("Name of {id}"));
+        let ids = |line: &str| {
+            suspects_in(&format!("reason=the last 2 boots did not finish\nsince_last_good={line}\n"), on)
+                .map(|v| v.into_iter().map(|s| (s.id, s.change)).collect::<Vec<_>>())
+                .map_err(|(word, _)| word)
+        };
+        let s = |id: &str, c: &str| (id.to_string(), c.to_string());
+        let tail = "; the Suite and kernel are unchanged, so probably not the Suite";
+        assert_eq!(ids(&format!("module.a new{tail}")), Ok(vec![s("a", "new")]));
+        assert_eq!(
+            ids(&format!("module.b.c 1 -> 2; fingerprint x -> y; module.a new; module.z gone{tail}")),
+            Ok(vec![s("b.c", "1 -> 2"), s("a", "new")])
+        );
+        assert_eq!(ids("none"), Err("nothing"));
+        assert_eq!(ids(&format!("module.z gone{tail}")), Err("nothing"));
+        assert_eq!(ids(&format!("module.gone_now new{tail}")), Err("off"));
+        assert_eq!(ids("suite v1 -> v2; module.a new"), Err("suite"));
+        assert_eq!(ids("kernel 1 -> 2; module.a new"), Err("kernel"));
+        assert_eq!(ids(&format!("module.meta-nomount 1 -> 2{tail}")), Err("nothing"));
+    }
+
+    #[test]
+    fn no_suspect_when_the_record_points_elsewhere() {
+        let word = |i: &str| suspects_in(i, |id| Some(id.to_string())).map_err(|(w, _)| w).err();
+        let changed = "since_last_good=module.a new\n";
+        assert_eq!(word("reason=x\n"), Some("no-good-boot"));
+        assert_eq!(word(&format!("{changed}crash_in_nomount=yes\n")), Some("crash"));
+        assert_eq!(
+            word(&format!("reason=the installer's live load of the engine module never finished (x)\n{changed}")),
+            Some("engine")
+        );
+        assert_eq!(word(&format!("reason=x\n{changed}")), None);
     }
 
     #[test]
