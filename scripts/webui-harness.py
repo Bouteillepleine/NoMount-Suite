@@ -153,7 +153,8 @@ window.ksu = {
     // Answered here: what 00-core.js asks the host, and the boot the fixtures are from.
     var own = cmd === 'echo %41' ? '%41'
       : cmd === '/system/bin/cat /proc/sys/kernel/random/boot_id'
-        ? ((f.stealth && /^bootid=(.*)$/m.exec(f.stealth.out)) || [])[1] || '' : null;
+        ? ((f.stealth && /^bootid=(.*)$/m.exec(f.stealth.out)) || [])[1] || ''
+      : cmd.indexOf('for f in /sdcard/Download/nm-report-') === 0 ? 'nm-report-20260101-000000.zip' : null;
     if (own !== null) {
       setTimeout(function () { window[cbName](own ? 0 : 1, own, ''); }, 0);
       return;

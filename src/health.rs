@@ -337,7 +337,7 @@ impl Fingerprint {
 /// Bounded: this runs `uname`, `date` and a `dmesg | grep` pipeline, and a terminal
 /// `nomount check` has nothing wrapping it the way the boot path's `nmto` does -- so one
 /// command that never returns hung the diagnostic that was meant to explain the problem.
-fn read_cmd(prog: &str, args: &[&str]) -> String {
+pub(crate) fn read_cmd(prog: &str, args: &[&str]) -> String {
     let mut cmd = Command::new(prog);
     cmd.args(args);
     crate::nm::Nm::run_within(cmd, std::time::Duration::from_secs(15), prog)
@@ -1383,49 +1383,10 @@ fn base_unusable(base: &Path) -> Option<String> {
     None
 }
 
-pub fn run_export(dir: Option<String>) -> Result<()> {
-    let ts = read_cmd("date", &["+%Y%m%d-%H%M%S"]);
-    let ts = if ts.is_empty() {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-            .to_string()
-    } else {
-        ts
-    };
-    // An empty folder would be judged as "/nm-diag-..." but created in the current one.
-    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
-        anyhow::bail!("export needs a folder; leave it out for /sdcard/Download");
-    }
-    let base = dir.unwrap_or_else(|| "/sdcard/Download".to_string());
-    let stem = format!("nm-diag-{ts}");
-    let out = format!("{base}/{stem}");
-    if let Some(why) = base_unusable(Path::new(&base)) {
-        anyhow::bail!("cannot export to {base}: {why}");
-    }
-    let resolved = resolve_existing_prefix(Path::new(&out));
-    let public = app_readable_why(&resolved).or_else(|| app_readable_why(Path::new(&out)));
-    let shared = public.is_some();
-    let for_shell = is_for_shell(&resolved, Path::new(&out));
-    let private = !shared || for_shell;
-    let owner = for_shell.then_some((SHELL_ID, SHELL_ID));
-    let bundle = ExportDir::claim(Path::new(&base), &stem, private, owner)
-        .with_context(|| format!("create {out}"))?;
-    let out = format!("{base}/{}", bundle.name);
-    // Shell owns folders on that path, so it can swap one for a link between the check
-    // above and the mkdir: the folder handed to shell must still be under /data/local/tmp.
-    if for_shell && !bundle.resolved().is_some_and(|p| p.starts_with(SHELL_TMP)) {
-        anyhow::bail!("cannot export to {base}: the folder did not stay under {SHELL_TMP} while it was created");
-    }
-
-    let nm = Nm::new();
-    let write = |name: &str, content: &str| {
-        if let Err(e) = bundle.put(name, content.as_bytes()) {
-            eprintln!("nomount: export: could not write {name}: {e} - this diagnostic is incomplete");
-        }
-    };
-
+/// What an export holds, by file name, and the files kept out of a shared one.
+pub(crate) fn collect(nm: &Nm, shared: bool) -> (Vec<(String, String)>, Vec<&'static str>) {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut write = |name: &str, content: &str| files.push((name.to_string(), content.to_string()));
     let fingerprint = fingerprint_text().unwrap_or_else(|e| format!("(fingerprint failed: {e:#})\n"));
     let fingerprint =
         if shared { redact_for_shared("health.txt", &fingerprint) } else { fingerprint };
@@ -1461,7 +1422,7 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
     let check_out = if shared { redact_app_paths_doc(&check_out) } else { check_out };
     write("check.txt", &check_out);
     let dmesg = read_cmd("sh", &["-c", "dmesg 2>&1 | grep -i nomount"]);
-    let mut withheld: Vec<&str> = Vec::new();
+    let mut withheld: Vec<&'static str> = Vec::new();
     let (dmesg_body, dmesg_withheld) = dmesg_section(shared, &dmesg);
     write("dmesg-nomount.txt", &dmesg_body);
     if dmesg_withheld {
@@ -1490,6 +1451,99 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
             let c = if shared { redact_for_shared(f, &c) } else { c };
             write(f, &c);
         }
+    }
+    (files, withheld)
+}
+
+pub(crate) fn export_stamp() -> String {
+    let ts = read_cmd("date", &["+%Y%m%d-%H%M%S"]);
+    if ts.is_empty() {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .to_string()
+    } else {
+        ts
+    }
+}
+
+pub(crate) fn open_report_dir(dir: &Path) -> Result<std::os::fd::OwnedFd> {
+    if let Some(why) = base_unusable(dir) {
+        anyhow::bail!("cannot write to {}: {why}", dir.display());
+    }
+    let _ = fs::create_dir_all(dir);
+    fd_or_err(unsafe {
+        libc::open(cstr(dir.as_os_str())?.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+    })
+    .with_context(|| format!("open {}", dir.display()))
+}
+
+/// `<stem>.zip` in `dir`, or `<stem>-N.zip`, never over a file or through a link that is there.
+pub(crate) fn write_report_zip(
+    dir: &std::os::fd::OwnedFd,
+    stem: &str,
+    files: &[(String, Vec<u8>)],
+) -> std::io::Result<String> {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd;
+    let zip = stored_zip(files);
+    for i in 0..100 {
+        let name = if i == 0 { format!("{stem}.zip") } else { format!("{stem}-{i}.zip") };
+        let c = cstr(std::ffi::OsStr::new(&name))?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = match fd_or_err(unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o644 as libc::c_uint) }) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let mut f = fs::File::from(fd);
+        if let Err(e) = f.write_all(&zip).and_then(|()| f.sync_all()) {
+            unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) };
+            return Err(e);
+        }
+        return Ok(name);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "100 reports with this name exist"))
+}
+
+pub fn run_export(dir: Option<String>) -> Result<()> {
+    let ts = export_stamp();
+    // An empty folder would be judged as "/nm-diag-..." but created in the current one.
+    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        anyhow::bail!("export needs a folder; leave it out for /sdcard/Download");
+    }
+    let base = dir.unwrap_or_else(|| "/sdcard/Download".to_string());
+    let stem = format!("nm-diag-{ts}");
+    let out = format!("{base}/{stem}");
+    if let Some(why) = base_unusable(Path::new(&base)) {
+        anyhow::bail!("cannot export to {base}: {why}");
+    }
+    let resolved = resolve_existing_prefix(Path::new(&out));
+    let public = app_readable_why(&resolved).or_else(|| app_readable_why(Path::new(&out)));
+    let shared = public.is_some();
+    let for_shell = is_for_shell(&resolved, Path::new(&out));
+    let private = !shared || for_shell;
+    let owner = for_shell.then_some((SHELL_ID, SHELL_ID));
+    let bundle = ExportDir::claim(Path::new(&base), &stem, private, owner)
+        .with_context(|| format!("create {out}"))?;
+    let out = format!("{base}/{}", bundle.name);
+    // Shell owns folders on that path, so it can swap one for a link between the check
+    // above and the mkdir: the folder handed to shell must still be under /data/local/tmp.
+    if for_shell && !bundle.resolved().is_some_and(|p| p.starts_with(SHELL_TMP)) {
+        anyhow::bail!("cannot export to {base}: the folder did not stay under {SHELL_TMP} while it was created");
+    }
+
+    let nm = Nm::new();
+    let write = |name: &str, content: &str| {
+        if let Err(e) = bundle.put(name, content.as_bytes()) {
+            eprintln!("nomount: export: could not write {name}: {e} - this diagnostic is incomplete");
+        }
+    };
+
+    let (files, withheld) = collect(&nm, shared);
+    for (name, body) in &files {
+        write(name, body);
     }
     // Written into the bundle as well as printed: whoever reads the bundle has to be able
     // to tell "withheld" from "absent on that device", and the WebUI keeps none of stdout.
@@ -1558,7 +1612,7 @@ fn redact_rules_for_shared(rules: &str) -> String {
         .join("\n")
 }
 
-fn redact_for_shared(name: &str, body: &str) -> String {
+pub(crate) fn redact_for_shared(name: &str, body: &str) -> String {
     let keep_installed = |l: &&str| -> bool {
         let t = l.trim();
         t.is_empty()

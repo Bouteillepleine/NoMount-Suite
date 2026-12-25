@@ -444,13 +444,12 @@
     paintHealthLine(r);
     paintEngineNotice(r);
     paintAbsorbChip();
-    // Keep Copy report reachable when the engine is down. That is the state a bug report is
-    // most needed in, and it is exactly the state that produces no report to gate the button on.
+    // With the engine down there is no report to gate the button on, and one is most needed.
     $("auCopy").classList.toggle("u-hide", !((r || engineDown(r))));
 
     if (!r || !r.checks) {
       list.innerHTML = engineDown(r)
-        ? '<div class="empty">The engine is not answering, so there is nothing to check yet. Use <b>Copy report</b> to get the details for a bug report.</div>'
+        ? '<div class="empty">The engine is not answering, so there is nothing to check yet. Use <b>Report a problem</b> to save the details in one file.</div>'
         : CHECK_RUNNING ? '<div class="empty">Checking...</div>'
         : '<div class="empty">Not checked yet. Press <b>Re-run</b>.</div>';
       chip.textContent = engineDown(r) ? "engine down" : CHECK_RUNNING ? "checking" : "not checked";
@@ -761,6 +760,52 @@
     else if (/no drift/.test(txt)) toast("Matches the baseline", "ok");
     else toast("Compare gave no verdict · see output", "");
     done();
+  }
+  // Read from Download, so a report stays on the page after a reload or a save that timed out.
+  const REPORT_RE = /^nm-report-[0-9-]+\.zip$/;
+  let REPORT_NOTES = [];
+  async function refreshReports() {
+    const r = await exec("for f in /sdcard/Download/nm-report-*.zip; do [ -f \"$f\" ] && echo \"${f##*/}\"; done; true");
+    if (r.errno !== 0) return;
+    const files = (r.stdout || "").split("\n").filter(function (f) { return REPORT_RE.test(f); }).sort().reverse();
+    const box = $("reportbox");
+    if (!files.length) REPORT_NOTES = [];
+    box.innerHTML = !files.length ? "" : files.map(function (f) {
+      return '<div class="blk"><span class="bmid"><span class="bn">' + esc(f) + "</span>" +
+        '<span class="bs">In Download</span></span>' +
+        '<button class="act u-btn-tight" data-act="deleteReport" data-arg="' + esc(f) + '">Delete the file</button></div>';
+    }).join("") +
+      '<p class="note">Nothing was sent. Attach the file to a bug report on GitHub, then delete it here: ' +
+      "any app with storage access can read it.</p>" +
+      REPORT_NOTES.map(function (n) { return '<p class="note">' + esc(n) + "</p>"; }).join("");
+    box.classList.toggle("u-hide", !files.length);
+  }
+  async function reportProblem(btn) {
+    if (!(await confirmAction("Save a problem report?",
+      "One zip file is saved to Download, and nothing is sent. App names, serial numbers and account " +
+      "names are removed, but system apps you do not hide from can still be named. It also shows which " +
+      "modules you use, so read it before you post it publicly.",
+      "Save", "ok"))) return;
+    const done = busy(btn, "Saving...");
+    const r = await nm("export --report");
+    done();
+    const file = ((r.stdout || "").match(/^report: (\/sdcard\/Download\/nm-report-[0-9-]+\.zip)$/m) || [])[1];
+    if (r.errno !== 0 || !file) {
+      toast(failText(r, "The report could not be saved"), "bad");
+    } else {
+      const said = function (head, re) { const m = (r.stdout || "").match(re); return m ? [head + m[1]] : []; };
+      REPORT_NOTES = said("Left out: ", /^left out: (.+)$/m).concat(said("Shortened: ", /^shortened: (.+)$/m));
+    }
+    refreshReports();
+  }
+  async function deleteReport(btn, name) {
+    if (!REPORT_RE.test(name || "")) return;
+    const file = "/sdcard/Download/" + name;
+    const done = busy(btn);
+    const r = await exec("/system/bin/rm -f " + shq(file));
+    done();
+    toast(r.errno === 0 ? "Report deleted" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshReports();
   }
   async function runExport(btn) {
     if (!(await confirmAction(

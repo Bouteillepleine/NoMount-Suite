@@ -95,6 +95,9 @@ jobs:
       - name: Bootloop guard across simulated boots
         run: sh tests/guard-reset.sh
 
+      - name: The problem report names no app or device
+        run: bash tests/report.sh
+
       - name: Two modules supplying one file
         run: bash tests/same-file.sh
 

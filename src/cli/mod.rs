@@ -119,7 +119,12 @@ Export to a private path (e.g. /data/adb/nomount/report) to include them; that b
 root-only.")]
     Export {
         /// Where to write the bundle (default: a timestamped folder in /sdcard/Download)
+        #[arg(conflicts_with = "report")]
         dir: Option<String>,
+        /// One zip in /sdcard/Download for a public bug report, with the boot log and without
+        /// app names or device identifiers
+        #[arg(long)]
+        report: bool,
     },
     /// The existence cloak: make injected-only paths look absent, not merely unreadable
     #[command(hide = true)]
@@ -523,7 +528,7 @@ mod tests {
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Plan { json: false },
             Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false, auto: false },
-            Commands::Export { dir: None },
+            Commands::Export { dir: None, report: false },
             Commands::Snapshot,
             Commands::Verify,
             Commands::Vfs { action: VfsAction::Del { virtual_path: "/a".into() } },
@@ -625,7 +630,7 @@ mod tests {
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Snapshot,
             Commands::Verify,
-            Commands::Export { dir: None },
+            Commands::Export { dir: None, report: false },
             Commands::Ghost { action: GhostAction::List },
             Commands::Pathhide { action: PathhideAction::Sync },
             Commands::Pathhide { action: PathhideAction::List },

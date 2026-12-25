@@ -303,8 +303,9 @@
     <p class="note" id="fsub">What your module set will do at the next boot, and what apps can see on this device right now.</p>
     <div class="btns u-wrap">
       <button class="act" data-act="runCheck">Re-run</button>
-      <button class="act" id="auCopy" data-act="copyReport">Copy report</button>
+      <button class="act" data-act="reportProblem">Report a problem</button>
     </div>
+    <div class="blocklist u-hide" id="reportbox"></div>
     <div class="auage u-hide" id="auage"></div>
     <div class="list" id="findlist"></div>
 
@@ -313,12 +314,13 @@
       <p class="note u-mt0"><b>Save a baseline</b> records how this device looks now. <b>Compare</b> shows what changed since. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.</p>
       <details class="ndet">
         <summary>What Export writes</summary>
-        <p class="note">Report, fingerprint, rules, mount table, as one zip to attach to an issue. For most reports, <b>Copy report</b> above and paste it is enough.</p>
+        <p class="note">Report, fingerprint, rules, mount table, as one zip to attach to an issue. To report a problem, <b>Report a problem</b> above is enough.</p>
         <p class="note">Hidden app names are omitted when sharing.</p>
       </details>
       <div class="btns u-wrap">
         <button class="act" data-act="runSnapshot">Save a baseline</button>
         <button class="act" data-act="runVerify">Compare</button>
+        <button class="act" id="auCopy" data-act="copyReport">Copy report</button>
         <button class="act" data-act="runExport">Export</button>
         <button class="act" data-act="showBootLog">Boot log</button>
       </div>

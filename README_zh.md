@@ -21,7 +21,7 @@
 不提供回退方案：没有引擎时不提供任何内容，也不会改用 OverlayFS 或 Magic Mount。
 
 > [!NOTE]
-> **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。`nomount export` 可生成诊断包，隐藏列表会被脱敏。
+> **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。参见[反馈问题](#反馈问题)。
 
 <table>
   <tr>
@@ -167,7 +167,9 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 
 ## 反馈问题
 
-把 **检查 → 复制报告**（Checks → Copy report）复制的内容粘贴到 [bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md) 中。如需更多信息，**检查 → 开发者工具 → 导出**（Checks → Developer tools → Export）会生成一个 zip 供附上。各版本的改动见 [CHANGELOG](CHANGELOG.md)（英文）。
+**检查 → 反馈问题**（Checks → Report a problem）会在 Download 中保存一个 zip。把它附到 [bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md) 中，然后用同一页面上的按钮删除它。不会自动发送任何内容。应用名称、已隐藏应用的 uid、序列号和账户名称会被移除；你没有对其隐藏的系统应用仍可能出现，报告也会显示你使用哪些模块，所以请先查看内容。在 root shell 中：`nomount export --report`。
+
+各版本的改动见 [CHANGELOG](CHANGELOG.md)（英文）。
 
 ## 卸载或更换
 

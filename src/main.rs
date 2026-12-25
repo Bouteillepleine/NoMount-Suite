@@ -21,6 +21,7 @@ mod nm;
 mod pmcache;
 mod public;
 mod presets;
+mod report;
 mod rulestate;
 mod statefile;
 mod whiteout;
@@ -65,7 +66,8 @@ fn main() -> Result<()> {
         },
         Commands::Snapshot => health::run_snapshot(),
         Commands::Verify => health::run_verify(),
-        Commands::Export { dir } => health::run_export(dir),
+        Commands::Export { report: true, .. } => report::run(),
+        Commands::Export { dir, .. } => health::run_export(dir),
         Commands::Ghost { action } => match action {
             cli::GhostAction::Sync => ghost::run_sync(true),
             cli::GhostAction::List => {

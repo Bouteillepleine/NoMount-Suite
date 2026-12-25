@@ -13,7 +13,7 @@ const CACHE_PATH: &str = "/data/adb/nomount/uidhide.cache";
 
 const CONF_PATH: &str = "/data/adb/nomount/uidhide.conf";
 
-const PACKAGES_LIST: &str = "/data/system/packages.list";
+pub(crate) const PACKAGES_LIST: &str = "/data/system/packages.list";
 
 const MODULES_DIR: &str = "/data/adb/modules";
 
@@ -235,7 +235,7 @@ pub fn installed_packages() -> Option<Vec<(String, u32)>> {
     installed_from(&fs::read_to_string(PACKAGES_LIST).ok()?)
 }
 
-fn installed_from(list: &str) -> Option<Vec<(String, u32)>> {
+pub(crate) fn installed_from(list: &str) -> Option<Vec<(String, u32)>> {
     let parsed = parse_installed(list);
     if parsed.is_empty() { None } else { Some(parsed) }
 }

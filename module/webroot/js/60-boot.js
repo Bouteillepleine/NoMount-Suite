@@ -100,7 +100,7 @@
                        refreshAbsorb(),
                        refreshModules(), refreshFiles(), refreshRuleSummary(),
                        refreshIncident(), refreshBlocked(), refreshIsolated(),
-                       refreshKsuSource(),
+                       refreshKsuSource(), refreshReports(),
                        $("wobody").classList.contains("u-hide") ? woChipOnly() : refreshWhiteouts(),
                        $("pubbody").classList.contains("u-hide") ? pubChipOnly() : refreshPublic()]);
     await refreshRebootNotice();
@@ -159,6 +159,8 @@
     copyBackup: (el) => copyBackup(el),
     deleteCopy: (el, ev, arg) => deleteCopy(el, arg),
     copyReport: (el) => copyReport(el),
+    reportProblem: (el) => reportProblem(el),
+    deleteReport: (el, ev, arg) => deleteReport(el, arg),
     reloadRules: (el) => reloadRules(el),
     clearRules: (el) => clearRules(el),
     clearIncident: (el) => clearIncident(el),
