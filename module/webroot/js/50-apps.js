@@ -81,12 +81,13 @@
   }
   // A running app keeps the files it opened and the verdict it reached, so hiding alone
   // looks like it did nothing until the app restarts. Only on the user's tap.
-  async function offerRestart(pkgs) {
+  async function offerRestart(pkgs, shown) {
     const list = (pkgs || []).filter(function (p) { return UID_TARGET_RE.test(p) && PKG_RE.test(p); });
     if (!list.length) return;
     const one = list.length === 1;
     if (!(await confirmAction(
-      one ? list[0] + " is hidden" : list.length + " apps are hidden",
+      shown ? list[0] + " is shown until reboot" : one ? list[0] + " is hidden" : list.length + " apps are hidden",
+      shown ? "If it is open, it keeps what it already saw until it restarts." :
       (one ? "It now sees the stock ROM, so your module changes don't apply inside it. If it is " +
              "open, it keeps what it already saw until it restarts."
            : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
@@ -182,6 +183,7 @@
   const HIDE_WORDS = {
     "live": "active",
     "saved, not applied": "saved · tap Apply",
+    "shown until reboot": "shown until reboot",
     "live, not saved": "active · not saved",
     "engine unreadable": "not checked",
     "not installed": "not installed",
@@ -209,6 +211,8 @@
   // Every name `uid list` printed, for the KernelSU banner: an app already on the list is
   // waiting on Apply, not missing. null when the list could not be read.
   let HIDE_NAMES = null;
+  // App IDs of the same rows: one row can stand for several packages.
+  let HIDE_IDS = new Set();
   async function refreshBlocked() {
     const box = $("blocked");
     const r = await nm("uid list");
@@ -235,6 +239,8 @@
     const uc = $("uidchip");
     loadLabels(lines.map(function (l) { return l.split("\t")[0].trim(); }));
     HIDE_NAMES = new Set(lines.map(function (l) { return l.split("\t")[0].trim(); }));
+    HIDE_IDS = new Set(lines.map(function (l) { return (l.match(/\buid (\d+)/) || [])[1]; })
+      .filter(Boolean).map(function (u) { return Number(u) % 100000; }));
     paintKsuGap();
     if (none && uc) uc.textContent = "0";
     if (none) {
@@ -259,6 +265,7 @@
       else if (/not installed/.test(s) ||
           /no match/.test(s) || /invalid glob/.test(s)) cls = "gone";
       else if (/not applied/.test(s)) cls = "pending";
+      else if (/shown until reboot/.test(s)) cls = "paused";
       else if (/not saved/.test(s)) cls = "drift";
       else if (/\blive\b/.test(s)) cls = "live";
       const uidM = s.match(/uid (\d+)/);
@@ -277,7 +284,13 @@
         ? `<button class="bx save" title="Save so it survives reboot" data-act="save" data-nmt="${esc(target)}">💾</button>` : "";
       const apply = cls === "pending"
         ? `<button class="act u-btn-tight" data-act="apply" data-nmt="${esc(target)}">Apply now</button>` : "";
-      return { active: cls === "live" || cls === "pending" || cls === "drift",
+      const pause = cls === "live" && PKG_RE.test(name)
+        ? `<button class="bx eye" title="Show until reboot" aria-label="Show until reboot" data-act="pause" data-nmt="${esc(name)}"${s.indexOf("KernelSU DenyList") >= 0 ? ' data-ksu="1"' : ""}>` +
+          `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : "";
+      const resume = cls === "paused"
+        ? `<button class="act u-btn-tight" data-act="resume" data-nmt="${esc(name)}">Hide again</button>` : "";
+      return { paused: cls === "paused",
+               active: cls === "live" || cls === "pending" || cls === "drift",
                pending: cls === "pending",
                hiding: cls === "live" || cls === "drift",
                unknown: cls === "unknown",
@@ -292,8 +305,10 @@
         </span>
         ${save}
         ${apply}
+        ${pause}
+        ${resume}
         ${actionable ? `<button class="bx" title="${esc(xTitle)}" aria-label="${esc(xTitle)}" data-act="unblock" data-nmt="${esc(target)}">✕</button>` : ""}
-        ${viaKsu ? `<span class="bks">set in KernelSU</span>` : ""}
+        ${viaKsu && cls !== "paused" ? `<span class="bks">set in KernelSU</span>` : ""}
       </div>` };
     }).concat(diag.map(function (l) {
       return {
@@ -305,7 +320,8 @@
     const active = rows.filter(function (x) { return x.active; });
     const toApply = rows.filter(function (x) { return x.pending; }).length;
     const unknown = rows.filter(function (x) { return x.unknown; });
-    const waiting = rows.filter(function (x) { return !x.active && !x.unknown; });
+    const paused = rows.filter(function (x) { return x.paused; });
+    const waiting = rows.filter(function (x) { return !x.active && !x.unknown && !x.paused; });
     const hiding = new Set(rows.filter(function (x) { return x.hiding; })
                                .map(function (x) { return x.key; })).size;
     const htmlOf = function (a) { return a.map(function (x) { return x.html; }).join(""); };
@@ -315,6 +331,7 @@
     box.innerHTML =
       (active.length ? `<div class="blk-head">Hidden apps · ${hiding}` +
         (toApply ? ` of ${active.length} · ${toApply} to apply` : "") + `</div>` + htmlOf(active) : "") +
+      (paused.length ? `<div class="blk-head">Shown until reboot · ${paused.length}</div>` + htmlOf(paused) : "") +
       (unknown.length ? `<div class="blk-head">Could not be checked · ${unknown.length}</div>` +
         `<div class="blk-sub">These are saved, but the engine did not answer, so whether they are
           in force right now is unknown.</div>` + htmlOf(unknown) : "") +
@@ -335,8 +352,49 @@
     const act = b.getAttribute("data-act");
     if (act === "save") saveOne(t, b);
     else if (act === "apply") applyNow(b);
+    else if (act === "pause") pauseOne(t, b);
+    else if (act === "resume") resumeOne(t, b);
     else unblockOne(t, b);
   });
+  // Other packages with this app's ID: a pause shows the modules' files to them too.
+  async function sameAppId(pkg) {
+    const r = await exec("pm list packages -U 2>/dev/null");
+    const id = {};
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
+      if (m) id[m[1]] = Number(m[2]) % 100000;
+    });
+    if (!(pkg in id)) return null;
+    return Object.keys(id).filter(function (p) { return p !== pkg && id[p] === id[pkg]; }).sort();
+  }
+  async function pauseOne(pkg, btn) {
+    const ksu = btn.getAttribute("data-ksu") === "1";
+    const same = await sameAppId(pkg);
+    if (!(await confirmAction(
+      "Show your modules to " + pkg + " until reboot?",
+      "Use this to test whether hiding is what breaks the app. It sees everything the Suite serves " +
+      "until the phone restarts or you tap Hide again.\n\n" +
+      "Not for a banking app: it can remember what it saw." +
+      (ksu ? "\n\nKernelSU still unmounts modules for this app." : "") +
+      (!same ? "\n\nWhich other apps share its app ID could not be checked. They are shown too." :
+       same.length ? "\n\nThese share its app ID and are shown too: " + same.join(", ") : ""),
+      "Show until reboot"))) return;
+    btn.disabled = true;
+    markDirty();
+    const r = await nm(`uid pause ${shq(pkg)}`);
+    toast(r.errno === 0 ? "Shown until reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    if (r.errno === 0) offerRestart([pkg], true);
+  }
+  async function resumeOne(pkg, btn) {
+    const done = busy(btn, "Hiding...");
+    markDirty();
+    const r = await nm(`uid resume ${shq(pkg)}`);
+    done();
+    toast(r.errno === 0 ? "Hidden again" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    if (r.errno === 0) offerRestart([pkg]);
+  }
   async function applyNow(btn) {
     const done = busy(btn, "Applying...");
     markDirty();
@@ -368,6 +426,20 @@
     usPickFrom(row);
   });
   var _pkgsLoaded = false, _pkgs = [], _pkgSel = -1;
+  // Apps installed since the list was last looked at. Kept in this page only.
+  const SEEN_KEY = "nm_apps_seen";
+  let NEW_APPS = new Set();
+  function readNewApps() {
+    let seen = null;
+    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "null"); } catch (e) {}
+    if (!Array.isArray(seen)) { saveSeenApps(); return; }
+    const known = new Set(seen);
+    NEW_APPS = new Set(_pkgs.map(function (p) { return p.name; }).filter(function (p) { return !known.has(p); }));
+  }
+  function saveSeenApps() {
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(_pkgs.map(function (p) { return p.name; }))); } catch (e) {}
+  }
+  function isNewApp(p) { return NEW_APPS.has(p.name) && !HIDE_IDS.has(Number(p.uid) % 100000); }
   async function loadPkgList() {
     if (_pkgsLoaded) return;
     const r = await exec("pm list packages -3 -U 2>/dev/null | sort");
@@ -375,7 +447,7 @@
       const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
       return m ? { name: m[1], uid: m[2] } : null;
     }).filter(Boolean);
-    if (_pkgs.length) _pkgsLoaded = true;
+    if (_pkgs.length) { _pkgsLoaded = true; readNewApps(); }
     loadLabels(_pkgs.map(function (p) { return p.name; }));
     sortPkgs();
   }
@@ -392,12 +464,16 @@
       ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 ||
           (LABELS[p.name] || "").toLowerCase().indexOf(q) !== -1 || p.uid.indexOf(q) !== -1; })
       : _pkgs;
+    // Shown once is seen: the marks stay for this visit and are gone the next time.
+    if (!q) saveSeenApps();
+    const fresh = matches.filter(function (p) { return isNewApp(p); });
     if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
-    d.innerHTML = head + matches.map(function (p) {
+    d.innerHTML = head + fresh.concat(matches.filter(function (p) { return fresh.indexOf(p) < 0; })).map(function (p) {
       return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
              appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
+             (fresh.indexOf(p) >= 0 ? '<span class="pnew">New</span>' : '') +
              '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
     }).join("");
     watchIcons(d);

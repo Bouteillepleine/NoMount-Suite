@@ -550,6 +550,40 @@ pub fn cache_forget(entry: &str) {
 
 pub const DEFAULT_HIDE_ISOLATED: u32 = 3;
 
+/// Appids shown until the next reboot: the boot id, then one appid per line.
+const PAUSED_PATH: &str = "/data/adb/nomount/uidpaused";
+
+fn parse_paused(raw: &str, boot: &str) -> Vec<u32> {
+    let mut l = raw.lines();
+    if boot.is_empty() || l.next() != Some(boot) {
+        return Vec::new();
+    }
+    l.filter_map(|x| x.trim().parse().ok()).collect()
+}
+
+/// Empty when the file is another boot's or cannot be read: then the app stays hidden.
+pub fn paused() -> Vec<u32> {
+    let Ok(raw) = fs::read_to_string(PAUSED_PATH) else { return Vec::new() };
+    parse_paused(&raw, &crate::absorb::boot_id().unwrap_or_default())
+}
+
+pub fn set_paused(id: u32, on: bool) -> Result<()> {
+    let mut ids = paused();
+    if ids.contains(&id) == on {
+        return Ok(());
+    }
+    ids.retain(|x| *x != id);
+    if on {
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return fs::remove_file(PAUSED_PATH).with_context(|| format!("remove {PAUSED_PATH}"));
+    }
+    let boot = crate::absorb::boot_id().context("this boot's id could not be read")?;
+    let body = ids.iter().fold(boot, |b, i| format!("{b}\n{i}")) + "\n";
+    crate::statefile::write_atomic(PAUSED_PATH, body).with_context(|| format!("write {PAUSED_PATH}"))
+}
+
 /// Keys the Suite writes to `uidhide.conf`. A read-modify-write keeps the others,
 /// so setting one knob cannot silently reset another.
 pub const KSU_KEY_PREFIX: &str = "ksu:";
@@ -945,6 +979,14 @@ me.garfieldhan.holmes 10471 0 /data/user/0/me.garfieldhan.holmes default 3003 0 
             Resolved::Uid(u) => assert_eq!(u, 10471),
             _ => panic!("numeric target should resolve to a UID"),
         }
+    }
+
+    #[test]
+    fn a_pause_ends_with_the_boot() {
+        assert_eq!(parse_paused("b1\n10123\n10456\n", "b1"), [10123, 10456]);
+        assert!(parse_paused("b1\n10123\n", "b2").is_empty());
+        assert!(parse_paused("\n10123\n", "").is_empty(), "no boot id to compare");
+        assert!(parse_paused("", "b1").is_empty());
     }
 
     #[test]

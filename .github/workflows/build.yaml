@@ -101,6 +101,9 @@ jobs:
       - name: Two modules supplying one file
         run: bash tests/same-file.sh
 
+      - name: Showing a hidden app until the reboot
+        run: bash tests/hide-pause.sh
+
       - name: Turning a module off after a bootloop
         run: bash tests/bootloop.sh
 

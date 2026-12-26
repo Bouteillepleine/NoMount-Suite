@@ -40,6 +40,7 @@ struct AppView {
     hidden: Option<bool>,
     // On the saved hide list.
     saved: bool,
+    paused: bool,
     // The live rules at this path. None: the engine could not be read.
     rules: Option<Vec<crate::nm::LiveRule>>,
 }
@@ -183,7 +184,10 @@ fn gather(asked: &Path, as_pkg: Option<&str>) -> Result<Facts> {
                         (Ok(crate::blocklist::Resolved::Uid(a)), Ok(Some(u))) if a == crate::blocklist::appid(*u))
             })
         });
-        AppView { name: pkg.to_string(), uid, hidden, saved, rules }
+        let paused = uid.as_ref().ok().copied().flatten().is_some_and(|u| {
+            crate::blocklist::paused().contains(&crate::blocklist::appid(u))
+        });
+        AppView { name: pkg.to_string(), uid, hidden, saved, paused, rules }
     });
 
     Ok(Facts {
@@ -292,6 +296,7 @@ fn app_line(
     };
     let who = match (hidden, a.saved) {
         (true, _) => "is on the hide list",
+        (false, _) if a.paused => "is shown until the next reboot",
         (false, true) => "is on your hide list but not applied (run `nomount uid apply`)",
         (false, false) => "is not hidden",
     };
@@ -434,6 +439,7 @@ mod tests {
             uid: Ok(Some(10123)),
             hidden: Some(true),
             saved: false,
+            paused: false,
             rules: None,
         });
         let l = lines(&f);
@@ -450,6 +456,7 @@ mod tests {
             uid: Ok(Some(10123)),
             hidden: Some(hidden),
             saved: false,
+            paused: false,
             rules: Some(crate::nm::parse_list(rule)),
         };
         let line = |rule: &str, hidden: bool| app_line(&view(rule, hidden), &[], &Ok(None));
@@ -463,6 +470,8 @@ mod tests {
         assert!(line("/system/etc/x (whiteout)\n", false).contains("hidden from it"));
         assert!(line("/system/etc/x (whiteout)\n", true).contains("sees the stock file"));
         assert!(line("", false).contains("nothing is served here"));
+        let shown = AppView { paused: true, saved: true, ..view(inject, false) };
+        assert!(app_line(&shown, &[], &Ok(None)).contains("is shown until the next reboot"));
         let mut a = view("", false);
         a.uid = Err("packages.list: permission denied".into());
         assert!(app_line(&a, &[], &Ok(None)).contains("could not be looked up"));
@@ -479,6 +488,7 @@ mod tests {
             uid: Ok(Some(10123)),
             hidden: Some(hidden),
             saved: false,
+            paused: false,
             rules: Some(Vec::new()),
         };
         let all = crate::nm::parse_list("/system/etc (whiteout)\n");

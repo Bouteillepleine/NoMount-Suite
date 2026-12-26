@@ -481,6 +481,7 @@
   }
   .apk { display: block; font-family: var(--mono); font-size: 11px; color: var(--onv); overflow: hidden; text-overflow: ellipsis; }
   .pkgdd .opt .pu { flex: 0 0 auto; font-size: 11px; color: var(--onv); font-variant-numeric: tabular-nums; font-family: var(--mono); }
+  .pnew { flex: 0 0 auto; font-size: 11px; font-weight: 700; color: var(--pri); }
   .pkgdd .none { padding: 11px 14px; font-size: 12.5px; color: var(--onv); }
   .pkgdd .pkghead {
     position: sticky; top: 0; z-index: 1; padding: 9px 14px; font-size: 11px; font-weight: 700;
@@ -602,12 +603,13 @@
   html[data-theme="light"] .blk.live .bs, html[data-theme="light"] .rch.r-qr,
   html[data-theme="light"] .rch.r-su { color: var(--on-sec-c); }
   html[data-theme="light"] .rch.r-det,
-  html[data-theme="light"] .blk.pending .bs, html[data-theme="light"] .blk.drift .bs { color: var(--on-pri-c); }
+  html[data-theme="light"] .blk.pending .bs, html[data-theme="light"] .blk.drift .bs,
+  html[data-theme="light"] .blk.paused .bs, html[data-theme="light"] .pnew { color: var(--on-pri-c); }
   .bks { flex: 0 0 auto; font-size: 11px; color: var(--onv); padding: 4px 8px; border-radius: 10px;
          background: var(--sc-hi); white-space: nowrap; }
   .blk.live    .dot { background: var(--sec); }
-  .blk.pending .dot, .blk.drift .dot { background: var(--pri); }
-  .blk.pending .bs,  .blk.drift .bs  { color: var(--pri); }
+  .blk.pending .dot, .blk.drift .dot, .blk.paused .dot { background: var(--pri); }
+  .blk.pending .bs,  .blk.drift .bs, .blk.paused .bs { color: var(--pri); }
   .blk.gone .dot,
   .blk.unknown .dot { background: var(--outl); }
   .bx {
@@ -618,7 +620,8 @@
   /* 48 px to the finger, 38 px to the eye. */
   .bx::after { content: ""; position: absolute; inset: -5px; }
   .bx:hover { background: rgba(248,113,122,0.18); color: #ff8f8f; }
-  .bx.save:hover { background: rgba(87,230,195,0.18); color: var(--sec); }
+  .bx svg { width: 18px; height: 18px; vertical-align: middle; }
+  .bx.eye:hover, .bx.save:hover { background: rgba(87,230,195,0.18); color: var(--sec); }
   .bx:disabled { opacity: 0.4; }
   .bx:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 

@@ -576,6 +576,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         }
     }
 
+    let paused = blocklist::paused();
     for (key, uid) in &desired {
         let uid = *uid;
         if can_retire {
@@ -584,6 +585,9 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
                     retire_appid(nm, &mut live, &mut rep, *old);
                 }
             }
+        }
+        if paused.contains(&appid(uid)) {
+            continue;
         }
         if live.iter().any(|u| appid(*u) == uid) {
             rep.hidden += 1;
@@ -633,6 +637,12 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             retire_appid(nm, &mut live, &mut rep, *old);
         }
         desired.extend(kept);
+        // A pause of an app nothing hides any more is over.
+        for id in paused.iter().filter(|id| !desired.values().any(|v| appid(*v) == **id)) {
+            if let Err(e) = blocklist::set_paused(*id, false) {
+                eprintln!("nomount: {e:#}");
+            }
+        }
         if rep.failed == 0 {
             blocklist::cache_replace(&desired);
         } else {
@@ -815,6 +825,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
             let _pass = pass_guard();
             match resolved {
                 Resolved::Uid(uid) => {
+                    blocklist::set_paused(appid(uid), false)?;
                     blocklist::cache_put(&target, uid);
                     let already = nm.uid_list_live().unwrap_or_default().iter().any(|u| appid(*u) == appid(uid));
                     if already {
@@ -896,11 +907,11 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         );
                     };
                     let was_live = live.iter().any(|u| appid(*u) == appid(uid));
-                    let kept = if was_live {
-                        still_covered_by(&survivors, &installed, appid(uid))
-                    } else {
-                        None
-                    };
+                    let covered = still_covered_by(&survivors, &installed, appid(uid));
+                    if covered.is_none() {
+                        blocklist::set_paused(appid(uid), false)?;
+                    }
+                    let kept = covered.filter(|_| was_live);
                     if was_live && kept.is_none() {
                         nm.uid_unblock(uid)?;
                     }
@@ -975,16 +986,74 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                 }
             }
         }
+        UidAction::Pause { target } => {
+            let target = target.trim();
+            let Resolved::Uid(uid) = blocklist::resolve(target)? else {
+                bail!("{target} is not installed");
+            };
+            let _pass = crate::mount::edit_lock()?;
+            let is_live = |live: Vec<u32>| live.iter().any(|u| appid(*u) == appid(uid));
+            if !is_live(nm.uid_list_live()?) {
+                if blocklist::paused().contains(&appid(uid)) {
+                    println!("ok: {target} is already shown until the next reboot");
+                    return Ok(());
+                }
+                bail!("{target} is not hidden now, so there is nothing to pause");
+            }
+            let installed = blocklist::installed_packages().unwrap_or_default();
+            if still_covered_by(&blocklist::read()?, &installed, appid(uid)).is_none() {
+                bail!(
+                    "{target} is hidden but not on your hide list, so nothing would hide it \
+                     again - save it first with `nomount uid block {target}`"
+                );
+            }
+            blocklist::set_paused(appid(uid), true)?;
+            if let Err(e) = nm.uid_unblock(uid) {
+                blocklist::set_paused(appid(uid), false)?;
+                return Err(e).with_context(|| format!("{target} stays hidden"));
+            }
+            println!("ok: {target} (uid {uid}) shown until the next reboot - the hide list is unchanged");
+            if blocklist::apk_scope().is_ok_and(|v| v.contains(&appid(uid))) {
+                println!("note: {target} is also in apkscope, so app files kept from it there stay hidden");
+            }
+        }
+        UidAction::Resume { target } => {
+            let target = target.trim();
+            let Resolved::Uid(uid) = blocklist::resolve(target)? else {
+                bail!("{target} is not installed");
+            };
+            let _pass = crate::mount::edit_lock()?;
+            let is_live = |live: Vec<u32>| live.iter().any(|u| appid(*u) == appid(uid));
+            let was = blocklist::paused().contains(&appid(uid));
+            if !was && is_live(nm.uid_list_live()?) {
+                println!("ok: {target} is already hidden");
+                return Ok(());
+            }
+            blocklist::set_paused(appid(uid), false)?;
+            reapply_blocklist(&nm, false);
+            if !is_live(nm.uid_list_live()?) {
+                let installed = blocklist::installed_packages().unwrap_or_default();
+                if still_covered_by(&blocklist::read()?, &installed, appid(uid)).is_none() {
+                    bail!("{target} is no longer on your hide list, so it is not hidden");
+                }
+                blocklist::set_paused(appid(uid), was)?;
+                bail!("{target} could not be hidden, so it is still shown - try again");
+            }
+            println!("ok: {target} (uid {uid}) hidden again");
+        }
         UidAction::List { json } => {
             let persisted = blocklist::read()?;
             let live_res = nm.uid_list_live();
             let engine_unknown = live_res.is_err();
             let live = live_res.unwrap_or_default();
+            let paused = blocklist::paused();
             let state_of = |uid: u32| -> &'static str {
                 if engine_unknown {
                     "engine unreadable"
                 } else if live.iter().any(|u| appid(*u) == appid(uid)) {
                     "live"
+                } else if paused.contains(&appid(uid)) {
+                    "shown until reboot"
                 } else {
                     "saved, not applied"
                 }
@@ -1408,6 +1477,7 @@ mod tests {
             "if extends_mirror(early, list_known, cache_known) {",
             "let early_pool = if early { blocklist::installed_packages() } else { None };",
             "(true, Some(p)) => p.as_slice(),",
+            "if paused.contains(&appid(uid)) {",
         ] {
             assert!(body.contains(needle), "reapply_blocklist lost: {needle}");
         }
