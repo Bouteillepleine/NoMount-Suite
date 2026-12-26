@@ -1920,10 +1920,24 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             Vec::new()
         }
     };
+    let paused = crate::blocklist::paused();
+    if !paused.is_empty() {
+        f.push(Finding {
+            owner: None,
+            level: Level::Info,
+            check: "hidden app shown until reboot",
+            detail: format!(
+                "{} hidden app(s) see the modules' files until the next reboot, as you asked. \
+                 `nomount uid resume <pkg>` hides one again now.",
+                paused.len()
+            ),
+        });
+    }
     // Parked, no pass applies the list, and the guard row says why.
     if live_ok && !hidden_apps.is_empty() && !crate::mount::guard_tripped() {
         let installed = crate::blocklist::installed_packages();
-        f.extend(unapplied_hides(&hidden_apps, nm.uid_list_live().ok().as_deref(), |a| {
+        let done = nm.uid_list_live().ok().map(|l| [l, paused.clone()].concat());
+        f.extend(unapplied_hides(&hidden_apps, done.as_deref(), |a| {
             if crate::blocklist::is_pattern(a) {
                 // A pattern never hides below the app range.
                 let hits = crate::blocklist::expand(a, installed.as_deref()?).ok()?;

@@ -339,6 +339,19 @@ and its sandbox.
         /// A package name or numeric uid
         target: String,
     },
+    /// Show the modules' files to a hidden app until the next reboot
+    #[command(after_help = "\
+The hide list does not change, and a reboot hides the app again. Every app that shares
+its app ID is shown too. The app can remember what it saw, so not for a banking app.")]
+    Pause {
+        /// A package name or numeric uid
+        target: String,
+    },
+    /// Hide a paused app again now
+    Resume {
+        /// A package name or numeric uid
+        target: String,
+    },
     /// Who is hidden
     List {
         /// One JSON document instead of text
@@ -459,7 +472,11 @@ pub fn serves_injections(cmd: &Commands) -> bool {
 pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
     match cmd {
         Commands::Uid { action } => match action {
-            UidAction::Block { .. } | UidAction::Unblock { .. } | UidAction::Apply { .. } => true,
+            UidAction::Block { .. }
+            | UidAction::Unblock { .. }
+            | UidAction::Pause { .. }
+            | UidAction::Resume { .. }
+            | UidAction::Apply { .. } => true,
             UidAction::Ksu { state, .. } => state.is_some(),
             UidAction::Preset { name, dry_run, .. } => name.is_some() && !dry_run,
             UidAction::List { .. } | UidAction::Isolated { .. } => false,
@@ -579,6 +596,8 @@ mod tests {
         for c in [
             Commands::Uid { action: UidAction::Block { target: "com.a".into(), force: false } },
             Commands::Uid { action: UidAction::Unblock { target: "com.a".into() } },
+            Commands::Uid { action: UidAction::Pause { target: "com.a".into() } },
+            Commands::Uid { action: UidAction::Resume { target: "com.a".into() } },
             Commands::Uid { action: UidAction::Apply { early: false } },
             Commands::Uid { action: UidAction::Apply { early: true } },
             Commands::Uid { action: UidAction::Ksu { state: Some("on".into()), force: false } },

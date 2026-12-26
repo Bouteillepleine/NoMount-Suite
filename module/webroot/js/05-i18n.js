@@ -633,6 +633,11 @@
     "Nothing found.": "未发现任何内容。",
     "Save so it survives reboot": "保存，以便重启后保留",
     "Apply now": "立即应用",
+    "Show until reboot": "显示到重启",
+    "Shown until reboot": "已显示，重启后恢复隐藏",
+    "shown until reboot": "已显示，重启后恢复隐藏",
+    "Hide again": "重新隐藏",
+    "If it is open, it keeps what it already saw until it restarts.": "如果它正在运行，在重启之前会保留已经看到的内容。",
     "set in KernelSU": "在 KernelSU 中设置",
     "These are saved, but the engine did not answer, so whether they are in force right now is unknown.":
       "这些已保存，但引擎没有应答，所以不清楚它们当前是否生效。",
@@ -895,6 +900,14 @@
     (m, list) => "每个应用都会加入你的隐藏列表，与“对应用隐藏”相同。它们会看到原厂 ROM，所以你的模块改动在它们内部不生效。" +
       (list ? "\n\n" + list.trim().split(" ").join("\n") : ""));
   P(/^(\S+) is hidden$/, "$1 已隐藏");
+  P(/^Shown until reboot · (\d+)$/, "显示到重启 · $1");
+  P(/^(\S+) is shown until reboot$/, "$1 已显示，重启后恢复隐藏");
+  P(/^Show your modules to (\S+) until reboot\?$/, "在重启前让 $1 看到你的模块？");
+  P(/^Use this to test whether hiding is what breaks the app\. It sees everything the Suite serves until the phone restarts or you tap Hide again\. Not for a banking app: it can remember what it saw\.( KernelSU still unmounts modules for this app\.)?( Which other apps share its app ID could not be checked\. They are shown too\.)?(?: These share its app ID and are shown too: (.+))?$/,
+    (m, k, unk, same) => "用于测试应用出问题是否由隐藏引起。在手机重启或你点按“重新隐藏”之前，它会看到 Suite 提供的全部内容。\n\n" +
+      "不要用于银行应用：它可能记住看到的内容。" + (k ? "\n\nKernelSU 仍会对此应用卸载模块。" : "") +
+      (unk ? "\n\n无法检查还有哪些应用与它共用应用 ID。它们也会看到。" : "") +
+      (same ? "\n\n以下应用与它共用应用 ID，也会看到：" + same : ""));
   P(/^(\d+) apps are hidden$/, "$1 个应用已隐藏");
   P(/^They now see the stock ROM, so your module changes don't apply inside them\. Any that are open keep what they already saw until they restart\.( .*)?$/,
     (m, list) => "它们现在看到的是原厂 ROM，所以你的模块改动在它们内部不生效。正在运行的应用在重启之前会保留已经看到的内容。" +
