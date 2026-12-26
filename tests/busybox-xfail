@@ -1,3 +1,0 @@
-# Checks that fail under the device's busybox for a known reason, as `<test>: <check>`, the
-# check named as the test prints it after FAIL. tests/busybox-pass.sh fails on one that is
-# not here and on one here that passes.
