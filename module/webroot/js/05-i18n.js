@@ -109,6 +109,17 @@
       "你的模块组合在下次开机时会做什么，以及应用此刻在本设备上能看到什么。",
     "Re-run": "重新运行",
     "Copy report": "复制报告",
+    "Report a problem": "反馈问题",
+    "Save a problem report?": "保存问题报告？",
+    "One zip file is saved to Download, and nothing is sent. App names, serial numbers and account names are removed, but system apps you do not hide from can still be named. It also shows which modules you use, so read it before you post it publicly.":
+      "会在 Download 中保存一个 zip 文件，不会发送任何内容。应用名称、序列号和账户名称会被移除，但你没有对其隐藏的系统应用仍可能出现。它也会显示你使用哪些模块，所以公开发布前请先查看内容。",
+    "The report could not be saved": "无法保存报告",
+    "In Download": "位于 Download",
+    "Delete the file": "删除文件",
+    "Nothing was sent. Attach the file to a bug report on GitHub, then delete it here: any app with storage access can read it.":
+      "没有发送任何内容。请把该文件附到 GitHub 的问题报告中，然后在这里删除：任何有存储权限的应用都能读取它。",
+    "Report deleted": "报告已删除",
+    "Save": "保存",
     "Developer tools": "开发者工具",
     "What Export writes": "导出包含什么",
     "Hidden app names are omitted when sharing.": "分享时会省略被隐藏的应用名称。",
@@ -708,8 +719,8 @@
       "在每个开机脚本之后运行，45 秒时再运行一次；开启 <code>my_hookless</code> 时在 zygote 之前运行。",
     "<b>Save a baseline</b> records how this device looks now. <b>Compare</b> shows what changed since. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.":
       "<b>保存基线</b>会记录设备现在的样子。<b>比较</b>会显示此后的变化。<b>导出</b>会把问题报告 zip 写入 <code>/sdcard/Download</code>。",
-    "Report, fingerprint, rules, mount table, as one zip to attach to an issue. For most reports, <b>Copy report</b> above and paste it is enough.":
-      "报告、指纹、规则、挂载表，打包成一个 zip 附到 issue 中。多数情况下，用上面的<b>复制报告</b>再粘贴就够了。",
+    "Report, fingerprint, rules, mount table, as one zip to attach to an issue. To report a problem, <b>Report a problem</b> above is enough.":
+      "报告、指纹、规则、挂载表，打包成一个 zip 附到 issue 中。要反馈问题，用上面的<b>反馈问题</b>就够了。",
     "unknown <small>probe did not run</small>": "未知 <small>探测未运行</small>",
     "unknown <small>no KernelSU-family manager here</small>": "未知 <small>此处没有 KernelSU 系管理器</small>",
     "in kernel <small>no su file to find</small>": "内置于内核 <small>没有 su 文件</small>",
@@ -722,8 +733,8 @@
       "<code>/data/adb/nomount/boot.log</code> 的最后 200 行。复制时会略去应用名称。",
     "Nothing has read the mount table here yet, so this says nothing either way. Open <b>Checks</b>.":
       "这里还没有读取过挂载表，所以无法得出任何结论。请打开<b>检查</b>。",
-    "The engine is not answering, so there is nothing to check yet. Use <b>Copy report</b> to get the details for a bug report.":
-      "引擎没有应答，所以暂时没有可检查的内容。请用<b>复制报告</b>获取问题报告所需的详细信息。",
+    "The engine is not answering, so there is nothing to check yet. Use <b>Report a problem</b> to save the details in one file.":
+      "引擎没有应答，所以暂时没有可检查的内容。请用<b>反馈问题</b>把详细信息保存到一个文件中。",
     "Not checked yet. Press <b>Re-run</b>.": "尚未检查。请按<b>重新运行</b>。",
     "<b>Next:</b> reboot to finish this one.": "<b>下一步：</b>重启以完成此项。",
     "Module files <b>every app sees</b>, hidden apps included. For a file zygote already maps, like a Zygisk library: hidden apps see it in their maps anyway.":
@@ -864,6 +875,8 @@
   P(/^Found · (\d+)$/, "已找到 · $1");
   P(/^(\d+) candidate\(s\) found$/, "找到 $1 个候选");
   P(/^Could not re-arm the guard; it is still parked\. ?(.*)$/, (m, a) => "无法重新启用保护；Suite 仍处于停用状态。" + t(a));
+  P(/^Left out: (.+)$/, (m, a) => "已略去：" + a);
+  P(/^Shortened: (.+)$/, (m, a) => "已截短：" + a);
   P(/^Remove (.+), the rule hiding this app$/, "移除隐藏此应用的规则 $1");
   P(/^(\S+) ships this file, so the one from (\S+) is not used(.*)$/, (m, a, b, c) =>
     a + " 自带此文件，因此不使用 " + b + " 的文件" + c);

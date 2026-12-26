@@ -10,32 +10,17 @@ labels: bug
 
 ## Checks
 
-**Easiest, no PC needed: open the module's WebUI, go to *Checks*, tap
-*Copy report* and paste it below.** It is already redacted.
-
-<details><summary>Report (paste here)</summary>
-
-```
-```
-
-</details>
-
-If we ask for more: *Checks* → *Developer tools* → *Export* writes a
-timestamped `.zip` to `/sdcard/Download`. Attach that zip (GitHub takes files,
-not folders). It holds `check.txt`, the mount table and the live rules.
-**Anything that names the apps you hide is withheld automatically** when the
-destination is shared storage: the hide-list
-files, `spoof.conf` and `boot.log` are left out, and `dmesg-nomount.txt` is
-replaced by a stub. The bundle's `WITHHELD.txt` lists what it left out. If your report is about boot behaviour we will
-probably need `boot.log` too - run `nomount export /data/adb/nomount/report`, copy it off with
-`adb exec-out su -c "tar -C /data/adb/nomount/report -cf - ." > report.tar` (never via /sdcard, which apps can read) and share that privately.
+**No PC needed: open the module's WebUI, go to *Checks*, tap *Report a problem* and
+attach the zip it saves to Download.** App names, the uids of hidden apps, serial numbers
+and account names are removed. System apps you do not hide from can still be named, and it
+shows which modules you use, so read it first.
 
 From a root shell instead. On KernelSU and APatch `nomount` is on su's `PATH`
 (the Suite links it into `/data/adb/ksu/bin` or `/data/adb/ap/bin` at boot), so
-`nomount export` works; on Magisk, or when that link is missing, use the full path:
+`nomount export --report` works; on Magisk, or when that link is missing, use the full path:
 
 ```
-/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount export
+/data/adb/modules/meta-nomount/bin/arm64-v8a/nomount export --report
 ```
 
 If the module is not running at all and `export` will not work, paste instead:

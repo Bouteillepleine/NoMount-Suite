@@ -27,7 +27,7 @@ Not a goal: a fallback. With no engine, nothing is served; it does not switch to
 OverlayFS or Magic Mount.
 
 > **Beta.** Reports from other phones, managers and odd modules move it to
-> stable. `nomount export` builds the bundle, hide list redacted.
+> stable. See [Report a problem](#report-a-problem).
 
 <table>
   <tr>
@@ -273,10 +273,13 @@ content that must come back every boot, ship it in a module.
 
 ## Report a problem
 
-Paste what **Checks → Copy report** copies into a
-[bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md).
-If we need more, **Checks → Developer tools → Export** writes a zip to attach. What
-changed in each release is in the [CHANGELOG](CHANGELOG.md).
+**Checks → Report a problem** saves one zip to Download. Attach it to a
+[bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md),
+then delete it with the button on the same page. Nothing is sent on its own. App names,
+the uids of hidden apps, serial numbers and account names are removed. System apps you do
+not hide from can still be named, and it shows which modules you use, so read it first. From a root shell: `nomount export --report`.
+
+What changed in each release is in the [CHANGELOG](CHANGELOG.md).
 
 ## Uninstall or switch
 

@@ -40,6 +40,7 @@ fi
 for t in lkm-load guard-reset ovl-layout-check tail-gap-check maps-line-check checkwatch package-gates; do
 	step "tests/$t.sh" sh "tests/$t.sh"
 done
+need "tests/report.sh" cargo bash tests/report.sh
 need "tests/same-file.sh" cargo bash tests/same-file.sh
 need "tests/bootloop.sh" cargo bash tests/bootloop.sh
 if [ -n "$BB" ]; then

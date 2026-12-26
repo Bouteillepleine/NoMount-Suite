@@ -246,6 +246,7 @@ const SAMPLES = [
   '12 apps · type to filter',
   'Hidden apps · 2 of 3 · 1 to apply',
   'Hidden apps · 3',
+  'Left out: boot.log, dmesg-nomount.txt',
   'active · via *.duckdetector · uid 10213',
   'saved · tap Apply · uid 10388',
   'active · not saved · uid 10402',
