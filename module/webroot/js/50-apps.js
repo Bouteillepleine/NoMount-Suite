@@ -302,11 +302,10 @@
         <span class="bmid">
           <span class="btop"><span class="bn">${appName(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
+          ${apply}${resume}
         </span>
         ${save}
-        ${apply}
         ${pause}
-        ${resume}
         ${actionable ? `<button class="bx" title="${esc(xTitle)}" aria-label="${esc(xTitle)}" data-act="unblock" data-nmt="${esc(target)}">✕</button>` : ""}
         ${viaKsu && cls !== "paused" ? `<span class="bks">set in KernelSU</span>` : ""}
       </div>` };
