@@ -17,7 +17,7 @@
       '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; ' +
       '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; ' +
       'st=on; [ -f "$d/skip_mount" ] && st=nomnt; { [ -f "$d/disable" ] || [ -f "$d/remove" ]; } && st=off; ' +
-      'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
+      'echo "$id|$st|$mnt|$nm"; done; echo "done=1"', READ
     ));
     const probed = /(^|\n)done=1$/.test((r.stdout || "").trim());
     if (r.errno !== 0 || !probed) {
@@ -574,7 +574,7 @@
       "t=${l%%\t*}; s=${l#*\t}; " +
       "[ \"$t\" = \"$s\" ] && continue; " +
       "printf '%s\\t%s\\t%s\\n' \"$t\" \"$s\" \"$([ -e \"$s\" ] && echo live || echo gone)\"; " +
-      "done < /data/adb/nomount/absorbed.list 2>/dev/null"
+      "done < /data/adb/nomount/absorbed.list 2>/dev/null", READ
     );
     const rows = (r.stdout || "").split("\n").map(x => x.trim()).filter(Boolean);
     // errno, not the row count. A read that failed outright yields zero rows too, and

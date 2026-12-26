@@ -73,14 +73,19 @@
   body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     color: var(--on);
+    min-height: 100vh;
+    padding: 0 16px calc(46px + env(safe-area-inset-bottom));
+    -webkit-font-smoothing: antialiased;
+  }
+  html { background: var(--surf); }
+  /* A layer of its own: a fixed background on the page is painted again on every scroll. */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    will-change: transform;
     background:
       radial-gradient(900px 480px at 10% -10%, rgba(124,156,255,0.11), transparent 60%),
       radial-gradient(760px 420px at 112% 2%, rgba(87,230,195,0.075), transparent 56%),
       var(--surf);
-    background-attachment: fixed;
-    min-height: 100vh;
-    padding: 0 16px calc(46px + env(safe-area-inset-bottom));
-    -webkit-font-smoothing: antialiased;
   }
   .wrap { max-width: 660px; margin: 0 auto; padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
 
@@ -833,7 +838,7 @@
     --infobd:  rgba(63,99,224,0.40);
     --shadow:  0 10px 28px rgba(20,32,64,0.14);
   }
-  html[data-theme="light"] body {
+  html[data-theme="light"] body::before {
     background:
       radial-gradient(900px 480px at 10% -10%, rgba(63,99,224,0.10), transparent 60%),
       radial-gradient(760px 420px at 112% 2%, rgba(15,158,132,0.08), transparent 56%),

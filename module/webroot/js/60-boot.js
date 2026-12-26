@@ -80,15 +80,14 @@
     PLAN_BY_MODULE = null;
     STEALTH_PROBE = null;
     forgetAbsorbScan();
-    await loadCheckCache();
-    const ev = await engineVersion();
     // A pending update lives in modules_update and swaps in on the next reboot; its presence IS
     // the signal, including a same-version reinstall carrying new code. This used to read the
     // LIVE module.prop, whose version package.sh stamps from the same value as SUITE_VERSION,
     // so the two could never differ and the indicator was permanently off.
-    const pv = (await exec(
-      "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null"
-    )).stdout.trim();
+    const [ev, pr] = await Promise.all([engineVersion(), exec(
+      "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null", READ
+    ), loadCheckCache()]);
+    const pv = pr.stdout.trim();
     const staged = !!pv;
     $("ver").textContent = SUITE_VERSION;
     $("vstage").hidden = !staged;
@@ -96,13 +95,20 @@
     const prof = (SUITE_PROFILE && SUITE_PROFILE !== "release") ? " · " + SUITE_PROFILE + " build" : "";
     VERSIONS = { ev: ev, pv: pv, staged: staged, suiteId: suiteId, prof: prof };
     paintVersions();
-    await Promise.all([refreshStatus(), refreshDevice(), refreshStealth(), refreshGuard(),
-                       refreshAbsorb(),
-                       refreshModules(), refreshFiles(), refreshRuleSummary(),
-                       refreshIncident(), refreshBlocked(), refreshIsolated(),
-                       refreshKsuSource(), refreshReports(),
-                       $("wobody").classList.contains("u-hide") ? woChipOnly() : refreshWhiteouts(),
-                       $("pubbody").classList.contains("u-hide") ? pubChipOnly() : refreshPublic()]);
+    // nm() asks for this first: known now, no other tab's command gets in front.
+    await bin();
+    const reads = {
+      status: [refreshStatus, refreshStealth],
+      hiding: [refreshBlocked, refreshIsolated, refreshKsuSource,
+               $("wobody").classList.contains("u-hide") ? woChipOnly : refreshWhiteouts,
+               $("pubbody").classList.contains("u-hide") ? pubChipOnly : refreshPublic],
+      rules: [refreshModules, refreshFiles, refreshRuleSummary, refreshAbsorb],
+      diag: [refreshDevice, refreshGuard, refreshIncident, refreshReports],
+    };
+    // Commands run in the order asked, so the tab in view goes first.
+    const cur = (document.querySelector(".tab.on") || {}).id;
+    const order = Object.keys(reads).sort(function (a, b) { return (cur === "tab-" + b) - (cur === "tab-" + a); });
+    await Promise.all(order.flatMap(function (t) { return reads[t].map(function (f) { return f(); }); }));
     await refreshRebootNotice();
     if (!ev) paintVersions();
     if (rulesShown) loadRules();
@@ -175,6 +181,7 @@
     renderFilesFull: () => renderFilesFull(),
     filterRules: () => filterRules(),
     pkgFilter: () => pkgFilter(),
+    pkgType: () => pkgType(),
     pkgBlur: () => pkgBlur(),
     pkgKey: (el, ev) => pkgKey(ev),
     refreshAllSafe: (el) => { refreshAll(el).catch(refreshFailed); },

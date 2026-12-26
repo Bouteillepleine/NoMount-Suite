@@ -35,7 +35,7 @@
     const box = $("bootlogbox"), out = $("bootlogout");
     out.textContent = "Reading...";
     box.classList.remove("u-hide");
-    const r = await exec("/system/bin/tail -n 200 /data/adb/nomount/boot.log");
+    const r = await exec("/system/bin/tail -n 200 /data/adb/nomount/boot.log", READ);
     out.textContent = r.errno === 0 && (r.stdout || "").trim() ? r.stdout
       : "boot.log could not be read" + ((r.stderr || "").trim() ? ": " + r.stderr.trim() : "");
     try { box.scrollIntoView({ block: "start", behavior: "smooth" }); } catch (e) {}
@@ -256,7 +256,7 @@
   // A bare `cat` here would fail the same way and silently disable the watcher path.
   async function watcherAlive() {
     const r = await exec('p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); ' +
-                         'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1');
+                         'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1', READ);
     return (r.stdout || "").trim() === "1";
   }
   // Whether a report's check began at or after a moment in ms. started_ms tells a request and
@@ -267,7 +267,7 @@
     return typeof rep.ts === "number" && rep.ts >= Math.floor(ms / 1000);
   }
   async function readCheckCache() {
-    return parseJson(await exec("/system/bin/cat " + CHECK_CACHE + " 2>/dev/null"));
+    return parseJson(await exec("/system/bin/cat " + CHECK_CACHE + " 2>/dev/null", READ));
   }
   async function checkViaWatcher() {
     if (!(await watcherAlive())) return null;
@@ -302,7 +302,7 @@
       // back now, not at the end of the budget.
       if (i < 10) {
         const st = ((await exec("[ -e " + CHECK_REQ + " ] && echo pending; " +
-          "/system/bin/cat /data/adb/nomount/request/declined 2>/dev/null")).stdout || "").trim();
+          "/system/bin/cat /data/adb/nomount/request/declined 2>/dev/null", READ)).stdout || "").trim();
         if (st && st !== "pending") return null;
         if (i === 9 && st === "pending") return null;
       }
@@ -337,7 +337,7 @@
       "ls -d /data/adb/modules/* /data/adb/modules/*/disable /data/adb/modules/*/remove " +
       "/data/adb/modules/*/skip_mount /data/adb/modules_update/*; " +
       'for f in $N/*; do case "${f##*/}" in audit.json*|health.txt*|boot.log*|kmsg*|*.new|*.lock|request|report) continue;; esac; ' +
-      'stat -c "%n %s %Y" "$f"; done; } 2>&1 | md5sum');
+      'stat -c "%n %s %Y" "$f"; done; } 2>&1 | md5sum', READ);
     const h = (r.stdout || "").trim().split(/\s+/)[0];
     return r.errno === 0 && /^[0-9a-f]{32}$/.test(h) ? h : null;
   }
@@ -432,7 +432,7 @@
 
   async function loadCheckCache() {
     if (!BOOT_ID) {
-      const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id")).stdout || "").trim();
+      const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id", READ)).stdout || "").trim();
       if (/^[0-9a-f-]{36}$/.test(id)) BOOT_ID = id;
     }
     CHECK = await readCheckCache();
@@ -618,7 +618,7 @@
       '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)|' +
       '$(if [ -d /data/adb/ap ]; then echo APatch; elif [ -d /data/adb/ksu ]; then echo KernelSU family; ' +
       'elif [ -d /data/adb/magisk ]; then echo Magisk; fi)|' +
-      '$(/data/adb/ksud -V 2>/dev/null || /data/adb/apd -V 2>/dev/null || magisk -v 2>/dev/null)"');
+      '$(/data/adb/ksud -V 2>/dev/null || /data/adb/apd -V 2>/dev/null || magisk -v 2>/dev/null)"', READ);
   }
   function managerLine(name, ver) {
     const v = String(ver || "").split("\n")[0].trim();
@@ -644,7 +644,7 @@
       const q = (e.stdout || "").trim().split("|");
       // The engine module loader logs every KMI it tried under post-fs-data.
       const bl = await exec("/system/bin/grep -F '[post-fs-data]' /data/adb/nomount/boot.log " +
-                            "| /system/bin/tail -n 25");
+                            "| /system/bin/tail -n 25", READ);
       await zipVariant();
       const t = [
         "NoMount Suite " + SUITE_VERSION +
@@ -732,8 +732,10 @@
   function _healthShow(txt) { const o = $("healthout"); o.classList.remove("u-hide"); o.textContent = txt.trim() || "(no output)"; }
 
   async function runSnapshot(btn) {
-    const had = (await exec("[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0")).stdout.trim() === "1";
-    if (had && !(await confirmAction(
+    const q = await exec("[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0", READ);
+    const has = q.stdout.trim();
+    if (q.errno !== 0 || !/^[01]$/.test(has)) { toast("Could not check for a saved baseline, nothing was changed", "bad"); return; }
+    if (has === "1" && !(await confirmAction(
       "Replace the saved baseline?",
       "Compare checks this device against the baseline you saved when you were happy with it. " +
       "A new one overwrites that reference with today's state, including anything that has " +
@@ -765,7 +767,7 @@
   const REPORT_RE = /^nm-report-[0-9-]+\.zip$/;
   let REPORT_NOTES = [];
   async function refreshReports() {
-    const r = await exec("for f in /sdcard/Download/nm-report-*.zip; do [ -f \"$f\" ] && echo \"${f##*/}\"; done; true");
+    const r = await exec("for f in /sdcard/Download/nm-report-*.zip; do [ -f \"$f\" ] && echo \"${f##*/}\"; done; true", READ);
     if (r.errno !== 0) return;
     const files = (r.stdout || "").split("\n").filter(function (f) { return REPORT_RE.test(f); }).sort().reverse();
     const box = $("reportbox");
@@ -845,7 +847,7 @@
   // Newest first, each a full path.
   async function backupFiles() {
     const r = await exec("for f in " + shq(BACKUP_DIR) + "settings-backup-*.txt " + shq(COPY_DIR) +
-      'settings-backup-*.txt; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done; true');
+      'settings-backup-*.txt; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done; true', READ);
     const base = function (f) { return f.replace(/^.*\//, ""); };
     return (r.stdout || "").split("\n").filter(function (f) {
       return (f.indexOf(BACKUP_DIR) === 0 || f.indexOf(COPY_DIR) === 0) && BACKUP_RE.test(base(f));
@@ -980,7 +982,7 @@
   async function readIncident() {
     const r = await exec("N=/data/adb/nomount; if [ -s $N/incident.log ]; then echo log; " +
       "/system/bin/cat $N/incident.log; elif [ -s $N/incident.prev ]; then echo prev; " +
-      "/system/bin/cat $N/incident.prev; fi 2>/dev/null");
+      "/system/bin/cat $N/incident.prev; fi 2>/dev/null", READ);
     const raw = (r && r.stdout) || "";
     const nl = raw.indexOf("\n");
     const kind = (nl < 0 ? raw : raw.slice(0, nl)).trim();
@@ -1034,7 +1036,7 @@
     const w = $("rebootwarn");
     if (!w) return;
     const r = await exec("N=/data/adb/nomount; echo apk $(/system/bin/grep -c . $N/pm-reboot.list 2>/dev/null); " +
-      "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n");
+      "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n", READ);
     const num = function (k) {
       const m = ((r && r.stdout) || "").match(new RegExp("^" + k + " (\\d+)", "m"));
       return m ? Number(m[1]) : 0;
@@ -1094,7 +1096,7 @@
     const el = $("incwarn");
     if (el) {
       const dr = await exec("D=/data/adb/nomount/disabled; [ -e $D ] || { echo 0; exit 0; }; " +
-        "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1");
+        "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1", READ);
       const mark = ((dr && dr.stdout) || "").trim();
       if (mark === "paused") { el.hidden = true; return; }
       const off = mark === "1";
@@ -1102,7 +1104,7 @@
       if (noEntry && !off) {
         const nr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
           '[ -n "$b" ] && [ "$(/system/bin/cat /data/adb/nomount/mountpass.ts 2>/dev/null)" != "$b" ] ' +
-          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0");
+          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0", READ);
         const out = ((nr && nr.stdout) || "").trim().split(/\s+/);
         now = out[0] === "1";
         // Another metamodule in the slot looks exactly like a manager without support.
