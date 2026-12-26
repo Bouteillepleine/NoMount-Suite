@@ -197,12 +197,15 @@ else
 	mino=$(printf '%s\n' "$out" | sed -n 's/^mapsino  *//p')
 	fino=$(printf '%s\n' "$out" | sed -n 's/^statino  *//p')
 	sdev=$(stat -c '%d' "$APK" 2>/dev/null); sino=$(stat -c '%i' "$APK" 2>/dev/null)
-	bino=$(stat -c '%i' "$SRC" 2>/dev/null)
+	bino=$(stat -c '%i' "$SRC" 2>/dev/null); bdev=$(stat -c '%d' "$SRC" 2>/dev/null)
 	# /proc/<pid>/maps prints MAJOR:MINOR in hex; stat %d is the packed decimal dev_t.
 	# Both guarded: a malformed $((...)) ends the whole script in sh.
 	case "$sdev" in ''|*[!0-9]*) sdev=0 ;; esac
 	smaj=$(( ((sdev >> 8) & 0xfff) | ((sdev >> 32) & ~0xfff) ))
 	smin=$(( (sdev & 0xff) | ((sdev >> 12) & ~0xff) ))
+	case "$bdev" in ''|*[!0-9]*) bdev=0 ;; esac
+	bmaj=$(( ((bdev >> 8) & 0xfff) | ((bdev >> 32) & ~0xfff) ))
+	bmin=$(( (bdev & 0xff) | ((bdev >> 12) & ~0xff) ))
 	case "$mdev" in
 	*[!0-9a-f:]* | '' | :* | *: | *:*:*) mmaj=x; mmin=x ;;
 	*) mmaj=$((0x${mdev%%:*})); mmin=$((0x${mdev##*:})) ;;
@@ -216,7 +219,7 @@ else
 	cdev=
 	[ -n "$CTL" ] && cdev=$("$PROBE" -u "$READER" "$CTL" "$(basename "$CTL")" 2>/dev/null | sed -n 's/^mapsdev  *//p')
 	case "$cdev" in
-	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=$smaj; cmin=$smin; cwhat="stat" ;;
+	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=?; cmin=?; cwhat="nothing: no stock sibling" ;;
 	*) cmaj=$((0x${cdev%%:*})); cmin=$((0x${cdev##*:})); cwhat="stock sibling $CTL" ;;
 	esac
 	note "$APK: maps rows=$mrows dev=$mdev ino=$mino | stat dev=$smaj:$smin ino=$sino | backing ino=${bino:-?} | expected dev $cmaj:$cmin from $cwhat"
@@ -224,12 +227,14 @@ else
 		um "the probe found no maps row for the mapping"
 	elif [ "$mino" != "$sino" ] || [ "$mino" != "$fino" ]; then
 		bad "maps reports ino $mino, stat says $sino (fstat $fino): the two views disagree"
+	elif [ -n "$bino" ] && [ "$mino" = "$bino" ] && [ "$mmaj:$mmin" = "$bmaj:$bmin" ]; then
+		bad "maps reports the backing file's dev $bmaj:$bmin and ino $bino"
+	elif [ "$cmaj" = "?" ]; then
+		um "no stock .apk beside $APK to say which dev maps should show"
 	elif [ "$mmaj:$mmin" != "$cmaj:$cmin" ]; then
 		bad "maps reports dev $mmaj:$mmin, $cwhat says $cmaj:$cmin"
-	elif [ -n "$bino" ] && [ "$mino" = "$bino" ]; then
-		bad "maps and stat both report the backing file's ino $bino"
 	else
-		ok "maps reports dev $mmaj:$mmin as $cwhat does, stat's ino $sino, not the backing ino"
+		ok "maps reports dev $mmaj:$mmin as $cwhat does, stat's ino $sino, not the backing file"
 	fi
 fi
 

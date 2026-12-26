@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1331,7 +1332,7 @@ static void statmount_root_scan(void)
 		return;
 	}
 	for (i = 0; i < sm_nroot && sm_nbind < MI_BINDS; i++)
-		if (sm_stat(sm_root_ids[i], &b) >= 0 && b.mnt_point &&
+		if (sm_stat(sm_root_ids[i], &b) >= 0 && (b.mask & SM_MNT_POINT) &&
 		    !strncmp(b.str + b.mnt_point, "/tmp/bm/", 8))
 			sm_bind_ids[sm_nbind++] = sm_root_ids[i];
 }

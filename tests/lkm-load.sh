@@ -328,6 +328,8 @@ echo "nm_lkm_insert honours strict"
 insert_setup() {
 	rm -rf "$WORK/ins"; mkdir -p "$WORK/ins"
 	. "$HERE/module/lkm-load.sh"
+	# Not the host's: a 6.18 one refuses this unstamped module before any loader.
+	uname() { echo "6.12.69-android16-6-gdevice-4k"; }
 	NM_LKM_SAY=:
 	nm_lkm_probe() { return 1; }
 	NM_LKM_LOADER="$WORK/ins/loader"

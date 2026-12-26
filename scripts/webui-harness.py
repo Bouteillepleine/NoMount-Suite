@@ -156,7 +156,8 @@ window.ksu = {
     var own = cmd === 'echo %41' ? '%41'
       : cmd === '/system/bin/cat /proc/sys/kernel/random/boot_id'
         ? ((f.stealth && /^bootid=(.*)$/m.exec(f.stealth.out)) || [])[1] || ''
-      : cmd.indexOf('for f in /sdcard/Download/nm-report-') === 0 ? 'nm-report-20260101-000000.zip' : null;
+      : cmd.indexOf('for f in /sdcard/Download/nm-report-') === 0 ? 'nm-report-20260101-000000.zip'
+      : /\\| md5sum$/.test(cmd) ? '00000000000000000000000000000000  -' : null;
     if (own !== null) {
       setTimeout(function () { window[cbName](own ? 0 : 1, own, ''); }, 0);
       return;
@@ -170,7 +171,7 @@ window.ksu = {
     else if (has('meta-nomount/lkm ]')) key = 'variant';
     else if (has('.checkwatch.pid')) key = 'watchpid';
     else if (has('vfs list')) key = 'vfslist';
-    else if (has('audit.json')) key = 'audit';
+    else if (has('audit.json') && !has('audit.json*|')) key = 'audit';
     else if (has('for d in /data/adb/modules')) key = 'modules';
     else if (has('ro.product.marketname') && has('ro.build.version.sdk')) key = 'dev';
     else if (has('sucompat=')) key = 'stealth';
