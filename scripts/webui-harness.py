@@ -18,6 +18,7 @@ css/ and js/ parts are inlined verbatim, so the output is one file.
     python3 scripts/webui-harness.py shoot     # writes target/shots/*.png, every tab x theme
     ... build|shoot --fixtures scripts/webui-fixtures/clean.json   # synthetic, no device
     ... build|shoot --lang zh                                     # the page in Chinese
+    ... shoot --tab diag --parked 2                               # by the guard, 2 modules changed
     ... shoot --tab hiding --scan                                 # with Scan's candidates
     python3 scripts/webui-harness.py readme    # docs/screenshots from the synthetic set
 
@@ -93,6 +94,7 @@ COMMANDS = {
     "incident": ("N=/data/adb/nomount; if [ -s $N/incident.log ]; then echo log; "
                  "/system/bin/cat $N/incident.log; elif [ -s $N/incident.prev ]; then echo prev; "
                  "/system/bin/cat $N/incident.prev; fi 2>/dev/null"),
+    "suspects": "NM_BIN=%s/nm %s/nomount guard suspects" % (BIN, BIN),
     "snapshot": "[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0",
     "uidlist": "NM_BIN=%s/nm %s/nomount uid list" % (BIN, BIN),
     "check": "NM_BIN=%s/nm %s/nomount check --json" % (BIN, BIN),
@@ -162,6 +164,7 @@ window.ksu = {
     else if (has('pm-reboot.list')) key = 'rebootwhy';
     else if (has('public list')) key = 'publist';
     else if (has('module list')) key = 'modlist';
+    else if (has('guard suspects')) key = 'suspects';
     else if (has('uid ksu')) key = 'uidksu';
     else if (has('meta-nomount/lkm ]')) key = 'variant';
     else if (has('.checkwatch.pid')) key = 'watchpid';
@@ -308,7 +311,19 @@ def assemble():
     return page
 
 
-def build(no_driver=False, fx_path=None, lang=None):
+def park(fx, suspects):
+    """A phone the guard parked, with this many modules changed since the last good boot."""
+    ids = ("fonts", "sounds")[:suspects]
+    fx["disabled"] = {"out": "1", "rc": 0}
+    fx["bootcount"] = {"out": "3", "rc": 0}
+    fx["incident"] = {"rc": 0, "out": "log\nreason=the last 2 boots did not finish (boot counter 3, parks at 3)\n"
+                      "since_last_good=" + ("; ".join("module.example-%s new" % i for i in ids) or "none")}
+    fx["suspects"] = {"rc": 0, "out": "\n".join(
+        "suspect\texample-%s\t%s\t%d\tExample %s" % (i, "1 -> 2" if n else "new", n, i.capitalize())
+        for n, i in enumerate(ids)) or "none\tnothing\tno module is new or updated since the last good boot"}
+
+
+def build(no_driver=False, fx_path=None, lang=None, parked=None):
     fx_path = fx_path or FIXTURES
     # Say what is missing. An absent fixtures file used to surface as a bare
     # FileNotFoundError traceback, which reads as a broken script rather than as "run
@@ -346,6 +361,8 @@ def build(no_driver=False, fx_path=None, lang=None):
         for k in ("vfslist", "engver", "plan", "uidlist", "whiteoutlist", "isolated", "uidksu"):
             fx[k] = {"out": "", "rc": 1,
                      "err": "nm: no NoMount engine in this kernel (errno 93)"}
+    if parked is not None:
+        park(fx, parked)
     page = assemble()
     anchor = 'const SUITE_VERSION = "dev";'
     if page.count(anchor) != 1:
@@ -431,7 +448,8 @@ def shoot(argv):
     scan = "--scan" in argv
     no_driver = "--no-driver" in argv
 
-    build(no_driver, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
+    build(no_driver, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None,
+          int(argv[argv.index("--parked") + 1]) if "--parked" in argv else None)
     with open(os.path.join(OUT, "webui-nodriver.html" if no_driver else "webui-harness.html"),
               encoding="utf-8") as f:
         page = f.read()

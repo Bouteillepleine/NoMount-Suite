@@ -542,8 +542,39 @@
       "失败那次开机的记录会保存为 incident.prev，卡片上的“复制故障记录”在下一次故障前仍然可用。Suite 会保持关闭，直到你重启；如果那次开机失败，它会再次暂停。",
     "Re-arm": "重新启用",
     "Guard re-armed · reboot to finish": "保护已重新启用 · 重启以完成",
+    "Changed since the last good boot": "自上次正常开机后有变化",
+    "This may be the cause, but that is not certain.": "它可能是原因，但并不确定。",
+    "One of these may be the cause. Which one cannot be told, so turn off one per try.":
+      "原因可能是其中之一，但无法判断是哪一个，所以每次只关闭一个来尝试。",
+    "Android changed too, so it may also be the update.": "Android 也更新了，所以原因也可能是系统更新。",
+    "New": "新安装",
+    "Updated": "已更新",
+    "another update is waiting": "另有更新待安装",
+    "Turn off": "关闭",
+    "Turning off...": "关闭中...",
+    "It may be the cause, but that is not certain. The module is turned off and the Suite comes back at the next boot. If that boot fails, the Suite parks again. To turn the module on again, use the module list in your root manager.":
+      "它可能是原因，但并不确定。该模块会被关闭，Suite 会在下次开机时恢复。如果那次开机失败，Suite 会再次暂停。要重新开启该模块，请使用 root 管理器的模块列表。",
+    "It may be the cause, but that is not certain. The module is turned off and the Suite comes back at the next boot. If that boot fails, the Suite parks again. To turn the module on again, use the module list in your root manager. Its waiting update is installed too, but stays off.":
+      "它可能是原因，但并不确定。该模块会被关闭，Suite 会在下次开机时恢复。如果那次开机失败，Suite 会再次暂停。要重新开启该模块，请使用 root 管理器的模块列表。它待安装的更新也会装上，但保持关闭。",
+    "Module turned off · reboot to finish": "模块已关闭 · 重启以完成",
+    "The module is off. The Suite comes back on at the next boot. It then takes two failed boots, not one, to park it again. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "模块已关闭，Suite 会在下次开机时恢复。这次需要连续两次开机失败才会再次停用，而不是一次。手机会立即重启；其他应用中未保存的内容会丢失。",
+    "The module is off. The Suite comes back on at the next boot. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "模块已关闭，Suite 会在下次开机时恢复。手机会立即重启；其他应用中未保存的内容会丢失。",
+    "The phone stopped while the installer loaded the engine module, so no other module is named here.":
+      "手机在安装程序加载引擎模块时停止运行，所以这里不列出其他模块。",
+    "The kernel crashed in the Suite's own engine, so no other module is named here.": "内核在 Suite 自己的引擎中崩溃，所以这里不列出其他模块。",
+    "No good boot is on record to compare with, so no module can be named.": "没有可对比的正常开机记录，所以无法列出模块。",
+    "The Suite itself changed since the last good boot, so no other module is named here.":
+      "自上次正常开机后 Suite 自身有变化，所以这里不列出其他模块。",
+    "The kernel changed since the last good boot, so no module is named here.": "自上次正常开机后内核有变化，所以这里不列出模块。",
+    "No module is new or updated since the last good boot.": "自上次正常开机后没有新安装或更新的模块。",
+    "The modules that changed since the last good boot are already off or removed.": "自上次正常开机后有变化的模块都已关闭或移除。",
+    "There is no record of the failed boots, so no module can be named.": "没有开机失败的记录，所以无法列出模块。",
     "Reboot now?": "现在重启？",
     "The phone restarts straight away; anything unsaved in other apps is lost.": "手机会立即重启；其他应用中未保存的内容会丢失。",
+    "The guard is re-armed. The Suite comes back on at the next boot. It then takes two failed boots, not one, to park it again. The phone restarts straight away; anything unsaved in other apps is lost.":
+      "保护已重新启用，Suite 会在下次开机时恢复。这次需要连续两次开机失败才会再次停用，而不是一次。手机会立即重启；其他应用中未保存的内容会丢失。",
     "The guard is re-armed. The Suite comes back on at the next boot. The phone restarts straight away; anything unsaved in other apps is lost.":
       "保护已重新启用，Suite 会在下次开机时恢复。手机会立即重启；其他应用中未保存的内容会丢失。",
     "Reboot": "重启",
@@ -706,6 +737,8 @@
   const RE = [], RE_HTML = [];
   function P(re, to) { RE.push([re, to]); }
   function H(re, to) { RE_HTML.push([re, to]); }
+  P(/^Turn off (.+)\?$/, (m, a) => "关闭 " + a + "？");
+  P(/^Could not turn the module off\. (.*)$/, (m, a) => "无法关闭该模块。" + a);
   const has = Object.prototype.hasOwnProperty;
   const norm = (s) => String(s).replace(/\s+/g, " ").trim();
   const t = (s) => tr(s) || s;

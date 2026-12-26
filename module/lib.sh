@@ -265,13 +265,19 @@ nm_incident_since_good() {
 
 # A kernel panic or watchdog from the boot that died, if the kernel kept one in pstore.
 nm_incident_pstore() {
-    _ps=$(grep -hsE 'Kernel panic|Internal error|BUG:|watchdog|nomount' /sys/fs/pstore/console-ramoops* \
-        /sys/fs/pstore/dmesg-ramoops* 2>/dev/null | head -n 20)
+    _pd=${NM_PSTORE:-/sys/fs/pstore}
+    _ps=$(grep -hsE 'Kernel panic|Internal error|BUG:|watchdog|nomount' "$_pd"/console-ramoops* \
+        "$_pd"/dmesg-ramoops* 2>/dev/null | head -n 20)
+    # A backtrace line of ours. The log lines and module list name nomount on every boot.
+    grep -qsE 'Kernel panic|Internal error|BUG:' "$_pd"/console-ramoops* "$_pd"/dmesg-ramoops* 2>/dev/null \
+        && grep -qsE '(^|[^a-z0-9_])_*(nm|nomount)_[A-Za-z0-9_.$]*\+0x|\+0x.*\[nomount\]' \
+            "$_pd"/console-ramoops* "$_pd"/dmesg-ramoops* 2>/dev/null \
+        && echo "crash_in_nomount=yes"
     if [ -n "$_ps" ]; then
         echo "pstore:"
         printf '%s\n' "$_ps" | sed 's/^/  /'
     fi
-    unset _ps
+    unset _ps _pd
 }
 
 # Keeps the last three records, so a recurring cause shows as a pattern.

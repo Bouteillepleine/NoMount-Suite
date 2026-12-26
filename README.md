@@ -176,6 +176,18 @@ to re-arm), or from a root shell:
 nomount guard rearm
 ```
 
+If a module is new or was updated since the last boot that worked, the **Bootloop
+guard** card names it with a **Turn off** button. That turns the module off, re-arms the
+guard and asks you to reboot. It may not be the cause; if that boot fails too, the Suite
+parks again. Turn the module on again in your root manager. No module is named when the
+Suite or the kernel changed as well, when the kernel crashed in the Suite's own engine, or when an update kept its
+version code. From a root shell:
+
+```sh
+nomount guard suspects
+nomount guard rearm --turn-off <id>
+```
+
 Re-arming sets the boot counter to 1, not 0. If the Suite really was the cause, one
 more failed boot parks it again; a boot that finishes clears the counter as before.
 By hand, from adb or a recovery:

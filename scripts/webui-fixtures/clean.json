@@ -1,7 +1,7 @@
 {
  "__about": "Synthetic WebUI fixtures: hand-made, no device data. See webui-harness.py.",
  "__synthetic": true,
- "__commands": "3a3725ce13c0",
+ "__commands": "21e90dafc1dd",
  "abi": {
   "out": "arm64-v8a",
   "rc": 0,
@@ -141,5 +141,9 @@
   "out": "00",
   "rc": 0,
   "err": ""
+ },
+ "suspects": {
+  "out": "none\trunning\tthe Suite is not parked",
+  "rc": 0
  }
 }

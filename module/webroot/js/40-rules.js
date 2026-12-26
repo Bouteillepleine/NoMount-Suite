@@ -987,6 +987,80 @@
     await refreshGuard(); refreshIncident();
     if (r.errno === 0 && !now) rebootDevice(null, "NoMount is resumed. It comes back on at the next boot.");
   }
+  // Why no module is offered, by the word `guard suspects` prints.
+  const NO_SUSPECT = {
+    "engine": "The phone stopped while the installer loaded the engine module, so no other module is named here.",
+    "crash": "The kernel crashed in the Suite's own engine, so no other module is named here.",
+    "no-good-boot": "No good boot is on record to compare with, so no module can be named.",
+    "suite": "The Suite itself changed since the last good boot, so no other module is named here.",
+    "kernel": "The kernel changed since the last good boot, so no module is named here.",
+    "nothing": "No module is new or updated since the last good boot.",
+    "off": "The modules that changed since the last good boot are already off or removed.",
+    "no-record": "There is no record of the failed boots, so no module can be named.",
+  };
+  let SUSPECTS = [];
+  // The modules that changed since the last good boot, each with a button to turn it off.
+  async function refreshSuspects() {
+    const r = await nm("guard suspects");
+    const box = $("gfix");
+    if (GUARD_TRIPPED !== true || GUARD_PAUSED === true) return;
+    const rows = (r.stdout || "").split("\n").map(function (l) { return l.split("\t"); });
+    SUSPECTS = rows.filter(function (f) { return f[0] === "suspect" && f.length >= 5; }).map(function (f) {
+      return { id: f[1], isNew: f[2] === "new", waiting: f[3] === "1", name: f.slice(4).join(" ") };
+    });
+    const none = (rows.filter(function (f) { return f[0] === "none"; })[0] || [])[1];
+    const note = function (t) { return '<p class="note">' + esc(t) + "</p>"; };
+    let h = "";
+    if (SUSPECTS.length) {
+      h = '<div class="blk-head">Changed since the last good boot</div>' +
+        note(SUSPECTS.length > 1
+          ? "One of these may be the cause. Which one cannot be told, so turn off one per try."
+          : "This may be the cause, but that is not certain.") +
+        (rows.some(function (f) { return f[0] === "android"; })
+          ? note("Android changed too, so it may also be the update.") : "") +
+        SUSPECTS.map(function (s, i) {
+          return '<div class="blk"><span class="bmid"><span class="bn">' + esc(s.name) + "</span>" +
+            '<span class="bs">' + (s.isNew ? "New" : "Updated") + (s.waiting ? " · another update is waiting" : "") +
+            '</span></span><button class="act u-btn-tight" data-act="turnOff" data-arg="' + i + '">Turn off</button></div>';
+        }).join("");
+    } else if (r.errno === 0 && NO_SUSPECT[none]) {
+      h = note(NO_SUSPECT[none]);
+    }
+    box.innerHTML = h;
+    box.classList.toggle("u-hide", !h);
+  }
+  // The next boot starts from a full count when the one-boot probation could not be written.
+  function backOn(what, r) {
+    return what + " The Suite comes back on at the next boot." +
+      (/Could not start the one-boot probation/.test(r.stdout || "")
+        ? " It then takes two failed boots, not one, to park it again." : "");
+  }
+  let TURNING = false;
+  async function turnOff(btn, i) {
+    const s = SUSPECTS[Number(i)];
+    if (!s || TURNING) return;
+    if (!(await confirmAction("Turn off " + s.name + "?",
+      "It may be the cause, but that is not certain. The module is turned off and the Suite comes back " +
+      "at the next boot. If that boot fails, the Suite parks again. To turn the module on again, use " +
+      "the module list in your root manager." +
+      (s.waiting ? " Its waiting update is installed too, but stays off." : ""),
+      "Turn off"))) return;
+    const done = busy(btn, "Turning off...");
+    TURNING = true;
+    markDirty();
+    const r = await nm("guard rearm --turn-off " + shq(s.id));
+    TURNING = false;
+    done();
+    if (r.errno !== 0) {
+      toast("Could not turn the module off. " +
+            ((r.stderr || "").trim().split("\n")[0].replace(/^Error: /, "") || "the change was refused"), "bad");
+    } else {
+      toast("Module turned off · reboot to finish", "ok");
+    }
+    RULES = null;
+    refreshGuard(); refreshIncident();
+    if (r.errno === 0) rebootDevice(null, backOn("The module is off.", r));
+  }
   async function rearm(btn) {
     if (!(await confirmAction(
       "Re-arm the bootloop guard?",
@@ -1004,7 +1078,7 @@
     if (r.errno === 0) {
       toast("Guard re-armed · reboot to finish", "ok");
       btn.disabled = false; refreshGuard(); refreshIncident();
-      rebootDevice(null, "The guard is re-armed. The Suite comes back on at the next boot.");
+      rebootDevice(null, backOn("The guard is re-armed.", r));
       return;
     } else {
       toast("Could not re-arm the guard; it is still parked. " +

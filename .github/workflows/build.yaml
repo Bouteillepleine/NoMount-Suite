@@ -98,6 +98,9 @@ jobs:
       - name: Two modules supplying one file
         run: bash tests/same-file.sh
 
+      - name: Turning a module off after a bootloop
+        run: bash tests/bootloop.sh
+
       - name: Overlay layout check against shifted layouts
         run: sh tests/ovl-layout-check.sh
 
@@ -1160,6 +1163,8 @@ jobs:
           mv target/shots target/shots-zh
           python3 scripts/webui-harness.py shoot --fixtures "$fx" --no-driver --theme dark
           mv target/shots target/shots-nodriver
+          python3 scripts/webui-harness.py shoot --fixtures "$fx" --parked 2 --tab diag --theme dark
+          mv target/shots target/shots-parked
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

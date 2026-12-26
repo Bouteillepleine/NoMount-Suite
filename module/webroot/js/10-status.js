@@ -512,6 +512,7 @@
     $("gbootlog").classList.add("u-hide");
     $("gpause").classList.add("u-hide");
     $("gresume").classList.add("u-hide");
+    $("gfix").classList.add("u-hide");
     if (dr.errno !== 0) {
       $("gchip").textContent = "?";
       $("gstate").textContent = "Unknown · could not read the guard";
@@ -542,6 +543,7 @@
       $("gstate").textContent = "Tripped · disabled"; $("gdot").className = "dot info"; $("rearm").classList.remove("u-hide");
       expandCard("cardGuard");
       expandCard("incidentcard");
+      refreshSuspects();
     } else if (PAUSE_NEXT) {
       $("gstate").textContent = "Pauses at the next reboot"; $("gdot").className = "dot info";
       $("rearm").classList.add("u-hide"); $("gresume").classList.remove("u-hide"); $("greboot").classList.remove("u-hide");

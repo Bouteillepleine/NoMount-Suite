@@ -125,6 +125,13 @@ maps 隐藏的是库的名称，不是它占用的内存。如果某个 root 库
 nomount guard rearm
 ```
 
+如果有模块在上次正常开机之后新安装或更新过，**开机循环保护** 卡片会列出它，并提供 **关闭** 按钮（Turn off）。它会关闭该模块、重新启用保护，并提示你重启。该模块不一定是原因；如果那次开机也失败，Suite 会再次停用。要重新开启该模块，请使用 root 管理器。如果 Suite 或内核也有变化、内核在 Suite 自己的引擎中崩溃，或更新没有改变版本号（versionCode），则不会列出模块。在 root shell 中：
+
+```sh
+nomount guard suspects
+nomount guard rearm --turn-off <id>
+```
+
 重新启用会把启动计数设为 1，而不是 0。如果问题确实出在 Suite，再失败一次启动就会再次停用；顺利完成的启动会像以前一样清零计数。也可以在 adb 或 Recovery 中手动执行：
 
 ```sh
