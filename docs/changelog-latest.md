@@ -1,15 +1,25 @@
-**v1.3.222 — engine v36 · 1.36.14 ([engine]: rebuilt kernel or the 01_ zip)**
+**v1.4.0 · engine v36 · 1.36.17 ([engine]: rebuilt kernel or the zip's engine module)**
 
-- [engine] close events as stock, 4.x crash fixed, faster big dirs
-- [LKM] maps lines and priority calls as stock
-- [Suite] guard probation and boot history; CLI explain, config export/import
-- [WebUI] clearer wording, KernelSU gap banner
+- [Suite] one zip for every kernel: it uses NoMount built into the kernel, or loads its own engine module
+- [Suite] bootloop guard names the modules that changed and can turn one off
+- [Suite] your choice for each module: serve it, leave its mounts alone, or don't serve it
+- [Suite] files other modules mount are taken over more reliably, also after a soft reboot
+- [Suite] show a hidden app everything until reboot, to test whether hiding breaks it
+- [Suite] check is more accurate, and warns when the kernel's engine is older than the Suite
+- [WebUI] much smoother: opens without the freeze, long app lists scroll well, swipe between tabs
+- [WebUI] app names and icons, new apps marked, Undo, simpler wording
+- [WebUI] fix buttons on findings, always-visible list, reboot banner
+- [WebUI] backup and restore, and a problem report with private data removed
+- [engine] folders, removed files and cached opens answer like stock; correct permissions when a folder replaces a file
+- [engine] fonts a module replaces stay visible to hidden apps, so their text looks right
+- [engine] one app looking first no longer changes what others see on overlay partitions
+- [LKM] 6.18 crash at load fixed, with a module for each 6.18 kernel generation
+- [LKM] faster hooks, on by default; more hidden paths and mounts answer like missing ones
 
-> `00_NoMount-Module` for a kernel with NoMount built in, `01_NoMount-Module-LKM` for one without.
+> One zip for every kernel: it uses NoMount built into the kernel, or loads it as a module.
 
 ```
-028c43fa95c8236bf9cb8f602c188ae03d2811d88909c6bd545e24737cbc6e69  00_NoMount-Module-v1.3.222.zip
-f06bdfd1e3fe767fea82604884c2e535a8d30c8a65054cea5f75e0774167ea2a  01_NoMount-Module-LKM-v1.3.222.zip
+01078dfaea7929a374d257aea85bcf56414fefc42d95b52169210054d2d9af1d  00_NoMount-Module-v1.4.0.zip
 ```
 
-Built by https://github.com/Bouteillepleine/NoMount-Suite/actions/runs/50234929539 at 903d84f8428ea13c15426a49c6c4a4bff13eb7a7
+Built by https://github.com/Bouteillepleine/NoMount-Suite/actions/runs/51946895278 at 2c40e31006932090a2d8b79abb8717ad0c1a7cfa
