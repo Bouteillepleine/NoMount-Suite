@@ -592,7 +592,8 @@ fn absent_to(uid: u32, paths: &[PathBuf]) -> Option<Vec<bool>> {
 
 /// The kernel's ghost_rule_sane() (lkm/ghost.c), mirrored so a path it would refuse is
 /// never sent: one refused token fails the whole replace it rides in. A `.` or `..` part is
-/// refused here only: the kernel takes it, and compares it with paths that never hold one.
+/// refused here only: the kernel takes it, and it then hides
+/// only that exact spelling.
 pub(crate) const GH_RULE_LEN: usize = 192;
 
 pub(crate) fn ghost_rule_ok(s: &str) -> bool {

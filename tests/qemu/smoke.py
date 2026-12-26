@@ -39,6 +39,7 @@ COMMON = [
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
     "seek_end_erofs", "list_shape_erofs", "list_shape_made", "list_shape_moved", "nested_rule", "retyped_mode",
+    "retyped_back_mode",
     "slab_names",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
     "fioqsize_hidden", "fionread_hidden", "fionread_cow_hidden", "lock_dir_hidden", "lock_overflow_hidden",

@@ -8291,6 +8291,17 @@ static struct nomount_rule *nm_alloc_rule(const char *v_path, const char *r_path
                 if (ei && ei->s_path.dentry) {
                     rule->s_path = ei->s_path;
                     path_get(&rule->s_path);
+                    /* The mode above is what the live rule serves, not stock's. */
+                    if (!is_whiteout && !(rule->flags & NM_FLAG_VIRTUAL_DIR) &&
+                        nm_path_stat(&rule->s_path, &kst) == 0) {
+                        rule->flags &= ~NM_FLAG_HAVE_VOWN;
+                        if (S_ISDIR(kst.mode) == !!(rule->flags & NM_FLAG_IS_DIR)) {
+                            rule->v_mode = kst.mode & 07777;
+                            rule->v_uid = kst.uid;
+                            rule->v_gid = kst.gid;
+                            rule->flags |= NM_FLAG_HAVE_VOWN;
+                        }
+                    }
                 }
                 path_put(&v_path_struct);
             }
