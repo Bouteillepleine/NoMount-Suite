@@ -734,6 +734,18 @@ static void list_shape_checks(void)
 	      rc, (unsigned int)st.st_mode);
 	nm("del", "/v/etc/retype", NULL);
 
+	/* A stock file that was served as a folder gets stock's mode back as a file. */
+	close(open("/m/v/retype.txt", O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
+	rc = nm("add", "/v/pair/in1", "/m/v/retype.txt");
+	rc |= stat("/v/pair/in1", &st);
+	rc |= nm("add", "/v/pair/in1", "/m/v/nest");
+	rc |= stat("/v/pair/in1", &st);
+	rc |= nm("add", "/v/pair/in1", "/m/v/retype.txt");
+	rc |= stat("/v/pair/in1", &st);
+	check("retyped_back_mode", !rc && S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0644, "rc %d, mode %o",
+	      rc, (unsigned int)st.st_mode);
+	nm("del", "/v/pair/in1", NULL);
+
 	for (i = 0; i < sizeof(slabs) / sizeof(slabs[0]); i++) {
 		snprintf(p, sizeof(p), "/sys/kernel/slab/%s", slabs[i]);
 		if (!access(p, F_OK))
