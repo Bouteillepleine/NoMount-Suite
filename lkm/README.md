@@ -183,8 +183,8 @@ fail - so an address present there and absent from `maps` is still visible,
 though the path behind it is not. `smaps_rollup`'s totals also still include
 hidden vmas. Both are weaker than a path string; both, and the accounting arm,
 could use the process-context redirect `mincore` now uses, which is not done.
-`tests/lkm-pathhide.sh` checks the maps/map_files agreement directly and fails
-if they diverge.
+`tests/lkm-pathhide.sh` checks that no `map_files` link still names a hidden
+path; it does not compare the address ranges of the two.
 
 Not every symbol the module imports is exported by a stock GKI. A GKI release
 exports only its KMI symbol list, and the DDK trees the modules link against do
@@ -341,7 +341,9 @@ failed load (`kernel: nomount: ...`).
 
 `../tests/lkm-load.sh` is a host-side unit test for the installer's `.ko`
 search order and does not touch a kernel. The guards are kprobes, so they need
-a device with the module loaded and a kernel that has no NoMount built in:
+a device with the module loaded, a kernel that has no NoMount built in, the
+Suite installed (or the client's path as a second argument) and at least one
+hidden path. From the repository root:
 
 ```
 clang --target=aarch64-linux-android31 -O2 -static tests/pathhide-probe.c -o pathhide-probe

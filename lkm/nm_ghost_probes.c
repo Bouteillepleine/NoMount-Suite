@@ -221,7 +221,8 @@ struct nm_gp_upa_ctx {
 /* A lookup by name passes a struct path from the stack and is answered here. A path
  * anywhere else is a struct file's f_path: fstat or statx(AT_EMPTY_PATH) through a
  * handle the caller already holds, which stock answers for any live file. The in-tree
- * cloak gates the lookup in vfs_statx() and leaves those alone too. */
+ * cloak gates the lookup in vfs_statx() and leaves those alone too. Where vfs_statx() looks
+ * an empty path up like any other (5.10 to 6.1), AT_EMPTY_PATH is answered here as well. */
 static bool nm_gp_stat_hide(const struct path *path)
 {
 	return nm_gp_on_task_stack(path) &&
