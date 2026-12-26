@@ -8241,7 +8241,10 @@ static struct nomount_rule *nm_alloc_rule(const char *v_path, const char *r_path
         if (nm_path_stat(&v_path_struct, &kst) == 0) {
             rule->v_ino = kst.ino;
             rule->v_dev = kst.dev;
-            if (!(rule->flags & NM_FLAG_VIRTUAL_DIR)) {
+            /* A folder over a file, or a file over a folder, keeps its own mode: a file's
+             * 0644 has no search bit. */
+            if (!(rule->flags & NM_FLAG_VIRTUAL_DIR) &&
+                (is_whiteout || S_ISDIR(kst.mode) == !!(rule->flags & NM_FLAG_IS_DIR))) {
                 rule->v_mode = kst.mode & 07777;
                 rule->v_uid = kst.uid;
                 rule->v_gid = kst.gid;

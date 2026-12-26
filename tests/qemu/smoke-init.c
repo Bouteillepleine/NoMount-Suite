@@ -703,6 +703,7 @@ static void list_shape_checks(void)
 {
 	static const char *const slabs[] = { "vfs_dnode", "vfs_ninfo", "vfs_iops", "vfs_fops" };
 	char p[64], seen[64] = "", buf[16];
+	struct stat st = {0};
 	int rc, hits = 0;
 	long got;
 	size_t i;
@@ -722,6 +723,15 @@ static void list_shape_checks(void)
 	count_entries("/v/nest", "inner.txt", &hits);
 	got = slurp("/v/nest/inner.txt", buf, sizeof(buf));
 	check("nested_rule", !rc && hits == 1 && got == 2, "rc %d, listed %d times, read %ld", rc, hits, got);
+
+	/* An added name that was a file and becomes a folder does not keep the file's mode. */
+	rc = nm("add", "/v/etc/retype", "/m/v/inner.txt");
+	rc |= stat("/v/etc/retype", &st);
+	rc |= nm("add", "/v/etc/retype", "/m/v/nest");
+	rc |= stat("/v/etc/retype", &st);
+	check("retyped_mode", !rc && S_ISDIR(st.st_mode) && (st.st_mode & 0111) == 0111, "rc %d, mode %o",
+	      rc, (unsigned int)st.st_mode);
+	nm("del", "/v/etc/retype", NULL);
 
 	for (i = 0; i < sizeof(slabs) / sizeof(slabs[0]); i++) {
 		snprintf(p, sizeof(p), "/sys/kernel/slab/%s", slabs[i]);
@@ -2191,6 +2201,25 @@ static void hidden_checks(int builtin)
 			avail = -errno;
 		if (fd >= 0)
 			close(fd);
+		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
+		{
+			/* Only read so far, so the page is the shared zero page until this write. */
+			int *cow = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+			if (cow == MAP_FAILED || fd < 0) {
+				say("bad fionread_cow_hidden setup: %s", strerror(errno));
+			} else {
+				int was = *(volatile int *)cow;
+
+				e = ioctl(fd, FIONREAD, cow) ? errno : 0;
+				say("%s fionread_cow_hidden errno %d, %d then %d, stock %zu",
+				    !e && *(volatile int *)cow == (int)strlen(stock_hosts) ? "ok" : "bad", e, was,
+				    *(volatile int *)cow, strlen(stock_hosts));
+				munmap(cow, 4096);
+			}
+			if (fd >= 0)
+				close(fd);
+		}
 		say("%s fionread_hidden %d, stock %zu", avail == (int)strlen(stock_hosts) ? "ok" : "bad", avail,
 		    strlen(stock_hosts));
 		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
@@ -2287,7 +2316,7 @@ static void hidden_checks(int builtin)
 		close(sock_c);
 	{
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden",
-					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
+					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden", "fionread_cow_hidden",
 					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
 					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
 					"cached_wo_hidden", "cached_wodir_hidden",

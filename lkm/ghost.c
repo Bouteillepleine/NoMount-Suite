@@ -83,6 +83,7 @@ static u32 ghost_cuids[GH_MAX_UIDS];
 static int ghost_ncuids;
 
 static DEFINE_MUTEX(ghost_mutex);
+static void ghost_clear_paths_locked(void);
 
 #ifdef MODULE
 /* A module's static per-cpu data comes out of the reserve every module shares
@@ -100,8 +101,12 @@ int ghost_pathbuf_init(void)
 	return ghost_pathbuf ? 0 : -ENOMEM;
 }
 
+/* Also drops the rules: nothing else frees them on unload. */
 void ghost_pathbuf_exit(void)
 {
+	mutex_lock(&ghost_mutex);
+	ghost_clear_paths_locked();
+	mutex_unlock(&ghost_mutex);
 	free_percpu(ghost_pathbuf);
 	ghost_pathbuf = NULL;
 }
@@ -921,6 +926,9 @@ int ghost_ctl(const char *buf, size_t count)
 			}
 			nnew++;
 		}
+		/* An empty list is a refusal, not a clear: that is '-'. */
+		if (!nnew)
+			return -EINVAL;
 		if (nnew > (op == 'p' ? GH_MAX_RULES : GH_MAX_UIDS))
 			return -ENOSPC;
 	}

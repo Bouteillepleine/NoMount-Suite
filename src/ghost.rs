@@ -591,7 +591,8 @@ fn absent_to(uid: u32, paths: &[PathBuf]) -> Option<Vec<bool>> {
 }
 
 /// The kernel's ghost_rule_sane() (lkm/ghost.c), mirrored so a path it would refuse is
-/// never sent: one refused token fails the whole replace it rides in.
+/// never sent: one refused token fails the whole replace it rides in. A `.` or `..` part is
+/// refused here only: the kernel takes it, and compares it with paths that never hold one.
 pub(crate) const GH_RULE_LEN: usize = 192;
 
 pub(crate) fn ghost_rule_ok(s: &str) -> bool {
@@ -602,7 +603,7 @@ pub(crate) fn ghost_rule_ok(s: &str) -> bool {
     if b.first() == Some(&b'@') {
         return b.len() >= 2;
     }
-    if b.len() < 6 || b[0] != b'/' || s.contains("//") {
+    if b.len() < 6 || b[0] != b'/' || s.contains("//") || s.split('/').any(|c| c == "." || c == "..") {
         return false;
     }
     let slashes = b.iter().filter(|&&c| c == b'/').count();
@@ -1353,14 +1354,14 @@ not-a-path -> /q
     }
 
     /// Pinned against the kernel's ghost_rule_sane(): any path it refuses fails the whole
-    /// replace it rides in, so Rust must refuse exactly the same set.
+    /// replace it rides in, so Rust must refuse all of those, and dot parts, which match nothing.
     #[test]
     fn ghost_rule_ok_matches_the_kernel() {
-        for ok in ["/dev/socket/adbd", "/system/etc/a", "/data/adb/x/", "@jdwp-control", "@x"] {
+        for ok in ["/dev/socket/adbd", "/system/etc/a", "/data/adb/x/", "@jdwp-control", "@x", "/a/.b/c", "/a/b/..c"] {
             assert!(ghost_rule_ok(ok), "{ok}");
         }
         let long = format!("/system/etc/{}", "x".repeat(180));
-        for bad in ["/sbin", "/su", "/dev/", "/debug_ramdisk", "/dev//socket", "@", "rel/a/b", "/a/b/c\0d"] {
+        for bad in ["/sbin", "/su", "/dev/", "/debug_ramdisk", "/dev//socket", "@", "rel/a/b", "/a/b/c\0d", "/a/./bc", "/a/b/..", "/a/b/./"] {
             assert!(!ghost_rule_ok(bad), "{bad}");
         }
         assert!(!ghost_rule_ok(&long), "{} bytes", long.len());
