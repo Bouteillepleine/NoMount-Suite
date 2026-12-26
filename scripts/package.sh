@@ -14,6 +14,7 @@ RELEASE_DIR="$PROJECT_ROOT/release"
 # NoMount built in for the KMIs it is missing, which nothing downstream can detect.
 # Override only for a local partial build, never for a release:  NM_LKM_EXPECT=3 ...
 LKM_EXPECT="${NM_LKM_EXPECT:-9}"
+LKM_NAMES="android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12 android17-6.18-5 android17-6.18-6"
 
 CURRENT_VERSION="$(grep '^version' "$PROJECT_ROOT/Cargo.toml" | head -1 | sed 's/.*"\(.*\)".*/\1/')"
 VERSION=""
@@ -260,11 +261,11 @@ build_nm() {
     local profile
     for profile in debug release; do
         install -Dm755 "$PROJECT_ROOT/nm-arm64" \
-            "$PROJECT_ROOT/target/aarch64-linux-android/${profile}/nm"
+            "$PROJECT_ROOT/target/aarch64-linux-android/${profile}/nm" || return 2
     done
     rm -f "$PROJECT_ROOT/nm-arm64"
     for profile in debug release; do
-        nm_srcsum > "$PROJECT_ROOT/target/aarch64-linux-android/${profile}/nm.srcsum"
+        nm_srcsum > "$PROJECT_ROOT/target/aarch64-linux-android/${profile}/nm.srcsum" || return 2
     done
     echo "==> nm built from source ($(wc -c < "$PROJECT_ROOT/target/aarch64-linux-android/release/nm") bytes)"
     return 0
@@ -527,6 +528,15 @@ package_zip() {
         fi
         rm -rf "$staging"
         exit 1
+    fi
+    # The right number of the wrong files boots to nothing on the version it lacks.
+    if [ -z "${NM_LKM_EXPECT:-}" ]; then
+        for _k in $LKM_NAMES; do
+            [ -s "$lkm_src/nomount-$_k.ko" ] && continue
+            echo "fatal: [$profile] $lkm_src has no nomount-$_k.ko" >&2
+            rm -rf "$staging"
+            exit 1
+        done
     fi
     mkdir -p "$staging/lkm"
     cp "$lkm_src"/nomount-*.ko "$staging/lkm/"

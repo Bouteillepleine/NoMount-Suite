@@ -31,34 +31,35 @@ trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd)
 rc=0
 for a in "$@"; do
-	if [ -d "$a" ]; then
-		if [ ! -s "$a/nomount.sha256sums" ] || [ ! -f "$a/$core" ]; then
-			echo "$a: no nomount.sha256sums or $core" >&2; rc=1; continue
+	name=$a
+	d=$a
+	if [ -f "$a" ]; then
+		name=$(basename "$a")
+		d=$tmp/zip
+		rm -rf "$d"
+		if ! unzip -q "$a" -d "$d" >/dev/null 2>&1; then
+			echo "$a: not a readable zip" >&2; rc=1; continue
 		fi
-		# The id hashes the manifest, so it only names these bits if the files still match it.
-		# The installer prunes the bundled engine modules it did not load.
-		grep -v ' \./module\.prop$' "$a/nomount.sha256sums" | while IFS= read -r l; do
-			f=${l#*  }
-			case "$f" in ./lkm/nomount-*.ko) [ -e "$a/$f" ] || continue ;; esac
-			printf '%s\n' "$l"
-		done > "$tmp/chk"
-		bad=$(cd "$a" && { LC_ALL=C sha256sum -c "$tmp/chk" 2>&1 | grep -v ': OK$' || true; })
-		if [ -n "$bad" ]; then
-			echo "$a: files differ from its nomount.sha256sums, so no id:" >&2
-			printf '%s\n' "$bad" | sed 's/^/  /' >&2
-			rc=1; continue
-		fi
-		cs=$(blank_commit < "$a/$core")
-		echo "$(id_of "$a/nomount.sha256sums" "$cs")  $a"
-	elif [ -f "$a" ]; then
-		if ! unzip -p "$a" nomount.sha256sums > "$tmp/sums" 2>/dev/null || [ ! -s "$tmp/sums" ] \
-		   || ! unzip -p "$a" "$core" > "$tmp/core" 2>/dev/null || [ ! -s "$tmp/core" ]; then
-			echo "$a: no nomount.sha256sums or $core in it" >&2; rc=1; continue
-		fi
-		cs=$(blank_commit < "$tmp/core")
-		echo "$(id_of "$tmp/sums" "$cs")  $(basename "$a")"
-	else
-		echo "$a: not a file or directory" >&2; rc=1
+	elif [ ! -d "$a" ]; then
+		echo "$a: not a file or directory" >&2; rc=1; continue
 	fi
+	if [ ! -s "$d/nomount.sha256sums" ] || [ ! -f "$d/$core" ]; then
+		echo "$a: no nomount.sha256sums or $core" >&2; rc=1; continue
+	fi
+	# The id hashes the manifest, so it only names these bits if the files still match it.
+	# The installer prunes the bundled engine modules it did not load; a zip has them all.
+	grep -v ' \./module\.prop$' "$d/nomount.sha256sums" | while IFS= read -r l; do
+		f=${l#*  }
+		case "$f" in ./lkm/nomount-*.ko) [ -e "$d/$f" ] || [ "$d" != "$a" ] || continue ;; esac
+		printf '%s\n' "$l"
+	done > "$tmp/chk"
+	bad=$(cd "$d" && { LC_ALL=C sha256sum -c "$tmp/chk" 2>&1 | grep -v ': OK$' || true; })
+	if [ -n "$bad" ]; then
+		echo "$a: files differ from its nomount.sha256sums, so no id:" >&2
+		printf '%s\n' "$bad" | sed 's/^/  /' >&2
+		rc=1; continue
+	fi
+	cs=$(blank_commit < "$d/$core")
+	echo "$(id_of "$d/nomount.sha256sums" "$cs")  $name"
 done
 exit "$rc"

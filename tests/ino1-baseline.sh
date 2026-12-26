@@ -16,7 +16,7 @@
 #     with "bad -printf", and a `2>/dev/null` on that turns the error into an
 #     empty result that reads as "0 collisions". Use stat via -exec, and never
 #     discard stderr on the command that produces the data.
-#   - every pass asserts its child count against `ls -1` before trusting it.
+#   - every pass asserts its child count against `ls -1A` before trusting it.
 #
 #   adb push tests/ino1-baseline.sh /data/local/tmp/
 #   adb shell su -c 'sh /data/local/tmp/ino1-baseline.sh'
@@ -26,12 +26,12 @@ T=/data/local/tmp/ino1
 rm -rf $T; mkdir -p $T
 [ -x "$NM" ] || { echo "fatal: no nomount binary at $NM"; exit 1; }
 
-# (dev, ino, name) for one directory's direct children. Asserts against ls -1.
+# (dev, ino, name) for one directory's direct children. Asserts against ls -1A.
 kids() {
 	find "$1" -maxdepth 1 -mindepth 1 -exec stat -c '%d %i %n' {} + 2>$T/err > $T/k
-	got=$(grep -c . $T/k); want=$(ls -1 "$1" 2>/dev/null | grep -c .)
+	got=$(grep -c . $T/k); want=$(ls -1A "$1" 2>/dev/null | grep -c .)
 	if [ "$got" != "$want" ]; then
-		echo "   !! INSTRUMENT MISMATCH in $1: stat gave $got, ls -1 says $want"
+		echo "   !! INSTRUMENT MISMATCH in $1: stat gave $got, ls -1A says $want"
 		[ -s $T/err ] && sed 's/^/      stderr: /' $T/err
 		return 1
 	fi

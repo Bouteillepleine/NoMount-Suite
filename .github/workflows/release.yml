@@ -58,8 +58,22 @@ jobs:
     with:
       only: ''
 
+  # tag.yml asks this before it calls here; a tag pushed by hand and a dispatch do not.
+  label:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The CHANGELOG heading names this engine
+        if: ${{ inputs.dry_run != 'true' }}
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: sh scripts/engine-label-gate.sh "$TAG"
+
   publish:
-    needs: [build, engine]
+    needs: [build, engine, label]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -300,6 +314,25 @@ jobs:
           # create sends the same draft POST - and its run was deleted.) A draft someone staged
           # by hand is still filled (tag.yml treats a draft as unreleased).
           state=$(release_state)
+          # README's download follows releases/latest, devices follow update.json: a build
+          # update.json will not move to must not become the latest either.
+          latest=true
+          if [ "$state" != published ]; then
+            on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq '.status')
+            case "$on_main" in
+              identical|behind) ;;
+              ahead|diverged) latest=false ;;
+              *) echo "FATAL: could not tell whether $GITHUB_SHA is on main (compare said '$on_main')" >&2; exit 1 ;;
+            esac
+            live=$(gh api "repos/$GITHUB_REPOSITORY/contents/update.json?ref=main" \
+                     -H 'Accept: application/vnd.github.raw' | jq -r .versionCode)
+            vcode=$(unzip -p "$zip" module.prop | sed -n 's/^versionCode=//p' | head -1)
+            case "$live:$vcode" in :*|*:|*[!0-9:]*)
+              echo "FATAL: could not compare versionCode '$vcode' with main's '$live'" >&2; exit 1 ;; esac
+            [ "$vcode" -ge "$live" ] || latest=false
+            [ "$latest" = true ] || echo "::warning::$TAG is off main or older than what main offers - not marked latest"
+          fi
+          echo "$latest" > /tmp/publish-latest
           case "$state" in
             none)
               gh release create "$TAG" "$zip" /tmp/SHA256SUMS \
@@ -307,7 +340,7 @@ jobs:
                 --target "$GITHUB_SHA" \
                 --title "NoMount Suite $TAG" \
                 --notes-file /tmp/notes.md \
-                --latest
+                --latest="$latest"
               state=created
               ;;
             draft)
@@ -326,14 +359,14 @@ jobs:
               _same=1
               cmp -s "$zip" "$_pre/$(basename "$zip")" || _same=0
               rm -rf "$_pre"
-              if [ "$_same" = 1 ]; then
+              if [ "$_same" = 1 ] && [ "${REPLACE_ASSETS:-}" != 'true' ]; then
                 # "Re-run failed jobs" after the update.json push failed: the same build is
                 # live. Its notes are kept, hand trims included, and so is changelog-latest.
                 echo "release $TAG is already published with these exact zips - leaving it as it is"
                 gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > /tmp/notes.md
                 state=kept
               elif [ "${REPLACE_ASSETS:-}" = 'true' ]; then
-                echo "::warning::$TAG is published with different zips; replacing them because replace_assets is set"
+                echo "::warning::$TAG is already published; sending its zip, SHA256SUMS and notes again because replace_assets is set"
                 gh release upload "$TAG" "$zip" /tmp/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
                 drop_extra_assets
                 gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
@@ -398,7 +431,8 @@ jobs:
           # one before it ran ahead of the create.
           case "$(cat /tmp/publish-state)" in
             draft)
-              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false \
+                --latest="$(cat /tmp/publish-latest)"
               [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)" = false ] || {
                 echo "::error::$TAG is still a draft after publishing it"; exit 1; } ;;
             created) ;;
@@ -459,6 +493,12 @@ jobs:
               exit 1 ;;
           esac
 
+          # A release kept as it was can be a prerelease, which no device is offered.
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)" = true ]; then
+            echo "::warning::$TAG is a prerelease - update.json left where it is"
+            exit 0
+          fi
+
           git clone --depth 1 --branch main \
             "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /tmp/mainwt
           live=$(sed -n 's/.*"versionCode"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /tmp/mainwt/update.json 2>/dev/null | head -1 || true)
@@ -474,13 +514,15 @@ jobs:
           mkdir -p /tmp/mainwt/docs
           cp /tmp/notes.md /tmp/mainwt/docs/changelog-latest.md
           cd /tmp/mainwt
+          # In the clone's config: a rebase below writes a commit too.
+          git config user.name Bouteillepleine
+          git config user.email 76688492+Bouteillepleine@users.noreply.github.com
           git add update.json update-lkm.json docs/changelog-latest.md
           if git diff --cached --quiet -- update.json update-lkm.json docs/changelog-latest.md; then
             echo "update.json already current -- nothing to commit."
             exit 0
           fi
-          git -c user.name=Bouteillepleine -c user.email=76688492+Bouteillepleine@users.noreply.github.com \
-            commit -q -m "update.json -> $TAG"
+          git commit -q -m "update.json -> $TAG"
           _pushed=0
           for _try in 1 2 3 4 5; do
               if git push origin main; then _pushed=1; break; fi
