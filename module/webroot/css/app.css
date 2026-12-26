@@ -335,7 +335,7 @@
     border: 0; background: var(--sc-hi);
   }
   .card.out .frow { background: var(--sc); }
-  .frow button.act, .mrow button.act { background: var(--sc-max); }
+  .frow button.act, .mrow button.act, .blk button.act { background: var(--sc-max); }
   .frow .fname {
     font-size: 14px; font-weight: 530; color: var(--on); line-height: 1.35;
     overflow-wrap: anywhere;
@@ -599,6 +599,7 @@
     font-variant-numeric: tabular-nums; font-family: var(--mono);
   }
   .blk .bcov { font-size: 11px; line-height: 1.4; color: var(--onv); }
+  .blk button.act { align-self: flex-start; margin-top: 6px; }
   .blk.live    .bs { color: var(--sec); }
   html[data-theme="light"] .blk.live .bs, html[data-theme="light"] .rch.r-qr,
   html[data-theme="light"] .rch.r-su { color: var(--on-sec-c); }
@@ -891,6 +892,7 @@
   html[data-theme="light"] .card.out .frow { background: #ffffff; }
   /* a row's button stands off its row, as in dark: light's button.act is the row's own grey */
   html[data-theme="light"] .frow button.act,
+  html[data-theme="light"] .blk button.act,
   html[data-theme="light"] .mrow button.act { background: var(--sc-max); box-shadow: inset 0 0 0 1px var(--outlv); }
   html[data-theme="light"] .card.out .frow button.act { background: var(--sc-hi); }
   html[data-theme="light"] button.act:hover { background: #dfe5f3; }
