@@ -143,6 +143,12 @@ jobs:
       - name: WebUI commands
         run: node scripts/webui-exec.js
 
+      - name: WebUI app names and icons
+        run: node scripts/webui-names.js
+
+      - name: WebUI swipe between tabs
+        run: node scripts/webui-swipe.js
+
       - name: WebUI translation coverage
         run: node scripts/webui-i18n.js
 
