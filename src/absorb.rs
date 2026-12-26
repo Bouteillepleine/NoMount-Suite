@@ -1977,12 +1977,17 @@ pub(crate) fn droppable_elsewhere(
 }
 
 /// How many unmounts clear `target`, or None when one of its mounts is not in `droppable`:
-/// an unmount takes the top one, whichever that is.
+/// an unmount takes the top one, whichever that is. Nor when a foreign mount is above the path
+/// the rule is on: what the unmount uncovers is then that mount's file, not the rule's.
 fn elsewhere_pops(
     rows: &[MountRow],
     target: &Path,
     droppable: &HashSet<(PathBuf, PathBuf)>,
 ) -> Option<usize> {
+    // `rows` is that namespace's table, whose aliases need not be ours.
+    if foreign_ancestor(rows, &servable(target, &mount_aliases(rows))).is_some() {
+        return None;
+    }
     let roots = fs_roots(rows);
     let here: Vec<&MountRow> = rows.iter().filter(|r| r.target == target).collect();
     let ours = |r: &&MountRow| {
@@ -1993,7 +1998,11 @@ fn elsewhere_pops(
 
 /// Fails closed: an unreadable mount table counts as "still mounted". Re-read before each
 /// unmount, since a mount can land on top in between.
-fn drop_elsewhere(pid: &str, target: &Path, droppable: &HashSet<(PathBuf, PathBuf)>) -> bool {
+fn drop_elsewhere(
+    pid: &str,
+    target: &Path,
+    droppable: &HashSet<(PathBuf, PathBuf)>,
+) -> bool {
     let left = || {
         let rows = read_mountinfo(&format!("/proc/{pid}/mountinfo")).ok()?;
         elsewhere_pops(&rows, target, droppable)
@@ -2014,27 +2023,38 @@ fn already_serving(target: &Path, source: &Path) -> bool {
     t.len() == s.len()
 }
 
-/// Delete a live rule and add it again with the exclusions it has.
+/// Delete a live rule and add it again as it is.
 fn refresh_rule(nm: &Nm, target: &Path, source: &Path) -> bool {
     let Ok(list) = nm.list_retry() else { return false };
     let live = crate::nm::parse_list(&list)
         .into_iter()
         .find(|r| r.uid == 0 && r.target == target && r.source.as_deref() == Some(source));
-    if let Some(r) = &live {
-        // A uid range the Suite never sets, and could not put back.
-        if !matches!(r.uid_end, 0 | u32::MAX) {
-            eprintln!(
-                "nomount: {} is unmounted, but its rule covers only some uids, so it was not \
-                 refreshed",
-                target.display()
-            );
-            return false;
-        }
-        let _ = nm.del_rule(r);
+    let Some(live) = live else {
+        eprintln!(
+            "nomount: {} is unmounted, but its rule is gone, so nothing was put back",
+            target.display()
+        );
+        return false;
+    };
+    // A uid range the Suite never sets.
+    if !matches!(live.uid_end, 0 | u32::MAX) {
+        eprintln!(
+            "nomount: {} is unmounted, but its rule covers only some uids, so it was not \
+             refreshed",
+            target.display()
+        );
+        return false;
     }
-    let deny = live.map(|r| r.deny).unwrap_or_default();
+    let gone = (0..2).any(|_| {
+        nm.del_rule(&live)
+            .map_err(|e| eprintln!("nomount: absorb: could not refresh {}: {e:#}", target.display()))
+            .is_ok()
+    });
+    if !gone {
+        return false;
+    }
     let back = (0..2).any(|_| {
-        restore_rule(nm, target, source, &deny)
+        nm.add_again(&live)
             .map_err(|e| eprintln!("nomount: absorb: could not serve {}: {e:#}", target.display()))
             .is_ok()
     });
@@ -3430,13 +3450,14 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
             let mut refreshed = Vec::new();
             let mut refused = 0u32;
             // A rule added while the mount was up can miss the file under it, and a stock file of
-            // the same length would pass for the served one.
+            // the same length would pass for the served one. Excluded apps read that file, and
+            // what they get cannot be compared from here.
             // An app's APK is left to `inject`, which knows whose exclusions its rule has.
             if live_map.get(&at) == Some(serves)
                 && !is_dir_bind
                 && !is_app_apk(&at)
                 && crate::mount::absorb_refusal(serves).is_none()
-                && !same_bytes(&at, serves)
+                && (live_scopes.get(&at).is_some_and(|d| !d.is_empty()) || !same_bytes(&at, serves))
             {
                 failed += u32::from(!refresh_rule(&nm, &at, serves));
                 continue;
@@ -4700,6 +4721,16 @@ mod tests {
             let two = row(900, 58, low) + &row(901, 900, top);
             assert_eq!(elsewhere(&two), None, "{} under {}", low.display(), top.display());
         }
+
+        let twin = Path::new("/mnt/vendor/odm/b");
+        let on_twin = "899 90 0:77 / /mnt rw - tmpfs tmpfs rw\n\
+            900 899 254:78 /adb/modules/m/b /mnt/vendor/odm/b rw - f2fs /dev/block/dm-78 rw\n";
+        let m_b = HashSet::from([(twin.to_path_buf(), PathBuf::from("/data/adb/modules/m/b"))]);
+        let on_twin = |extra: &str| elsewhere_pops(&table(&format!("{on_twin}{extra}")), twin, &m_b);
+        let odm = "897 90 254:9 / /odm ro - erofs /dev/block/dm-9 ro\n\
+            898 899 254:9 / /mnt/vendor/odm ro - erofs /dev/block/dm-9 ro\n";
+        assert_eq!(on_twin(odm), Some(1), "the rule is on that table's /odm twin");
+        assert_eq!(on_twin(""), None, "no twin there, and a tmpfs is above the rule");
 
         let two_modules = row(900, 58, &mine) + &row(901, 900, &other);
         assert!(

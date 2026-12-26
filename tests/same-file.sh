@@ -35,14 +35,17 @@ T=/tmp/rules; touch $T; echo "$*" >> /tmp/calls
 drop() { grep -v "^$1 " $T > $T.n; mv $T.n $T; }
 case "$1" in
 v) echo "36 1.36.15" ;;
-list) cat $T ;;
+list) [ -e /tmp/vanish ] && ! grep -q " /system/etc/hosts " /proc/self/mountinfo && { drop /system/etc/hosts; rm /tmp/vanish; }
+	cat $T ;;
 clear) : > $T ;;
-add) shift; [ "${1:-}" = --public ] && shift
-	while [ $# -ge 2 ]; do drop "$1"; echo "$1 -> $2" >> $T; shift 2; done ;;
+add) shift; P=; [ "${1:-}" = --public ] && { P=" (public)"; shift; }
+	while [ $# -ge 2 ]; do drop "$1"; echo "$1 -> $2$P" >> $T; shift 2; done ;;
 del) drop "$2" ;;
-rule) # rule add|del --uid-range R --uid-excluded LIST target [source]
+rule) # rule add|del [--public] --uid-range R --uid-excluded LIST target [source]
+	P=; [ "$3" = --public ] && { P=" (public)"; set -- "$1" "$2" "${@:4}"; }
 	[ -e /tmp/addfails ] && [ "$2" = add ] && { rm /tmp/addfails; echo busy >&2; exit 1; }
-	drop "$7"; [ "$2" = add ] && echo "$7 -> $8 [SCOPE: 0-4294967295] [DENY: $6]" >> $T; : ;;
+	[ -e /tmp/delfails ] && [ "$2" = del ] && { read -r k < /tmp/delfails; [ "$k" = 1 ] && rm /tmp/delfails; echo busy >&2; exit 1; }
+	drop "$7"; [ "$2" = add ] && echo "$7 -> $8$P [SCOPE: 0-4294967295] [DENY: $6]" >> $T; : ;;
 esac
 S
 chmod +x "$R/nm"
@@ -98,8 +101,21 @@ check "a rule's own exclusions survive that" "$(rule)" "ads/system/etc/hosts [SC
 check "  and it was put back" "$(grep -c '^rule add ' "$R/tmp/calls")" 1
 scoped; : > "$R/tmp/addfails"; again 123 > /dev/null
 check "  also when the first try fails" "$(rule)" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]"
+scoped; echo 1 > "$R/tmp/delfails"; again 123 > /dev/null
+check "  or the first delete" "$(rule) add=$(grep -c '^rule add ' "$R/tmp/calls")" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123] add=1"
+scoped; echo all > "$R/tmp/delfails"; echo 123 > "$R/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
+: > "$R/tmp/calls"; n absorb > "$R/tmp/log"; rm "$R/tmp/delfails"
+check "  a rule that cannot be deleted stays, and that is reported" \
+	"$(rule) add=$(grep -c '^rule add ' "$R/tmp/calls") $(grep -c '1 failed' "$R/tmp/log")" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123] add=0 1"
 scoped; again ads > /dev/null
-check "  and when nothing has to be put back" "$(rule)" "ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123]"
+check "  and it is put back even when the shipped bytes show" "$(rule) add=$(grep -c '^rule add ' "$R/tmp/calls")" \
+	"ads/system/etc/hosts [SCOPE: 0-4294967295] [DENY: 10123] add=1"
+scoped; sed -i 's,/hosts \[,/hosts (public) [,' "$R/tmp/rules"; again 123 > /dev/null
+check "  a public one stays public" "$(rule)" "ads/system/etc/hosts (public) [SCOPE: 0-4294967295] [DENY: 10123]"
+scoped; : > "$R/tmp/vanish"; echo 123 > "$R/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
+n absorb > "$R/tmp/log"; rm -f "$R/tmp/vanish"
+check "  one that is gone by then is not added without them" "$(rule)" ""
+check "    and that is reported" "$(grep -c 'its rule is gone' "$R/tmp/log") $(grep -c '1 failed' "$R/tmp/log")" "1 1"
 PART="/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts [SCOPE: 0-10500]"
 echo "$PART" > "$R/tmp/rules"; echo 123 > "$R/system/etc/hosts"; mount --bind "$M/own/hosts" "$R/system/etc/hosts"
 n absorb > "$R/tmp/log"
@@ -148,9 +164,10 @@ kept "a copy from outside the module folders" "$R/data/adb/ads/hosts"
 
 echo "a mount only another process sees"
 # zyg <mounts...>: a process named zygote64, in its own namespace, with these stacked on hosts.
+# A folder goes over /system/etc instead.
 zyg() {
 	unshare -m bash -c 'cd "$1" && shift && mkdir -p old && pivot_root . old && umount -l /old || exit 1
-		for s; do mount --bind "$s" /system/etc/hosts || exit 1; done
+		for s; do t=/system/etc/hosts; [ -d "$s" ] && t=/system/etc; mount --bind "$s" $t || exit 1; done
 		echo up > /tmp/zyg; exec -a zygote64 sleep 60' _ "$R" "$@" & Z=$!
 	for _ in $(seq 50); do [ -s "$R/tmp/zyg" ] && break; sleep 0.1; done; rm -f "$R/tmp/zyg"
 }
@@ -169,6 +186,13 @@ zyg $OWNB $TOOL
 check "Scan does not offer one under another tool's mount" "$(n absorb --dry-run | grep -c 'would drop')" 0
 n absorb > /dev/null
 check "  and Take over touches neither" "$(seen)" "/adb/modules/own/hosts /local/tmp/hosts "
+kill $Z; wait $Z 2>/dev/null
+
+mkdir -p "$R/data/local/tmp/etc"; echo theirs > "$R/data/local/tmp/etc/hosts"
+zyg /data/local/tmp/etc $OWNB
+check "Scan does not offer one inside another tool's folder" "$(n absorb --dry-run | grep -c 'would drop')" 0
+n absorb > /dev/null
+check "  and Take over leaves it" "$(seen)" "/adb/modules/own/hosts "
 kill $Z; wait $Z 2>/dev/null
 
 echo "a record from an older version"
