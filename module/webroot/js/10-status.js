@@ -308,7 +308,8 @@
       const r = await exec(
         'export PATH=/system/bin:/system/xbin:/vendor/bin; ' +
         'q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; ' +
-        'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat | grep -q ENABLED && echo 1 || echo 0)"; ' +
+        'fl=$(/data/adb/ksud feature list 2>/dev/null) || fl=; ' +
+        'case "$fl" in "") sc="?";; *) sc=$(echo "$fl" | grep su_compat | grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; ' +
         'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; ' +
         'q fp "getprop ro.build.fingerprint"; ' +
         'q se "getenforce"; ' +
@@ -376,12 +377,13 @@
     // A half-width tile fits about 10 characters of the phone's monospace.
     $("mSu").innerHTML = kv.done !== "1" ? 'unknown <small>probe did not run</small>'
       : noKsud ? 'unknown <small>no KernelSU-family manager here</small>'
+      : kv.sucompat === "?" ? 'unknown <small>probe did not run</small>'
       : sucompat ? 'in kernel <small>no su file to find</small>'
       : 'off <small>KernelSU sucompat is off</small>';
 
     const rows = [
       sucompat ? { k: "su", v: "built into kernel", t: "vfs" }
-        : noKsud ? { k: "su", v: "not measured", t: "off" }
+        : noKsud || kv.sucompat === "?" ? { k: "su", v: "not measured", t: "off" }
         : { k: "su", v: "not from the kernel", t: "off" },
     ];
     rows.push(fmnt > 0 ? { k: "Real mounts", v: fmnt + " finding" + (fmnt > 1 ? "s" : "") + " · open Checks", t: "info" }

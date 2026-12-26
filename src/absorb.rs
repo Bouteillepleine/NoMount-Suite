@@ -2347,7 +2347,13 @@ pub fn refresh_app_apks(nm: &Nm) -> (u32, u32) {
                 updated += 1;
             }
             Ok(_) => {
-                let _ = nm.del_any(target);
+                if !release_rule(nm, target) {
+                    eprintln!(
+                        "nomount: the absorbed rule on {} could not be dropped - trying again on the next pass",
+                        target.display()
+                    );
+                    continue;
+                }
                 dropped.push(target.to_path_buf());
                 stale += 1;
             }
@@ -2704,7 +2710,13 @@ fn take_over_empty_dir(
                     durable: was_durable,
                 }),
             }
-            set_absorbed_tmpfs(record);
+            if !set_absorbed_tmpfs(record) && was_durable {
+                // Not recorded: it goes back on the user's own list, and only there.
+                if hand_back_durable(target) {
+                    record.retain(|e| e.target != target);
+                }
+                return false;
+            }
             true
         }
         Err(e) => {
@@ -2809,14 +2821,16 @@ fn restamp_tmpfs_hide(e: &mut TmpfsHide, boot: &str) -> bool {
     true
 }
 
-fn set_absorbed_tmpfs(entries: &[TmpfsHide]) {
+fn set_absorbed_tmpfs(entries: &[TmpfsHide]) -> bool {
     if let Some(d) = Path::new(ABSORBED_TMPFS_LIST).parent() {
         let _ = fs::create_dir_all(d);
     }
     let body = absorbed_tmpfs_body(entries);
     if let Err(e) = crate::statefile::write_atomic(ABSORBED_TMPFS_LIST, &body) {
         eprintln!("nomount: could not record the ROM tmpfs takeovers: {e:#}");
+        return false;
     }
+    true
 }
 
 /// `mounted` is the live mount-point set, so this pass obeys the same rule as every other
@@ -2847,6 +2861,7 @@ pub fn reapply_tmpfs_whiteouts(
     let mut failed = 0u32;
     let boot = boot_id();
     let mut restamped = false;
+    let rows = read_mountinfo(MOUNTINFO).unwrap_or_default();
     for e in record.iter_mut() {
         let t = e.target.clone();
         if crate::whiteout::validate(&t.to_string_lossy()).is_err() {
@@ -2855,7 +2870,7 @@ pub fn reapply_tmpfs_whiteouts(
         }
         // Opted out since it was recorded. Left mounted and unstamped, so absorb releases
         // the row, or expires it once the module stops mounting there.
-        if is_skipped(Path::new("/"), &t, &skips) {
+        if opted_out(&rows, &t, &skips) {
             continue;
         }
         let remade = still_mounted(&t);
@@ -2888,6 +2903,17 @@ pub fn reapply_tmpfs_whiteouts(
         eprintln!("nomount: {failed} recorded ROM-directory hide(s) could not be re-applied");
     }
     (n, failed)
+}
+
+/// Whether absorb-skip.txt names `t`, or the module whose bind is on it now.
+fn opted_out(rows: &[MountRow], t: &Path, skips: &[String]) -> bool {
+    let roots = fs_roots(rows);
+    is_skipped(Path::new("/"), t, skips)
+        || rows
+            .iter()
+            .filter(|r| r.target == t)
+            .filter_map(|r| source_of(r, &roots))
+            .any(|s| is_skipped(&s, t, skips))
 }
 
 #[derive(Default)]
@@ -2951,7 +2977,14 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
                         target.display()
                     );
                 } else {
-                    let _ = nm.del_any(&target);
+                    if !release_rule(&nm, &target) {
+                        eprintln!(
+                            "nomount: the hide on {} could not be released - trying again on the next pass",
+                            target.display()
+                        );
+                        st.failed += 1;
+                        continue;
+                    }
                     record.retain(|e| e.target != target);
                     println!(
                         "released the hide on {} (now on the opt-out list)",
@@ -3041,7 +3074,11 @@ fn absorb_rom_tmpfs(dry_run: bool, early: bool) -> TmpfsPass {
             // Nothing mounts there now, so the engine's whiteout stays as the user's own hide.
             return !hand_back_durable(t);
         }
-        let _ = nm.del_any(t);
+        if !release_rule(&nm, t) {
+            expired -= 1;
+            eprintln!("nomount: {} could not be restored - trying again on the next pass", t.display());
+            return true;
+        }
         println!(
             "restored {}: nothing mounts a tmpfs there any more, so it is no longer hidden",
             t.display()
@@ -3114,7 +3151,8 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     }
 
     if !dry_run {
-        let reserved = reapply_absorbed(&nm, early);
+        // Off, an automatic pass serves nothing again, even if the record outlived the switch.
+        let reserved = if auto && !on { 0 } else { reapply_absorbed(&nm, early) };
         if reserved > 0 {
             println!("re-served {reserved} recorded APK rule(s)");
         }
@@ -3373,7 +3411,9 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     let mut reasserted: HashSet<PathBuf> = HashSet::new();
     let mut stacks: HashSet<PathBuf> = HashSet::new();
     let mut fresh: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut record = read_absorbed_pairs();
+    let mut record = read_absorbed_pairs().with_context(|| {
+        format!("could not read {ABSORBED_LIST}, so nothing taken over now could be recorded - module binds are left as they are")
+    })?;
     for c in &cands {
         if stacks.contains(&c.target) {
             held += 1;
@@ -3583,12 +3623,10 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
         let fails = inject(&nm, &c.source, &c.target, &mut fresh, &live_map, &live_scopes,
                            &mut refused);
         let served = fresh.len() - before;
-        if let Ok(all) = record.as_mut() {
-            if served > 0 {
-                merge_absorbed(all, fresh[before..].to_vec());
-                all.sort();
-                set_absorbed_pairs(all);
-            }
+        if served > 0 {
+            merge_absorbed(&mut record, fresh[before..].to_vec());
+            record.sort();
+            set_absorbed_pairs(&record);
         }
         if served == 0 && fails > 0 {
             if !rebind(&c.source, &c.target) {
@@ -3652,18 +3690,10 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     if !dry_run {
         note_seen(&fresh.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
     }
-    let fresh_pairs: Vec<(PathBuf, PathBuf)> = fresh;
-    match record {
-        Ok(mut all) => {
-            merge_absorbed(&mut all, fresh_pairs);
-            all.sort();
-            set_absorbed_pairs(&all);
-        }
-        Err(e) => eprintln!(
-            "nomount: could not read {ABSORBED_LIST} ({e}) - not rewriting it, because an \
-             empty read here would delete every recorded rule. {rules} rule(s) from this pass \
-             are unrecorded until the next successful absorb"
-        ),
+    if !dry_run {
+        merge_absorbed(&mut record, fresh);
+        record.sort();
+        set_absorbed_pairs(&record);
     }
     if late && !dry_run {
         expire_unseen(&nm);
@@ -3711,6 +3741,20 @@ mod tests {
     /// A module's `mount -t tmpfs tmpfs /system/app/X` has root "/", so the plain ownership
     /// test can never claim it and the takeover built for it always refused. Only the tmpfs
     /// path may own it, and never a tmpfs off the ROM or a mount of another type.
+    #[test]
+    fn a_module_left_alone_keeps_its_own_empty_dir_bind() {
+        let mi = concat!(
+            "20 1 254:6 / /data rw - ext4 /dev/block/dm-9 rw\n",
+            "40 20 254:6 /adb/modules/mine/empty /product/app/Foo rw - ext4 /dev/block/dm-9 rw\n",
+        );
+        let rows = parse_mountinfo_bytes(mi.as_bytes());
+        let t = Path::new("/product/app/Foo");
+        assert!(opted_out(&rows, t, &["mine".to_string()]));
+        assert!(opted_out(&[], t, &["/product/app/Foo".to_string()]));
+        assert!(!opted_out(&rows, t, &["other".to_string()]));
+        assert!(!opted_out(&rows, Path::new("/product/app/Bar"), &["mine".to_string()]));
+    }
+
     #[test]
     fn a_rom_tmpfs_is_owned_only_by_the_tmpfs_takeover() {
         let mi = "77 30 0:99 / /system/app/Bloat rw,relatime - tmpfs tmpfs rw,mode=755\n\

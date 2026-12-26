@@ -156,20 +156,27 @@ fn read_selinux(p: &Path) -> Option<Vec<u8>> {
     if label.is_empty() { None } else { Some(label) }
 }
 
-fn restore_selinux(p: &Path, label: &[u8]) {
-    if let Ok(c) = cstr(p) {
-        unsafe {
-            libc::lsetxattr(c.as_ptr(), SELINUX_XATTR.as_ptr() as *const libc::c_char,
-                            label.as_ptr() as *const libc::c_void, label.len(), 0);
-        }
+/// False when the file is there and did not take the label.
+fn restore_selinux(p: &Path, label: &[u8]) -> bool {
+    let Ok(c) = cstr(p) else { return true };
+    let r = unsafe {
+        libc::lsetxattr(c.as_ptr(), SELINUX_XATTR.as_ptr() as *const libc::c_char,
+                        label.as_ptr() as *const libc::c_void, label.len(), 0)
+    };
+    if r == 0 {
+        return true;
     }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return true;
+    }
+    eprintln!("nomount: could not put the SELinux label back on {}: {e}", p.display());
+    false
 }
 
-fn restore_source_label(source: &Path, lbl: &str) {
-    if source.as_os_str().is_empty() {
-        return;
-    }
-    restore_selinux(source, format!("{}\0", label_to_restore(lbl)).as_bytes());
+fn restore_source_label(source: &Path, lbl: &str) -> bool {
+    source.as_os_str().is_empty()
+        || restore_selinux(source, format!("{}\0", label_to_restore(lbl)).as_bytes())
 }
 
 fn label_to_restore(lbl: &str) -> &str {
@@ -339,7 +346,11 @@ pub fn register_try_umount() -> (usize, usize) {
     }
     let mut done = 0;
     let mut failed = 0;
-    for (target, _) in tracked() {
+    for (target, source) in tracked() {
+        // A row kept only to put a source's label back has no bind of ours to unmount.
+        if matches!(recorded_here(&target, &source), Here::Nothing | Here::Foreign) {
+            continue;
+        }
         match crate::ksu::umount_list_add(&target, libc::MNT_DETACH as u32) {
             Ok(()) => done += 1,
             Err(e) => {
@@ -476,11 +487,12 @@ pub fn teardown_all() -> bool {
                 // binds.list outlives a reboot and the binds do not: after one, whatever is
                 // here was put there by another module's post-fs-data.sh.
                 println!(
-                    "nomount: not unmounting {}: what is mounted there now is not the recorded \
-                     bind, so its row is dropped",
+                    "nomount: not unmounting {}: what is mounted there now is not the recorded bind",
                     t.display()
                 );
-                restore_source_label(&s, &lbl);
+                if !restore_source_label(&s, &lbl) {
+                    kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
+                }
                 continue;
             }
             Here::Buried | Here::Unknown => {
@@ -504,7 +516,9 @@ pub fn teardown_all() -> bool {
             kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
             continue;
         }
-        restore_source_label(&s, &lbl);
+        if !restore_source_label(&s, &lbl) {
+            kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
+        }
     }
     if !kept.is_empty() {
         if let Err(e) = write_binds_list(&kept) {

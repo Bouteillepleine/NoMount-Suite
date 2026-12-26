@@ -1654,7 +1654,12 @@ pub fn run_reload() -> Result<()> {
                 removed += 1;
                 remap.push(t.clone());
             }
-            Err(why) => fails.add(t, format_args!("could not remove the stale rule: {why:#}")),
+            Err(why) => {
+                if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(..))) {
+                    kept_identity.push(t.clone());
+                }
+                fails.add(t, format_args!("could not remove the stale rule: {why:#}"));
+            }
         }
     }
 
@@ -1944,7 +1949,7 @@ pub fn run_mount() -> Result<()> {
 
     if !crate::bind::teardown_all() {
         eprintln!(
-            "nomount: at least one my_* bind from the previous pass is still mounted; it \
+            "nomount: at least one my_* bind from the previous pass could not be undone; it \
              stays recorded in binds.list and the next pass will retry it"
         );
     }
@@ -3371,7 +3376,8 @@ mod tests {
     fn the_harness_runs_the_same_probes_the_page_does() {
         for frag in [
             r#"grep su_compat "#,
-            r#"| grep -q ENABLED && echo 1 || echo 0)"; "#,
+            r#"case "$fl" in "") sc="?";; *) sc="#,
+            r#"| grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; "#,
             r#"echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; "#,
             // Every reading is marked '?' when it could not be taken, and the run ends
             // with a trailer: the exit status of a list of `echo`s is the last echo's, so

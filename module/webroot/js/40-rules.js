@@ -56,7 +56,7 @@
     // The check already works out which modules ship files nobody serves
     // and names the owner. Say it on the row, not only in the count.
     const unservedBy = Object.create(null);
-    ((CHECK && CHECK.checks) || []).forEach(function (c) {
+    ((CHECK && !otherBoot(CHECK) && CHECK.checks) || []).forEach(function (c) {
       if (c.name === "module content not served" && c.owner) unservedBy[c.owner] = c;
     });
     const rows = out.split("\n").filter(Boolean);
@@ -147,7 +147,7 @@
              moduleChoice(id, p[1], skipBy[id], leftBy[id], mnt > 0 || !!ownBy[id]) +
              `</div>`;
     }).join("");
-    MOD_SERVED = dump.ok ? served : -1;
+    MOD_SERVED = dump.ok && byModule ? served : -1;
     MOD_PLANNED = planned;
     paintModuleMetric();
   }
@@ -640,7 +640,7 @@
     // "plan" entirely. Keying on that rendered "coverage unchecked" on exactly
     // the fully-covered device the metric exists to praise -- the inverse of
     // this bug. See check.rs's `ran()`, which cannot tell clean from absent.
-    const measured = !!(CHECK && Array.isArray(CHECK.checks));
+    const measured = !!(CHECK && Array.isArray(CHECK.checks) && !otherBoot(CHECK));
     const unserved = measured
       ? CHECK.checks.filter(function (c) { return c.name === "module content not served"; }).length
       : -1;

@@ -347,6 +347,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     (
         sleep 45
         nm_guard_late_hold "$_guard_count" "$$"
+        _guard_count=$(cat "$NMDIR/bootcount" 2>/dev/null)
         nm_stage late
         # This subshell owns the counter reset, because it outlives the foreground script
         # by ~40s and installs rules the whole way: resetting downstream of boot_completed
@@ -386,11 +387,14 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         _late_check "late passes"
         nm_svc_card "after the late passes"
         [ "$_unlocked" = 1 ] && exit 0
+        # Never completed: the late hold stays, so this boot still counts.
+        [ "$booted" = 1 ] || _guard_count=
         while [ ! -d /sdcard/Android ]; do sleep 10; done
         for _uw in 15 45; do
             sleep "$_uw"
             [ -e "$NMDIR/disabled" ] && exit 0
-            if [ "$_uw" = 45 ]; then _late_absorb after-unlock --late; else _late_absorb after-unlock; fi
+            if [ "$_uw" = 45 ]; then nm_guard_pass "$_guard_count" _late_absorb after-unlock --late
+            else nm_guard_pass "$_guard_count" _late_absorb after-unlock; fi
             _late_check "after-unlock pass"
         done
     ) &
@@ -595,8 +599,14 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ]; then
         # rc 0 covers a WARN and a run that was not fully measured, so quote the verdict.
         nmlog "check cached - ${_hv:-verdict unknown}"
     elif [ "$_arc" -eq 124 ]; then
-        rm -f "$NMDIR/audit.json"
-        nmlog "⚠ check timed out after 60s - dropped the stale cache; the WebUI will show no verdict"
+        # By boot id, not file time: the clock can read 1970 this early.
+        _arb=$(sed -n 's/.*"boot":"\([^"]*\)".*/\1/p' "$NMDIR/audit.json" 2>/dev/null)
+        if [ -n "$_bootid" ] && [ "$_arb" = "$_bootid" ]; then
+            nmlog "⚠ check timed out after 60s - the WebUI shows the one saved since this boot"
+        else
+            rm -f "$NMDIR/audit.json"
+            nmlog "⚠ check timed out after 60s - dropped the stale cache; the WebUI will show no verdict"
+        fi
     elif [ "$_arc" -eq 4 ]; then
         nmlog "⚠ check ran but could not save its report (is /data full?) - the WebUI shows the last saved one"
     elif [ -s "$NMDIR/audit.json" ]; then
@@ -605,7 +615,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ]; then
         rm -f "$NMDIR/audit.json"
         nmlog "⚠ check did not complete - the WebUI will show no cached verdict"
     fi
-    unset _arc
+    unset _arc _arb
 fi
 
 nm_svc_card

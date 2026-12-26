@@ -131,7 +131,14 @@ if [ "${_wipe_ok:-1}" = 0 ] && [ -s /data/adb/nomount/binds.list ]; then
         chmod 0600 "$_ub" 2>/dev/null
         _nmlog "⚠ $_keep_why; uninstalling anyway, and binds.list is at $_ub - those source files may still carry a ROM SELinux label"
     else
-        _nmlog "⚠ $_keep_why; uninstalling anyway, and binds.list could NOT be copied out - any source file still carrying a ROM label is unrecorded"
+        _nmlog "⚠ $_keep_why; uninstalling anyway, and binds.list could NOT be copied out - so it stays in /data/adb/nomount"
+        _keep_list=1
     fi
 fi
-rm -rf /data/adb/nomount
+if [ "${_keep_list:-0}" = 1 ]; then
+    for _f in /data/adb/nomount/* /data/adb/nomount/.[!.]*; do
+        [ "$_f" = /data/adb/nomount/binds.list ] || rm -rf "$_f"
+    done
+else
+    rm -rf /data/adb/nomount
+fi

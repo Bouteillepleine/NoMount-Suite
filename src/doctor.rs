@@ -1268,12 +1268,12 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
 
 const UNAPPLIED: &str = "hidden apps not applied";
 
-/// Installed apps on the saved hide list that the engine is not hiding. `appid_of`: None when
-/// the lookup failed, Some(None) for an app that is not installed.
+/// Installed apps on the saved hide list that the engine is not hiding. `appids_of`: None when
+/// the lookup failed, empty for an app that is not installed or a pattern with no match.
 fn unapplied_hides(
     saved: &[String],
     live: Option<&[u32]>,
-    appid_of: impl Fn(&str) -> Option<Option<u32>>,
+    appids_of: impl Fn(&str) -> Option<Vec<u32>>,
 ) -> Option<Finding> {
     let row = |level, detail| Some(Finding { owner: None, level, check: UNAPPLIED, detail });
     let Some(live) = live else {
@@ -1284,17 +1284,14 @@ fn unapplied_hides(
                 .into(),
         );
     };
-    let ids: Vec<Option<Option<u32>>> = saved
-        .iter()
-        .filter(|a| !crate::blocklist::is_pattern(a))
-        .map(|a| appid_of(a))
-        .collect();
+    let ids: Vec<Option<Vec<u32>>> = saved.iter().map(|a| appids_of(a)).collect();
     let missing = ids
         .iter()
         .flatten()
         .flatten()
         .filter(|id| !live.iter().any(|u| crate::blocklist::appid(*u) == **id))
-        .count();
+        .collect::<HashSet<_>>()
+        .len();
     if missing > 0 {
         return row(
             Level::Warn,
@@ -1925,10 +1922,21 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     };
     // Parked, no pass applies the list, and the guard row says why.
     if live_ok && !hidden_apps.is_empty() && !crate::mount::guard_tripped() {
+        let installed = crate::blocklist::installed_packages();
         f.extend(unapplied_hides(&hidden_apps, nm.uid_list_live().ok().as_deref(), |a| {
+            if crate::blocklist::is_pattern(a) {
+                // A pattern never hides below the app range.
+                let hits = crate::blocklist::expand(a, installed.as_deref()?).ok()?;
+                return Some(
+                    hits.into_iter()
+                        .map(|(_, u)| crate::blocklist::appid(u))
+                        .filter(|u| *u >= crate::blocklist::FIRST_APP_APPID)
+                        .collect(),
+                );
+            }
             match crate::blocklist::resolve(a) {
-                Ok(crate::blocklist::Resolved::Uid(u)) => Some(Some(u)),
-                Ok(crate::blocklist::Resolved::NotInstalled) => Some(None),
+                Ok(crate::blocklist::Resolved::Uid(u)) => Some(vec![u]),
+                Ok(crate::blocklist::Resolved::NotInstalled) => Some(Vec::new()),
                 Err(_) => None,
             }
         }));
@@ -1992,7 +2000,18 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                         a.extend(t);
                         Some(a)
                     }
-                    _ => None,
+                    (Err(e), _) | (_, Err(e)) => {
+                        f.push(Finding {
+                            owner: None,
+                            level: Level::Warn,
+                            check: "take over record unreadable",
+                            detail: format!(
+                                "a list of what the Suite took over cannot be read ({e}), so \
+                                 taking over module mounts can stay stopped until it can"
+                            ),
+                        });
+                        None
+                    }
                 };
             // The raw plan keeps the losers, for "target claimed twice". Parked, nothing is
             // served and the guard row says so.
@@ -2351,7 +2370,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 // or added by hand is served without ever appearing in the plan, and calling that
                 // "nothing to inject" reported N/A on a device that had plenty to cloak.
                 let nothing_injected =
-                    !plan.iter().any(|e| e.kind == PlanKind::Inject) && gpaths.is_empty();
+                    !plan.iter().any(|e| e.kind == PlanKind::Inject) && live_injects == Some(0) && gpaths.is_empty();
                 // Replacements and public paths are served stock to a hidden app, not absent:
                 // with nothing else injected the cloak has nothing to hide.
                 let nothing_to_cloak = !nothing_hidden
@@ -2792,9 +2811,9 @@ mod tests {
     fn a_saved_app_the_engine_does_not_hide_is_reported() {
         let saved: Vec<String> = ["com.bank", "com.game", "com.gone", "com.x.*"].map(String::from).into();
         let id = |a: &str| match a {
-            "com.bank" => Some(Some(10123)),
-            "com.game" => Some(Some(10456)),
-            _ => Some(None),
+            "com.bank" => Some(vec![10123]),
+            "com.game" => Some(vec![10456]),
+            _ => Some(Vec::new()),
         };
         let run = |live: Option<&[u32]>| unapplied_hides(&saved, live, id);
         assert!(run(Some(&[10123, 1010456])).is_none(), "a clone's uid counts");
@@ -2802,6 +2821,9 @@ mod tests {
         assert!(matches!(f.level, Level::Warn) && f.detail.starts_with("1 app(s)"), "{}", f.detail);
         assert!(!f.detail.contains("com."), "the names stay out of the report");
         assert!(matches!(run(None).unwrap().level, Level::Unmeasured));
+        let glob = ["com.bank*".to_string(), "com.bank".to_string()];
+        let f = unapplied_hides(&glob, Some(&[10123]), |a| Some(if a == "com.bank" { vec![10123] } else { vec![10123, 10124] }));
+        assert!(f.unwrap().detail.starts_with("1 app(s)"), "an app only a pattern names counts, once");
         let f = unapplied_hides(&saved, Some(&[]), |_| None).unwrap();
         assert!(matches!(f.level, Level::Unmeasured));
     }

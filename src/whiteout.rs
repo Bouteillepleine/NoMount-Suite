@@ -302,10 +302,19 @@ pub(crate) fn remove_locked(target: &str) -> Result<()> {
     let before = list.len();
     list.retain(|x| x != t);
     if list.len() == before {
-        println!("not listed: {t}");
-        return Ok(());
+        // An earlier remove may have dropped the entry and then failed to un-hide it.
+        let live = live_rules()?;
+        let here: Vec<&crate::nm::LiveRule> =
+            live.iter().filter(|r| r.target == Path::new(t)).collect();
+        if crate::mount::deferred_to_boot(Path::new(t))
+            || !matches!(unhide(&here, || whiteout_claim(t)), Unhide::Del)
+        {
+            println!("not listed: {t}");
+            return Ok(());
+        }
+    } else {
+        write(&list)?;
     }
-    write(&list)?;
     if crate::mount::deferred_to_boot(Path::new(t)) {
         println!("ok: {t} removed - my_* paths change only at boot, so it stays hidden until the next boot");
         return Ok(());

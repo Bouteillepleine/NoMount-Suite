@@ -28,6 +28,8 @@ boot() {
 	fg-done) nm_guard_fg_done; return 0 ;;                    # user reboots in the gap
 	late) nm_guard_fg_done; nm_guard_late_hold "$count"; return 0 ;;  # dies in the late pass
 	hung) nm_guard_late_hold "$count"; return 0 ;;            # boot never completes, late pass runs
+	unlock) nm_guard_fg_done; nm_guard_late_hold "$count"; count=$(cat "$NMDIR/bootcount"); nm_guard_late_release
+		nm_guard_pass "$count" eval 'cp "$NMDIR/bootcount" "$WORK/dead"'; cp "$WORK/dead" "$NMDIR/bootcount"; return 0 ;;  # dies in the pass after the unlock
 	clean) nm_guard_fg_done; nm_guard_late_hold "$count"; nm_guard_late_release; return 0 ;;
 	esac
 }
@@ -59,6 +61,17 @@ rm -f "$NMDIR/.guard_fg"; sh -c 'exit 0' & fg=$!; wait "$fg"
 nm_guard_late_hold "$c" "$fg"
 check "a foreground that died without signalling: the hold still takes the count" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
 
+fresh; boot unlock; boot unlock; boot unlock
+check "a panic in the pass after the unlock every boot parks it on the third" "$(tripped)" "tripped"
+fresh; boot clean; nm_guard_pass 1 true
+check "  and a pass that returns leaves no count" "$([ -e "$NMDIR/bootcount" ] && cat "$NMDIR/bootcount" || echo none)" "none"
+nm_guard_pass "" true
+check "  nor one whose count was never read" "$([ -e "$NMDIR/bootcount" ] && cat "$NMDIR/bootcount" || echo none)" "none"
+hung_unlock() { boot hung && nm_guard_pass "" true; }
+fresh; hung_unlock; hung_unlock; hung_unlock
+check "boots that never complete still park on the third when storage comes up late" "$(tripped)" "tripped"
+check "  service.sh passes no count for such a boot" "$(grep -c '^ *\[ "\$booted" = 1 \] || _guard_count=$' "$HERE/module/service.sh")" "1"
+
 echo
 echo "probation after a re-arm or an install"
 probation() { fresh; echo 1 > "$NMDIR/bootcount"; : > "$NMDIR/probation"; }
@@ -75,6 +88,8 @@ probation; boot late; boot foreground
 check "a reboot during the late pass of a probation boot does not park" "$(tripped)" "armed"
 probation; boot late; boot late; boot late
 check "  but a late pass that fails twice still does" "$(tripped)" "tripped"
+probation; boot unlock; boot foreground
+check "nor does one during the pass after the unlock" "$(tripped)" "armed"
 probation; boot hung; boot foreground
 check "a probation boot that never completes keeps its count" "$(tripped)" "tripped"
 fresh; boot hung; boot hung; boot hung

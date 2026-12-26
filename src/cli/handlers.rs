@@ -100,7 +100,12 @@ fn still_covered_by(entries: &[String], installed: &[(String, u32)], id: u32) ->
     // Some(reason) means "keep this one hidden". If we cannot tell whether the DenyList is
     // followed, keeping it is the safe answer -- the alternative is un-hiding on a guess.
     if blocklist::follow_ksu_denylist().unwrap_or(true)
-        && blocklist::ksu_umounts_app(id) == Some(true)
+        && blocklist::ksu_umounts_app(id).unwrap_or_else(|| {
+            // No answer: what the DenyList covered when it was last read still counts.
+            blocklist::cache_read()
+                .iter()
+                .any(|(k, v)| appid(*v) == id && blocklist::ksu_pkg(k).is_some())
+        })
     {
         return Some("the KernelSU DenyList".to_string());
     }
@@ -631,10 +636,14 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         if rep.failed == 0 {
             blocklist::cache_replace(&desired);
         } else {
+            // Apps hidden just now still get their row, or no later pass could un-hide them.
+            if let Some(merged) = mirror_merged(&cache, &desired) {
+                blocklist::cache_replace(&merged);
+            }
             eprintln!(
-                "nomount: {} hide-list entr(ies) could not be applied, so the resolved-appid \
-                 mirror is left as it was - rewriting it now would lose the record of an appid \
-                 the kernel is still hiding",
+                "nomount: {} hide-list entr(ies) could not be applied, so nothing is dropped \
+                 from the resolved-appid mirror - that would lose the record of an appid the \
+                 kernel is still hiding",
                 rep.failed
             );
         }

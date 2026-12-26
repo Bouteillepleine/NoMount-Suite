@@ -666,7 +666,6 @@
     "Picked by default: known detectors and apps that look for a root manager. Apps that merely request superuser are left unpicked - those are usually your own root tools, and hiding shows them the stock tree instead of your module content.":
       "默认选中：已知检测器以及会查找 root 管理器的应用。仅请求超级用户权限的应用不会被选中 - 它们通常是你自己的 root 工具，隐藏后它们会看到原厂目录树，而不是你的模块内容。",
     "Applied, but the hide list could not be read back, so this cannot confirm which": "已应用，但无法读回隐藏列表，因此无法确认具体是哪些",
-    "The hide run did not finish; counts below may be partial": "隐藏操作没有完成；下面的计数可能不完整",
     "Added": "已添加",
 
     "engine ...": "引擎 ...",
@@ -922,6 +921,8 @@
   P(/^(\d+) name\(s\) rejected by the name check$/, "$1 个名称未通过名称检查");
   P(/^(\d+) hidden, (\d+) failed(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
     "已隐藏 " + a + " 个，失败 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
+  P(/^The hide run did not finish: (\d+) hidden, (\d+) not(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
+    "隐藏操作没有完成：已隐藏 " + a + " 个，未隐藏 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
   P(/^(\d+) app\(s\) hidden$/, "已隐藏 $1 个应用");
   P(/^(.+) unhidden$/, "$1 已取消隐藏");
   P(/^Something went wrong reading the device\. Press refresh to try again\. ?(.*)$/, (m, a) => "读取设备时出错。请按刷新重试。" + a);

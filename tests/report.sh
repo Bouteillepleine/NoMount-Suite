@@ -117,6 +117,7 @@ report; check "a broken row in the app list: boot.log stays out" "$? $(has boot.
 cp "$R/keep" "$R/data/system/packages.list"
 cp "$R/cmd/dumpsys" "$R/keep"; fake dumpsys 'exit 1'
 report; check "no account names: boot.log stays out" "$? $(has boot.log)" "0 no"
+check "  and so do the crash messages" "$(has incident.log) $(has incident.prev) $(has guard.history)" "no no no"
 fake dumpsys "echo \"*** SERVICE 'account' DUMP TIMEOUT (10000ms) EXPIRED ***\""
 report; check "  nor when that list was cut short" "$? $(has boot.log)" "0 no"
 cp "$R/keep" "$R/cmd/dumpsys"
