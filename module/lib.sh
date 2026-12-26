@@ -817,6 +817,20 @@ nm_guard_late_release() {
     nm_lastgood_write
 }
 
+# A pass after the unlock comes after the release: it counts the boot again while it runs.
+# $1 = this boot's count, empty to leave the count alone; the rest is the pass.
+nm_guard_pass() {
+    _gpc=$1; shift
+    case "$_gpc" in
+        ''|*[!0-9]*|0) unset _gpc; "$@"; return ;;
+    esac
+    echo "$_gpc" > "$NMDIR/bootcount"; nm_stage after-unlock; sync 2>/dev/null
+    "$@"
+    nm_guard_count_clear
+    nm_stage finished
+    unset _gpc
+}
+
 # sys.system_server.start_count counts every start since the KERNEL booted, and a manager
 # "soft reboot" (ksud soft-reboot: stop, the boot scripts, start) keeps it, so three of them
 # read as a crash loop. Recorded before zygote; $1 = the start count read then.

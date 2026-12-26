@@ -128,6 +128,8 @@ fn gather(asked: &Path, as_pkg: Option<&str>) -> Result<Facts> {
                 let mut scope = String::new();
                 if r.uid_end != 0 {
                     scope.push_str(&format!(", only to uids {}-{}", r.uid, r.uid_end));
+                } else if r.uid != 0 {
+                    scope.push_str(&format!(", only to appid {}", r.uid % crate::blocklist::PER_USER_RANGE));
                 }
                 if !r.deny.is_empty() {
                     let d: Vec<String> = r.deny.iter().map(u32::to_string).collect();
@@ -238,7 +240,7 @@ fn lines(f: &Facts) -> Vec<(&'static str, String)> {
         "live",
         match &f.live {
             None => "unknown - the engine could not be read".to_string(),
-            Some(v) if v.is_empty() && matches!(f.bound_from, Ok(None)) => {
+            Some(v) if v.is_empty() && matches!(f.bound_from, Ok(None)) && f.under_whiteout.is_empty() => {
                 "not in the engine's rule table: apps see stock".to_string()
             }
             Some(v) if v.is_empty() => "not in the engine's rule table".to_string(),

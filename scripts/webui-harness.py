@@ -83,8 +83,9 @@ COMMANDS = {
     # command is a fixture the page itself could never have produced.
     "stealth": 'export PATH=/system/bin:/system/xbin:/vendor/bin; '
                'q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; '
-               'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat '
-               '| grep -q ENABLED && echo 1 || echo 0)"; '
+               'fl=$(/data/adb/ksud feature list 2>/dev/null) || fl=; '
+               'case "$fl" in "") sc="?";; *) sc=$(echo "$fl" | grep su_compat '
+               '| grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; '
                'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; '
                'q fp "getprop ro.build.fingerprint"; '
                'q se "getenforce"; '

@@ -469,6 +469,7 @@ pub fn run() -> Result<()> {
         && all_read
         && props.is_some()
         && accounts.is_some();
+    let accounts_read = accounts.is_some();
     let mut filter = Filter::new(&packages, &hide);
     if !complete {
         filter.every_uid = true;
@@ -516,7 +517,9 @@ pub fn run() -> Result<()> {
         if c || c2 {
             cut.push(format!("{name}: the first {MAX_FILE} bytes"));
         }
-        if filter.still_names(&body) {
+        // A crash message is free text, and nobody can say which word in it is an account name.
+        let crash = matches!(name.as_str(), "incident.log" | "incident.prev" | "guard.history");
+        if filter.still_names(&body) || (crash && !accounts_read) {
             left_out.push(name);
         } else {
             kept.push((name, body.into_bytes()));

@@ -64,7 +64,9 @@ fn app_entry(e: &str) -> bool {
 
 fn conf_line(name: &str, e: &str) -> bool {
     let Some((k, v)) = e.split_once('=') else { return false };
-    let v = v.trim().trim_matches(['"', '\'']);
+    let v = v.trim();
+    // uidhide.conf is read as written, quotes included.
+    let v = if name == "uidhide.conf" { v } else { v.trim_matches(['"', '\'']) };
     match (name, k.trim()) {
         ("uidhide.conf", "hide_isolated") => matches!(v, "0" | "1" | "2" | "3"),
         ("uidhide.conf", "follow_ksu_denylist") => {
@@ -85,7 +87,13 @@ fn check_values(name: &str, body: &str) -> Result<()> {
     if name == "absorb.conf" && crate::absorb::parse_auto(body).is_none() {
         bail!("'{name}' holds neither on nor off");
     }
-    for e in crate::statefile::list_entries(body) {
+    // Its readers take no comment after a value.
+    let entries: Vec<&str> = if name == "uidhide.conf" {
+        body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    } else {
+        crate::statefile::list_entries(body)
+    };
+    for e in entries {
         let ok = match name {
             "uidhide" | "uidconceal" | "apkscope" => app_entry(e),
             "uidhide.conf" | "spoof.conf" => conf_line(name, e),
@@ -96,7 +104,7 @@ fn check_values(name: &str, body: &str) -> Result<()> {
             "ghostpaths" => (e.starts_with('/') || e.starts_with('@')) && crate::ghost::ghost_rule_ok(e),
             "public.txt" => {
                 let e = e.split('#').next().unwrap_or_default().trim();
-                e.is_empty() || crate::public::normalise(e).is_some()
+                e.is_empty() || crate::public::normalise(e).as_deref() == Some(e)
             }
             "absorb-skip.txt" => e == "/" || crate::modskip::valid_id(e) || crate::public::normalise(e).is_some(),
             "blocklist" => crate::modskip::valid_id(e) || app_entry(e),
@@ -295,7 +303,14 @@ pub fn run_import(file: &str, dry_run: bool, force: bool) -> Result<()> {
              --force. Nothing was written."
         );
     }
-    let low = below_app_range(&files, &installed.unwrap_or_default(), uidhide_exists);
+    // With uidhide going away, the old list already on this phone is the one that is read.
+    let mut judged = files.clone();
+    if unset.contains(&"uidhide") && !unset.contains(&"blocklist") && !files.iter().any(|(n, _)| n == "blocklist") {
+        if let Ok(old) = fs::read_to_string(Path::new(DIR).join("blocklist")) {
+            judged.push(("blocklist".into(), old));
+        }
+    }
+    let low = below_app_range(&judged, &installed.unwrap_or_default(), uidhide_exists);
     if !low.is_empty() && !force {
         let which = if crate::blocklist::redact_hide_list() { format!("{} entr(ies)", low.len()) } else { low.join(", ") };
         bail!(
@@ -445,6 +460,9 @@ mod tests {
             ("uidhide", "com.a\u{1b}[2J\n"),
             ("uidhide.conf", "hide_isolated=9\n"),
             ("uidhide.conf", "other=1\n"),
+            ("uidhide.conf", "hide_isolated=\"2\"\n"),
+            ("uidhide.conf", "follow_ksu_denylist=1 # mine\n"),
+            ("public.txt", "/system//etc/hosts\n"),
             ("spoof.conf", "fix_shell_tmp=$(reboot)\n"),
             ("whiteouts.txt", "/system\n"),
             ("whiteouts.txt", "/system/../data/x\n"),

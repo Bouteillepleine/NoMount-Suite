@@ -270,6 +270,7 @@ const SAMPLES = [
   'Check this · WARN',
   '2 hidden, 1 failed',
   '3 app(s) hidden',
+  'The hide run did not finish: 2 hidden, 1 not',
   'engine 1.36.14, this Suite has 1.36.15',
   'engine v36 · 1.36.14 · in kernel',
 ];

@@ -764,35 +764,27 @@
     // ";"-separated list, so picks 2..N ran without NM_BIN set at all.
     const r = await exec(`export NM_BIN=${shq(nmClient)}; ` +
                picks.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
-    const after = await nm("uid list");
+    const listed = await liveHides();
     // Correctness here rests entirely on reading the list back. If THAT failed, every
     // pick counts as failed and the toast says "0 hidden, N failed" -- when the blocks
     // may all have landed. Say what is actually known instead.
-    if (after.errno !== 0) {
+    if (!listed) {
       done();
       refreshBlocked();
       toast("Applied, but the hide list could not be read back, so this cannot confirm which", "bad");
       return;
     }
-    if (r.errno !== 0) {
-      // A timeout here means the run was cut off mid-list, so the readback below is a
-      // sample of a half-finished pass rather than a result.
-      toast("The hide run did not finish; counts below may be partial", "bad");
-    }
-    const listed = {};
-    (after.stdout || "").split("\n").forEach(function (l) {
-      const n = (l.split("\t")[0] || "").trim();
-      if (n) listed[n] = 1;
-    });
     let ok = 0, bad = 0;
     picks.forEach(function (p) {
-      if (listed[p]) { ok++; US.delete(p); } else bad++;
+      if (listed.has(p)) { ok++; US.delete(p); } else bad++;
     });
     done();
     usRender();
     refreshBlocked();
     const tail = skipped ? `, ${skipped} rejected by the name check` : "";
-    toast(bad || skipped ? `${ok} hidden, ${bad} failed${tail}` : `${ok} app(s) hidden`,
+    // Not 0 means the run was cut off mid-list, so the counts are of a half-finished pass.
+    if (r.errno !== 0) toast(`The hide run did not finish: ${ok} hidden, ${bad} not${tail}`, "bad");
+    else toast(bad || skipped ? `${ok} hidden, ${bad} failed${tail}` : `${ok} app(s) hidden`,
           bad || skipped ? "bad" : "ok");
     refreshKsuSource();
     offerRestart(justHidden(r.stdout).filter(function (p) { return picks.indexOf(p) >= 0; }));

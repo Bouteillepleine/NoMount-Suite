@@ -174,9 +174,12 @@ if [ -x "$_nm" ]; then
         # Kernel code outside the guard: if the insmod takes the kernel down, the next boot
         # finds this marker and parks (lib.sh nm_lkm_boot_load).
         mkdir -p /data/adb/nomount
-        echo "build ${_zb:-unknown} on $(uname -r)" > /data/adb/nomount/.install-insmod 2>/dev/null
-        sync 2>/dev/null
-        nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
+        if echo "build ${_zb:-unknown} on $(uname -r)" > /data/adb/nomount/.install-insmod 2>/dev/null; then
+            sync 2>/dev/null
+            nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
+        else
+            _lskip=nowrite
+        fi
         rm -f /data/adb/nomount/.install-insmod 2>/dev/null
         if [ "$_lrc" = 0 ] || [ "$_lrc" = 2 ]; then
             nm_lkm_prune "$MODPATH/lkm"
@@ -264,6 +267,10 @@ if [ -x "$_nm" ]; then
         elif [ "$_lskip" = recovery ] && [ "$_bundled" = 1 ]; then
             ui_print "! Installed from recovery: the engine module loads at the"
             ui_print "! next normal boot, not into the recovery kernel."
+        elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+            ui_print "! /data/adb/nomount cannot be written (storage full?), so the"
+            ui_print "! engine module was NOT tried now. The kernel is not"
+            ui_print "! implicated."
         elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
             ui_print "! This installer runs under the manager app's seccomp"
             ui_print "! filter, which blocks loading a kernel module, so the"
@@ -448,6 +455,8 @@ elif [ "$_denied" = 1 ]; then
     ui_print "  the kernel is the wrong move - the socket was refused, not absent."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = disabled ]; then
     ui_print "- next step: clear the disable flag (see above), then reboot."
+elif [ "$_eng" != 1 ] && [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+    ui_print "- next step: free some storage, then reboot. The boot tries the engine module."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
     ui_print "- next step: reboot. The boot loads the engine module outside the"
     ui_print "  manager's seccomp filter."
@@ -482,6 +491,9 @@ if [ "$_eng" != 1 ]; then
     elif [ "$_booted" != "1" ]; then
         ui_print "! INSTALLED - engine state UNKNOWN (no running kernel to"
         ui_print "! ask). Reboot and re-check before relying on it."
+    elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+        ui_print "! INSTALLED - the engine module was not tried: /data could"
+        ui_print "! not be written. See the next step above."
     elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
         ui_print "! INSTALLED - the engine module loads at the next boot,"
         ui_print "! not now: the manager's seccomp filter blocks it here."

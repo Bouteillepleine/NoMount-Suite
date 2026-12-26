@@ -140,7 +140,7 @@ pub fn resolve_appid_list_in(spec: &str, installed: &[(String, u32)]) -> Result<
                     appid(n)
                 );
             }
-            out.push(n);
+            out.push(appid(n));
             continue;
         }
         let hits = expand(e, installed)?;
@@ -376,7 +376,8 @@ fn load(migrate: bool) -> Result<Vec<String>> {
             // report still sees the real hide list without changing anything.
             return match fs::read_to_string(LEGACY_PATH) {
                 Ok(legacy) => Ok(parse_blocklist(&legacy).into_iter().filter(|e| legacy_app(e)).collect()),
-                Err(_) => Ok(Vec::new()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(e) => Err(e).with_context(|| format!("read {LEGACY_PATH}")),
             };
         }
         Err(e) => return Err(e).context("read hide list"),

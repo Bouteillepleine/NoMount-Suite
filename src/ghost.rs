@@ -25,6 +25,8 @@ pub struct Summary {
     /// alone rather than replaced with a set we could not build. Stale, still hiding.
     pub extra_unreadable: bool,
     pub conceal_unreadable: bool,
+    /// Entries the kernel should no longer hold, and still may.
+    pub stale_left: bool,
     /// ghostpaths entries whose name an app still reads in a listing of the folder.
     pub still_listed: Vec<String>,
 }
@@ -35,6 +37,16 @@ impl Summary {
     }
 
     fn warning(&self) -> Option<String> {
+        const STALE: &str = "the kernel would not take a table update, so it may still hold old \
+                             entries - the next sync tries again";
+        match (self.stale_left, self.main_warning()) {
+            (true, Some(w)) => Some(format!("{w}; {STALE}")),
+            (true, None) => Some(format!("\u{26a0} ghost cloak: {STALE}")),
+            (false, w) => w,
+        }
+    }
+
+    fn main_warning(&self) -> Option<String> {
         if self.cloak_unknown {
             return Some(
                 "\u{26a0} ghost cloak: nm would not answer, so whether this kernel has the \
@@ -695,7 +707,7 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
         }
     }
     if want.is_empty() {
-        let _ = nm.ghost_ctl(&format!("{kind}-"));
+        out.stale_left |= nm.ghost_ctl(&format!("{kind}-")).is_err();
         return;
     }
     // The guards ask the engine who is hidden (nm_uid_blocked), so a uid table that ran out
@@ -703,7 +715,7 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
     if kind == 'u' && engine_keeps(&want).len() > GH_MAX_UIDS {
         if live.is_none_or(|l| l.lines().filter(|l| l.starts_with("u ")).count() < GH_MAX_UIDS) {
             let first = engine_keeps(&want)[..GH_MAX_UIDS].join("\n");
-            let _ = nm.ghost_ctl(&format!("u={first}"));
+            out.stale_left |= nm.ghost_ctl(&format!("u={first}")).is_err();
         }
         bump(out, kind, want.len());
         return;
@@ -736,7 +748,10 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
     }
     // Stale entries go last. An unreadable table leaves them in place: over-hiding until
     // the next sync, never under-hiding.
-    let Ok(live) = nm.ghost_list() else { return };
+    let Ok(live) = nm.ghost_list() else {
+        out.stale_left = true;
+        return;
+    };
     let stale: Vec<&str> = live
         .lines()
         .filter_map(|l| l.strip_prefix(prefix.as_str()))
@@ -744,7 +759,7 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
         .filter(|e| !e.is_empty() && !seen.contains(e))
         .collect();
     for part in chunks(&stale) {
-        let _ = nm.ghost_ctl(&format!("{kind}~{part}"));
+        out.stale_left |= nm.ghost_ctl(&format!("{kind}~{part}")).is_err();
     }
 }
 
@@ -1405,5 +1420,8 @@ not-a-path -> /q
         assert!(w.contains("2 of 9 path(s) and 1 of 2 uid(s)"), "{w}");
 
         assert!(Summary::default().warning().is_none(), "a clean sync says nothing");
+        let both = Summary { stale_left: true, conceal_unreadable: true, ..Summary::default() };
+        let w = both.warning().unwrap();
+        assert!(w.contains("uidconceal") && w.contains("old entries"), "{w}");
     }
 }
