@@ -24,6 +24,11 @@ endif
 
 ccflags-y += -I$(src) -I$(src)/../hookless/src
 
+# NM_KMI_GEN=<n> stamps the KMI generation, which module/lkm-load.sh checks on 6.18.
+ifneq ($(NM_KMI_GEN),)
+ccflags-y += -DNM_KMI_GEN=$(NM_KMI_GEN)
+endif
+
 # NM_OVL_SRC=<kernel source>/fs lets the out-of-tree build find overlayfs/ovl_entry.h, so
 # a synthesized overlay directory takes its number from the overlay's own counter as it does
 # in tree. CI points it at the DDK image's source for the KMI. Not -I$(srctree)/fs blindly:

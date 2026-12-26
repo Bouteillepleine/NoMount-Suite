@@ -48,49 +48,67 @@
       REFRESH_AGAIN = false;
     }
   }
+  // This page's own `nm v` failing says only that THIS page could not ask: refreshStatus
+  // tells an absent engine from a denied socket, so the header waits for it.
+  // A new report repaints it too: that is where the engine's source comes from.
+  let VERSIONS = null;
+  function paintVersions() {
+    if (!VERSIONS) return;
+    const { ev, pv, staged, suiteId, prof } = VERSIONS;
+    const eng = ev ? "engine v" + ev.proto
+      : ENGINE_STATE === "absent" ? "engine offline"
+      : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
+      : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
+    const builtin = !!ev && ENGINE_SRC === "builtin";
+    const src = builtin ? " · in kernel" : ev && ENGINE_SRC === "module" ? " · as module" : "";
+    const engFull = (ev && ev.build ? eng + " (" + ev.build + ")" : eng) + src;
+    // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
+    $("hdreng").textContent = (ev && ev.build ? eng + " · " + ev.build : eng) + src;
+    const he = $("hdreng"), tip = builtin
+      ? "The Suite uses the engine in your kernel. No need to reinstall it for this kernel." : "";
+    he.classList.toggle("tip", !!tip);
+    if (tip) { he.title = tip; he.tabIndex = 0; he.setAttribute("role", "button"); }
+    else ["title", "tabindex", "role"].forEach(function (a) { he.removeAttribute(a); });
+    $("ver").title = staged
+      ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
+      : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine runs in the kernel, the Suite is this module.";
+    $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
+      (staged ? " · " + pv + " staged, reboot to activate" : "");
+  }
   async function refreshPass() {
     RULES = null;
     PLAN_BY_MODULE = null;
     STEALTH_PROBE = null;
     forgetAbsorbScan();
-    await loadCheckCache();
-    const ev = await engineVersion();
     // A pending update lives in modules_update and swaps in on the next reboot; its presence IS
     // the signal, including a same-version reinstall carrying new code. This used to read the
     // LIVE module.prop, whose version package.sh stamps from the same value as SUITE_VERSION,
     // so the two could never differ and the indicator was permanently off.
-    const pv = (await exec(
-      "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null"
-    )).stdout.trim();
+    const [ev, pr] = await Promise.all([engineVersion(), exec(
+      "/system/bin/sed -n 's/^version=//p' /data/adb/modules_update/meta-nomount/module.prop 2>/dev/null", READ
+    ), loadCheckCache()]);
+    const pv = pr.stdout.trim();
     const staged = !!pv;
     $("ver").textContent = SUITE_VERSION;
     $("vstage").hidden = !staged;
     const suiteId = SUITE_VERSION + (SUITE_COMMIT && SUITE_COMMIT !== "dev" ? " (" + SUITE_COMMIT + ")" : "");
     const prof = (SUITE_PROFILE && SUITE_PROFILE !== "release") ? " · " + SUITE_PROFILE + " build" : "";
-    // This page's own `nm v` failing says only that THIS page could not ask: refreshStatus
-    // tells an absent engine from a denied socket, so the header waits for it.
-    const paintVersions = function () {
-      const eng = ev ? "engine v" + ev.proto
-        : ENGINE_STATE === "absent" ? "engine offline"
-        : ENGINE_STATE === "live" || ENGINE_STATE === "refused" ? "engine version unreadable"
-        : ENGINE_STATE === null ? "engine ..." : "engine unreachable from this page";
-      const engFull = ev && ev.build ? eng + " (" + ev.build + ")" : eng;
-      // The build, not just the protocol: v1.3.217 made it the thing that tells kernels apart.
-      $("hdreng").textContent = ev && ev.build ? eng + " · " + ev.build : eng;
-      $("ver").title = staged
-        ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
-        : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine is in the kernel, the Suite is this module.";
-      $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
-        (staged ? " · " + pv + " staged, reboot to activate" : "");
-    };
+    VERSIONS = { ev: ev, pv: pv, staged: staged, suiteId: suiteId, prof: prof };
     paintVersions();
-    await Promise.all([refreshStatus(), refreshDevice(), refreshStealth(), refreshGuard(),
-                       refreshAbsorb(),
-                       refreshModules(), refreshFiles(), refreshRuleSummary(),
-                       refreshIncident(), refreshBlocked(), refreshIsolated(),
-                       refreshKsuSource(),
-                       $("wobody").classList.contains("u-hide") ? woChipOnly() : refreshWhiteouts(),
-                       $("pubbody").classList.contains("u-hide") ? pubChipOnly() : refreshPublic()]);
+    // nm() asks for this first: known now, no other tab's command gets in front.
+    await bin();
+    const reads = {
+      status: [refreshStatus, refreshStealth],
+      hiding: [refreshBlocked, refreshIsolated, refreshKsuSource,
+               $("wobody").classList.contains("u-hide") ? woChipOnly : refreshWhiteouts,
+               $("pubbody").classList.contains("u-hide") ? pubChipOnly : refreshPublic],
+      rules: [refreshModules, refreshFiles, refreshRuleSummary, refreshAbsorb],
+      diag: [refreshDevice, refreshGuard, refreshIncident, refreshReports],
+    };
+    // Commands run in the order asked, so the tab in view goes first.
+    const cur = (document.querySelector(".tab.on") || {}).id;
+    const order = Object.keys(reads).sort(function (a, b) { return (cur === "tab-" + b) - (cur === "tab-" + a); });
+    await Promise.all(order.flatMap(function (t) { return reads[t].map(function (f) { return f(); }); }));
     await refreshRebootNotice();
     if (!ev) paintVersions();
     if (rulesShown) loadRules();
@@ -129,6 +147,8 @@
     togglePublic: (el) => togglePublic(el),
     pubAdd: (el) => pubAdd(el),
     pubDel: (el) => pubDel(el),
+    setModule: (el, ev, arg) => setModule(el, arg),
+    setTakeover: (el, ev, arg) => setTakeover(el, arg),
     runFix: (el, ev, arg) => runFix(el, ev, arg),
     abScan: (el) => abScan(el),
     abAbsorb: (el) => abAbsorb(el),
@@ -137,18 +157,31 @@
     runVerify: (el) => runVerify(el),
     runSnapshot: (el) => runSnapshot(el),
     runExport: (el) => runExport(el),
+    backupSettings: (el) => backupSettings(el),
+    restoreList: (el) => restoreList(el),
+    restorePick: (el, ev, arg) => restorePick(el, arg),
+    restoreApply: (el) => restoreApply(el),
+    restoreCancel: () => { restoreClose(); },
+    copyBackup: (el) => copyBackup(el),
+    deleteCopy: (el, ev, arg) => deleteCopy(el, arg),
     copyReport: (el) => copyReport(el),
+    reportProblem: (el) => reportProblem(el),
+    deleteReport: (el, ev, arg) => deleteReport(el, arg),
     reloadRules: (el) => reloadRules(el),
     clearRules: (el) => clearRules(el),
     clearIncident: (el) => clearIncident(el),
     copyIncident: (el) => copyIncident(el),
     rearm: (el) => rearm(el),
+    turnOff: (el, ev, arg) => turnOff(el, arg),
+    pauseSuite: (el) => pauseSuite(el),
+    resumeSuite: (el) => resumeSuite(el),
     rebootDevice: (el) => rebootDevice(el),
     showBootLog: (el) => showBootLog(el),
     copyBootLog: (el) => copyBootLog(el),
     renderFilesFull: () => renderFilesFull(),
     filterRules: () => filterRules(),
     pkgFilter: () => pkgFilter(),
+    pkgType: () => pkgType(),
     pkgBlur: () => pkgBlur(),
     pkgKey: (el, ev) => pkgKey(ev),
     refreshAllSafe: (el) => { refreshAll(el).catch(refreshFailed); },

@@ -91,7 +91,7 @@ printf '%s\n' "$PKGS" | tr '\n' '\0' | xargs -0 $XARGS_P -n1 sh -c '
     exit 0
 ' _ > "$CACHE.raw" 2>/dev/null
 _xrc=$?
-sort -u "$CACHE.raw" > "$CACHE.tmp" 2>/dev/null
+sort -u "$CACHE.raw" > "$CACHE.tmp" 2>/dev/null || [ "$_xrc" -ne 0 ] || _xrc=1
 rm -f "$CACHE.raw"
 
 # The status of a pipeline is its LAST stage, and `sort` succeeds on a truncated
@@ -106,6 +106,6 @@ if [ "$_xrc" -ne 0 ]; then
     cat "$CACHE" 2>/dev/null
     exit 0
 fi
-mv -f "$CACHE.tmp" "$CACHE"
+mv -f "$CACHE.tmp" "$CACHE" || rm -f "$CACHE.tmp"
 
 cat "$CACHE"

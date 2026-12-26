@@ -99,10 +99,22 @@ now links one kernel from this directory alone.
 
 SUSFS and the engine go into the same kernel: all three builders above apply
 both, and that combination is what ships. They apply this patch first, at
-`--fuzz=0`, and SUSFS after it. SUSFS also patches `fs/proc/task_mmu.c`, so if
-you apply them the other way round, do not let this patch in with fuzz.
+`--fuzz=0`, and SUSFS after it. Both patch `show_map_vma()` in `fs/proc/task_mmu.c`, so
+one hunk conflicts in either order on 5.10 to 6.12:
 
-The reason, corrected by measurement. This used to say the risk was landing in
+- This patch first (what the builders do): SUSFS's own `show_map_vma()` hunk is rejected.
+  Run `scripts/susfs_patch_surgery.py` from
+  [`kernel_patches`](https://github.com/Bouteillepleine/kernel_patches) as
+  `susfs_patch_surgery.py <susfs patch> <kernel tree> fs/proc/task_mmu.c:3`, naming the
+  hunk a dry run rejects, before applying SUSFS.
+- SUSFS first: at `--fuzz=0` the hunk of this patch is rejected, and the kernel still
+  builds without it. Apply it with `--fuzz=1`, no more, then check that it landed:
+
+```sh
+sed -n '/^show_map_vma(/,/^}/p' fs/proc/task_mmu.c | grep vfs_map_meta_override
+```
+
+Why no more fuzz than that, corrected by measurement. This used to say the risk was landing in
 `show_smap()`, "whose dev/ino lines read the same". It does not: run
 `44936141801` counted the sites matching `ino = inode->i_ino;` in
 `fs/proc/task_mmu.c` on all ten kernels and found **exactly one** on every one

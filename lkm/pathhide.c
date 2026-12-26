@@ -18,13 +18,14 @@
 #include <linux/cred.h>
 #include <linux/uidgid.h>
 #include "pathhide.h"
+#include "nm_oot.h"
 
 #ifndef PH_PROC_NAME
 #define PH_PROC_NAME	"pathhide"
 #endif
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
-#define PH_FILE_PATH(f)		file_user_path(f)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+#define PH_FILE_PATH(f)		nm_file_user_path(f)
 #else
 #define PH_FILE_PATH(f)		(&(f)->f_path)
 #endif
@@ -44,6 +45,8 @@ static int  ph_nrules;
  */
 static DEFINE_SPINLOCK(ph_lock);
 
+/* A rule starting with '/' matches from the start of the path only: an app could plant it
+ * further in, in a file of its own, and see its own mapping vanish. */
 static bool ph_match_str(const char *path)
 {
 	unsigned long flags;
@@ -52,7 +55,8 @@ static bool ph_match_str(const char *path)
 
 	spin_lock_irqsave(&ph_lock, flags);
 	for (i = 0; i < ph_nrules; i++) {
-		if (strstr(path, ph_rules[i])) {
+		if (ph_rules[i][0] == '/' ? str_has_prefix(path, ph_rules[i]) :
+		    strstr(path, ph_rules[i]) != NULL) {
 			hit = true;
 			break;
 		}
@@ -117,7 +121,7 @@ bool pathhide_match_file(struct file *file)
 	if (!file)
 		return false;
 
-	/* file_user_path() on 6.7+, so an overlay mapping is matched on the path
+	/* The user path on 6.8+, so an overlay mapping is matched on the path
 	 * the reader sees rather than the backing one. A caller holding only a
 	 * path cannot make that distinction and does not try to. */
 	return pathhide_match_path(PH_FILE_PATH(file));

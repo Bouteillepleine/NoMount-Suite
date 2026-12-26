@@ -6,6 +6,7 @@
 #include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/file.h>
+#include <linux/namei.h>
 #include "nm_oot.h"
 
 #ifndef __nocfi
@@ -71,7 +72,7 @@ unsigned long nm_oot_lookup(const char *name)
     return addr;
 }
 
-#ifdef FMODE_FSNOTIFY_MASK
+#if defined(FMODE_FSNOTIFY_MASK) && !defined(__FMODE_NONOTIFY)
 static unsigned long nm_dont_fn, nm_alloc_fn, nm_vopen_fn;
 
 /* Not exported, so no indirect caller is promised: take a target only with a landing pad
@@ -84,7 +85,8 @@ static unsigned long nm_oot_callable(const char *name)
         u32 insn = *(u32 *)fn;
 
         if (insn != 0xd503245f && insn != 0xd50324df &&
-            insn != 0xd503233f && insn != 0xd503237f)
+            insn != 0xd503233f && insn != 0xd503237f &&
+            insn != 0xf800865e)
             fn = 0;
     }
 #endif
@@ -142,5 +144,30 @@ noinline __nocfi struct file *nm_oot_open_quiet(const struct path *p, int flags,
     if (!IS_ERR(f))
         file_set_fsnotify_mode(f, FMODE_NONOTIFY);
     return f;
+}
+#endif
+
+#ifdef NM_FMODE_AT_LOAD
+#define NM_FM(bit) ((__force fmode_t)(1U << (bit)))
+fmode_t nm_fm_nonotify = NM_FM(26), nm_fm_nonotify_mask = NM_FM(26), nm_fm_backing = NM_FM(25);
+
+/* An open copies its no-notify flag into f_mode and drops the other bits up there. */
+void nm_oot_fmode_init(void)
+{
+    struct path root;
+    struct file *f;
+
+    if (kern_path("/", 0, &root))
+        return;
+    f = dentry_open(&root, O_RDONLY | O_DIRECTORY | (__force int)NM_FM(25), current_cred());
+    path_put(&root);
+    if (IS_ERR(f))
+        return;
+    if (f->f_mode & NM_FM(25)) {
+        nm_fm_nonotify = NM_FM(25);
+        nm_fm_nonotify_mask = NM_FM(25) | NM_FM(26);
+        nm_fm_backing = NM_FM(24);
+    }
+    fput(f);
 }
 #endif

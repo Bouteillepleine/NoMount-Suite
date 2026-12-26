@@ -113,6 +113,15 @@ unsigned long nm_bl_decide(unsigned int slot, unsigned long *args)
 	return rd->orig;
 }
 
+/* Where a pointer to a function can be stored. Looked up once: before 6.1 each lookup walks
+ * every symbol. */
+static const char *const nm_bl_data_sym[3][2] = {
+	{ "__start_rodata", "__end_rodata" },
+	{ "_sdata", "_edata" },
+	{ "__bss_start", "__bss_stop" },
+};
+static unsigned long nm_bl_data[3][2];
+
 static int nm_bl_init(void)
 {
 	int i;
@@ -130,6 +139,10 @@ static int nm_bl_init(void)
 		}
 		nm_bl_hole[i][0] = lo;
 		nm_bl_hole[i][1] = hi;
+	}
+	for (i = 0; i < 3; i++) {
+		nm_bl_data[i][0] = nm_oot_lookup_opt(nm_bl_data_sym[i][0]);
+		nm_bl_data[i][1] = nm_oot_lookup_opt(nm_bl_data_sym[i][1]);
 	}
 	nm_bl_stext = nm_oot_lookup_opt("_stext");
 	nm_bl_etext = nm_oot_lookup_opt("_etext");
@@ -204,9 +217,9 @@ static int nm_bl_ref(unsigned long pc, u32 insn, unsigned long target, unsigned 
 	return 0;
 }
 
-static bool nm_bl_stored(const char *lo, const char *hi, unsigned long target)
+static bool nm_bl_stored(int sec, unsigned long target)
 {
-	unsigned long a = lo ? nm_oot_lookup_opt(lo) : 0, b = hi ? nm_oot_lookup_opt(hi) : 0, end, p;
+	unsigned long a = nm_bl_data[sec][0], b = nm_bl_data[sec][1], end, p;
 
 	if (!a || b <= a)
 		return false;
@@ -244,7 +257,7 @@ static bool nm_bl_fn_start(unsigned long addr)
  * next indirect call's CFI check. */
 static bool nm_bl_cfi_word(unsigned long pc)
 {
-#if defined(CONFIG_CFI_CLANG) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+#if (defined(CONFIG_CFI_CLANG) || defined(CONFIG_CFI)) && LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 	unsigned long a;
 
 	for (a = pc + 4; a <= pc + 12 && a + 4 <= nm_bl_etext; a += 4) {
@@ -318,7 +331,10 @@ static bool nm_bl_loops_to(unsigned long fn, unsigned long size, unsigned long a
 static bool nm_bl_landing_ok(unsigned long fn)
 {
 #ifdef CONFIG_ARM64_BTI_KERNEL
-	return nm_bl_is_pad(le32_to_cpu(*(const __le32 *)fn));
+	u32 insn = le32_to_cpu(*(const __le32 *)fn);
+
+	/* str x30, [x18], #8: what paciasp is patched to on a CPU without PAC */
+	return nm_bl_is_pad(insn) || insn == 0xf800865e;
 #else
 	return true;
 #endif
@@ -383,9 +399,7 @@ static int nm_bl_scan(struct nm_rd *rd, unsigned long thunk, struct nm_bl_rec *r
 		*why = "the original has no landing pad for the trampoline's br";
 		return -EPERM;
 	}
-	if (nm_bl_stored("__start_rodata", "__end_rodata", target) ||
-	    nm_bl_stored("_sdata", "_edata", target) ||
-	    nm_bl_stored("__bss_start", "__bss_stop", target)) {
+	if (nm_bl_stored(0, target) || nm_bl_stored(1, target) || nm_bl_stored(2, target)) {
 		*why = "a pointer to it is stored in kernel data";
 		return -EADDRINUSE;
 	}

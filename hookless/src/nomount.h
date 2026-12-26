@@ -64,7 +64,14 @@ static __always_inline bool nm_uid_is_isolated(unsigned int uid)
 #include <linux/jump_label.h>
 #include <linux/exportfs.h>
 
-#define NM_MODULE_VERSION "1.36.15"
+/* A macro through 6.12, an enum constant on 6.18, where #ifdef is false. */
+#if defined(DCACHE_DONTCACHE) || LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+#define NM_HAVE_DONTCACHE 1
+#else
+#define NM_HAVE_DONTCACHE 0
+#endif
+
+#define NM_MODULE_VERSION "1.36.17"
 
 #define NOMOUNT_VERSION    36
 #define NOMOUNT_HASH_BITS  12
@@ -275,6 +282,7 @@ struct nomount_child_node {
 };
 
 struct nm_rlist;
+struct nm_mlist;
 
 /* What a served stat of a hijacked directory is told, for one caller class. */
 struct nm_hsz {
@@ -310,6 +318,7 @@ struct nomount_dir_node {
     /* [hide-listed caller]: reused while nm_tree_seq still reads hsz.seq (engine-oracles-12). */
     seqlock_t hsz_lock;
     struct nm_hsz hsz[2];
+    struct nm_mlist *mlist[2];  /* same key; the pointers are swapped under hsz_lock */
     atomic_t refcount;
     struct rcu_head rcu;
     union {
@@ -414,6 +423,7 @@ struct nm_rule_info {
     u16 v_ctx_len;
     struct path r_path;
     struct nomount_dir_node *this_dir;
+    const void *dir_id;         /* this_dir for comparing only, still set after the put */
     u32 gen;
 };
 

@@ -240,6 +240,86 @@ check "the cached pick is NOT strict - it only loaded because something accepted
 	"$(echo "$STRICT_OF" | tr ' ' '\n' | grep -c '^nomount.ko=strict')" "0"
 
 echo
+echo "6.18 modules load on their own KMI generation only"
+
+# The real nm_lkm_insert and generation check, with uname, insmod and the probe stubbed.
+# The stamp glued to the bytes before it, as the linker can leave the first .modinfo entry.
+gen_ko() { mkdir -p "$(dirname "$1")"; printf 'vermagic=%s SMP\000%s\000' "$2" "${3:+x@nomount_gen=$3}" > "$1"; }
+gen_setup() {
+	rm -rf "$WORK/lkm" "$WORK/dev" "$WORK/gbin"; mkdir -p "$WORK/lkm" "$WORK/dev" "$WORK/gbin"
+	. "$HERE/module/lkm-load.sh"
+	GSAID="$WORK/gsaid"; : > "$GSAID"
+	gsay() { echo "$*" >> "$GSAID"; }
+	NM_LKM_SAY=gsay
+	NM_LKM_DEVICE_KO="$WORK/dev/nomount.ko"
+	NM_LKM_SYSMOD="$WORK/sysmod"; NM_LKM_NOMATCH=; NM_LKM_SOURCE=
+	NM_LKM_LOADER="$WORK/gbin/none"
+	GREL="$1"
+	uname() { echo "$GREL"; }
+	ksud() { return 1; }
+	: > "$WORK/gran"; rm -f "$WORK/gup"
+	insmod() { basename "$1" >> "$WORK/gran"; : > "$WORK/gup"; }
+	nm_lkm_probe() { [ -f "$WORK/gup" ]; }
+}
+gran() { tr '\n' ' ' < "$WORK/gran" | sed 's/ $//'; }
+G5=6.18.21-android17-5-g1234567-ab16881216-4k
+G6=6.18.39-android17-6-g1234567-ab17000000-4k
+both() { gen_ko "$WORK/lkm/nomount-android17-6.18-5.ko" 6.18.21 5; gen_ko "$WORK/lkm/nomount-android17-6.18-6.ko" 6.18.39 6; }
+
+gen_setup "$G5"; both; nm_lkm_load_best "$WORK/lkm"
+check "generation 5 loads its own module" "$(gran)" "nomount-android17-6.18-5.ko"
+check "  and the kept copy records the generation" "$(sed -n 's/^kmi=//p' "$WORK/dev/nomount.ko.bundled")" "android17-6.18-5"
+nm_lkm_prune "$WORK/lkm"
+check "  and the prune keeps both 6.18 modules" "$(ls "$WORK/lkm" | grep -c '6.18-[56].ko$')" "2"
+gen_setup "$G6"; both; nm_lkm_load_best "$WORK/lkm"
+check "generation 6 loads its own module" "$(gran)" "nomount-android17-6.18-6.ko"
+
+for f in dev/nomount.ko dev/nomount.ko.prev lkm/nomount.ko lkm/nomount-android17-6.18-5.ko; do
+	gen_setup "$G5"; gen_ko "$WORK/$f" 6.18.39 6; nm_lkm_load_best "$WORK/lkm"
+	check "$f of generation 6 is never inserted on 5" "$(gran)" ""
+	gen_setup "$G5"; gen_ko "$WORK/$f" 6.18.39; nm_lkm_load_best "$WORK/lkm"
+	check "  nor one with no generation stamp" "$(gran)" ""
+done
+gen_setup "$G6"
+gen_ko "$WORK/dev/nomount.ko" 6.18.21 5; printf 'kver=%s\nkmi=android17-6.18-5\nstrict=\n' "$G5" > "$WORK/dev/nomount.ko.bundled"
+both; nm_lkm_load_best "$WORK/lkm"
+check "after an OTA from 5 to 6 only the generation 6 module is inserted" "$(gran)" "nomount-android17-6.18-6.ko"
+gen_setup 6.18.60-android17-7-gabc-4k; both; nm_lkm_load_best "$WORK/lkm"
+check "a generation the zip lacks: nothing inserted, and it says so" "$(gran)/$NM_LKM_NOMATCH" "/generation"
+gen_setup 6.18.21-Custom; both; nm_lkm_load_best "$WORK/lkm"
+check "a kernel that names no generation: nothing inserted" "$(gran)/$NM_LKM_NOMATCH" "/generation"
+gen_setup 6.18.21-Custom; gen_ko "$WORK/dev/nomount.ko" 6.18.21-Custom; nm_lkm_load_best "$WORK/lkm"
+check "  except a module built for that exact kernel" "$(gran)" "nomount.ko"
+gen_setup 6.12.97-android16-7-gabc-4k; gen_ko "$WORK/lkm/nomount-android16-6.12.ko" 6.12.52; nm_lkm_load_best "$WORK/lkm"
+check "6.12 has one module for every generation" "$(gran)" "nomount-android16-6.12.ko"
+
+# The kept copy cannot be written, so the module directory caches the pick.
+gen_setup "$G5"; both; : > "$WORK/nodir"; NM_LKM_DEVICE_KO="$WORK/nodir/x/nomount.ko"
+nm_lkm_load_best "$WORK/lkm"; nm_lkm_prune "$WORK/lkm"
+check "with the kept copy unwritable, the pick is cached in the module" "$(ls "$WORK/lkm" | tr '\n' ' ')" \
+	"nomount-android17-6.18-5.ko nomount-android17-6.18-6.ko nomount.ko "
+for r in "$G6" "$G5"; do
+	GREL="$r"; : > "$WORK/gran"; rm -f "$WORK/gup"
+	nm_lkm_load_best "$WORK/lkm"; nm_lkm_prune "$WORK/lkm"
+	check "  and $(nm_lkm_kmi) loads its own after the kernel changes" "$(gran)" "nomount-$(nm_lkm_kmi).ko"
+done
+
+# customize.sh's word on the module a --lite update leaves in place.
+lite_says() {
+	(ui_print() { echo "$*"; }; MODPATH="$WORK/nolkm"; _bootcode=103222
+	: > "$NM_LKM_DEVICE_KO.bundled"
+	eval "$(sed -n '/^# A --lite build still loads/,/^fi$/p' "$HERE/module/customize.sh")") |
+		grep -oE 'still loads|will not load' | tr '\n' ' '
+}
+gen_setup "$G6"; gen_ko "$WORK/dev/nomount.ko" 6.18.39
+check "--lite over an unstamped 6.18 module says it will not load" "$(lite_says)" "will not load "
+gen_setup "$G6"; gen_ko "$WORK/dev/nomount.ko" 6.18.39 6
+check "  and over one of this generation, that it still loads" "$(lite_says)" "still loads "
+gen_setup 6.12.97-android16-7-gabc-4k; gen_ko "$WORK/dev/nomount.ko" 6.12.52
+check "  as on 6.12, which needs no stamp" "$(lite_says)" "still loads "
+unset -f uname insmod ksud
+
+echo
 echo "nm_lkm_insert honours strict"
 
 # The cases above stub nm_lkm_insert wholesale, so they prove WHICH path asks for
@@ -248,6 +328,8 @@ echo "nm_lkm_insert honours strict"
 insert_setup() {
 	rm -rf "$WORK/ins"; mkdir -p "$WORK/ins"
 	. "$HERE/module/lkm-load.sh"
+	# Not the host's: a 6.18 one refuses this unstamped module before any loader.
+	uname() { echo "6.12.69-android16-6-gdevice-4k"; }
 	NM_LKM_SAY=:
 	nm_lkm_probe() { return 1; }
 	NM_LKM_LOADER="$WORK/ins/loader"
@@ -524,6 +606,27 @@ check "an unmarked file that is not a NoMount LKM is never touched" \
 unset -f uname
 
 echo
+echo "where a responding engine runs"
+engine_source() {
+	(
+		. "$HERE/module/lkm-load.sh"
+		NM_LKM_STATE="$WORK/es"; NM_LKM_BOOT_ID="$WORK/es/boot_id"
+		nm_lkm_engine_source "$1"
+	)
+}
+mkdir -p "$WORK/es"; echo now > "$WORK/es/boot_id"; echo before > "$WORK/es/.lkm.boot"
+printf 'before\nnomount: guard maps armed\n' > "$WORK/es/lkm-guards"
+check "no stamp of this boot: built in" "$(engine_source 103222)" "builtin"
+check "no Suite installed yet: built in" "$(engine_source '')" "builtin"
+check "a Suite from before the stamp cannot tell" "$(engine_source 103218)" "unknown"
+echo now > "$WORK/es/.lkm.boot"
+check "stamped this boot: the module" "$(engine_source 103222)" "module"
+echo before > "$WORK/es/.lkm.boot"; printf 'now\n' > "$WORK/es/lkm-guards"
+check "loaded live by an installer this boot: the module" "$(engine_source 103222)" "module"
+rm -f "$WORK/es/boot_id"
+check "no boot id: unknown" "$(engine_source 103222)" "unknown"
+
+echo
 echo "the boot load runs the loaders once per boot"
 mkdir -p "$WORK/bl/nm" "$WORK/bl/mod"
 cat > "$WORK/bl/mod/lkm-load.sh" <<'EOF'
@@ -534,6 +637,7 @@ EOF
 bootload() {
 	(
 		. "$HERE/module/lib.sh"
+		sync() { :; }
 		NMDIR="$WORK/bl/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/bl/mod"
 		NM_BOOT_ID="$WORK/bl/boot_id"
 		nm_set_bin() { BIN=/bin/false; NM_BIN=/bin/false; }
@@ -556,9 +660,18 @@ BL_RC=1; export BL_RC
 bootload; bootload
 check "nothing went in: the second caller still tries" "$(calls)" "2"
 unset BL_RC
+sed -i 's/^nm_lkm_probe() .*/nm_lkm_probe() { return 0; }/' "$WORK/bl/mod/lkm-load.sh"
+rm -f "$WORK/bl/nm/calls" "$WORK/bl/nm/boot.log"
+NMLOG_TAG=post-fs-data bootload; NMLOG_TAG=metamount bootload
+check "an engine built into the kernel: no module is loaded" "$(calls)" "0"
+check "  and boot.log says so once" "$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log")" "1"
+rm -f "$WORK/bl/nm/boot.log"; cp "$WORK/bl/boot_id" "$WORK/bl/nm/.lkm.boot"
+NMLOG_TAG=post-fs-data bootload
+check "metamount.sh loaded the module first: not called built in" \
+	"$(grep -c 'engine: built into this kernel' "$WORK/bl/nm/boot.log" 2>/dev/null || true)" ""
 
 # The cards tell an LKM user whose module did not load to flash a kernel unless this answers.
-lkmzip() { ( . "$HERE/module/lib.sh"; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }
+lkmzip() { ( . "$HERE/module/lib.sh"; sync() { :; }; MODDIR="$WORK/zipv"; nm_lkm_zip && echo lkm || echo lite ); }
 mkdir -p "$WORK/zipv/lkm"
 check "a zip carrying engine modules is told apart for the cards" "$(lkmzip)" "lkm"
 rmdir "$WORK/zipv/lkm"
@@ -597,6 +710,7 @@ check "a module's engine build is read off the file" "$(nm_lkm_build_of "$WORK/i
 boot_load() {
 	(
 		. "$HERE/module/lib.sh"
+		sync() { :; }
 		NMDIR="$WORK/b/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/b/mod"; NM_BOOT_ID="$WORK/b/boot_id"
 		NM_LKM_DEVICE_KO="$NMDIR/nomount.ko"
 		getprop() { echo arm64-v8a; }

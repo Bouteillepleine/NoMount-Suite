@@ -112,7 +112,21 @@ static int mountinfo_has(const char *needle)
 	return hit;
 }
 
-int main(void)
+static int listed_now(uint64_t id)
+{
+	static uint64_t again[4096];
+	struct mnt_id_req req = { .size = MNT_ID_REQ_SIZE_VER0, .mnt_id = LSMT_ROOT };
+	long i, n = sys_listmount(&req, again, sizeof(again) / sizeof(again[0]), 0);
+
+	for (i = 0; i < n; i++)
+		if (again[i] == id)
+			return 1;
+	return n < 0;
+}
+
+/* statmount-probe [lowest-id highest-id]: root's own bounds, so the sweep below also covers a
+ * hidden mount newer or older than every one this uid is shown. */
+int main(int argc, char **argv)
 {
 	static uint64_t ids[4096];
 	struct mnt_id_req req = { .size = MNT_ID_REQ_SIZE_VER0, .mnt_id = LSMT_ROOT };
@@ -135,6 +149,10 @@ int main(void)
 		return 0;
 	}
 	printf("listmount: %ld mount(s) in this namespace\n", n);
+	if (n == (long)(sizeof(ids) / sizeof(ids[0]))) {
+		printf("verdict: unmeasured\n");
+		return 0;
+	}
 
 	for (i = 0; i < n; i++) {
 		struct mnt_id_req s = {
@@ -146,6 +164,11 @@ int main(void)
 		long r = sys_statmount(&s, sm, bufsz, 0);
 
 		if (r < 0) {
+			int e = errno;
+
+			if (e == ENOENT && !listed_now(ids[i]))
+				continue;	/* unmounted since the list was taken */
+			errno = e;
 			/* Only worth a line when listmount offered the id and statmount
 			 * then denied it: that pairing is itself the contradiction. */
 			printf("  id %llu: listmount listed it, statmount says %s\n",
@@ -153,9 +176,9 @@ int main(void)
 			contradictions++;
 			continue;
 		}
-		root  = sm->mnt_root  ? sm->str + sm->mnt_root  : "";
-		point = sm->mnt_point ? sm->str + sm->mnt_point : "";
-		fst   = sm->fs_type   ? sm->str + sm->fs_type   : "";
+		root  = sm->mask & SM_MNT_ROOT  ? sm->str + sm->mnt_root  : "";
+		point = sm->mask & SM_MNT_POINT ? sm->str + sm->mnt_point : "";
+		fst   = sm->mask & SM_FS_TYPE   ? sm->str + sm->fs_type   : "";
 
 		if (names_a_module(root) || names_a_module(point)) {
 			int mi = mountinfo_has(names_a_module(root) ? root : point);
@@ -183,6 +206,14 @@ int main(void)
 		for (i = 0; i < n; i++) {
 			lo = ids[i] < lo ? ids[i] : lo;
 			hi = ids[i] > hi ? ids[i] : hi;
+		}
+		if (n)
+			printf("ids: %llu %llu\n", (unsigned long long)lo, (unsigned long long)hi);
+		if (n && argc == 3) {
+			uint64_t rlo = strtoull(argv[1], NULL, 10), rhi = strtoull(argv[2], NULL, 10);
+
+			lo = rlo < lo ? rlo : lo;
+			hi = rhi > hi ? rhi : hi;
 		}
 		if (n && hi - lo > 4000000) {
 			printf("sweep: id range %llu too wide, not swept\n", (unsigned long long)(hi - lo));

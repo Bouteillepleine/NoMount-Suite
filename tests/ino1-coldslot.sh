@@ -21,20 +21,23 @@ P=${P:-/odm/etc/camera}
 N=${N:-12}
 PAY=/data/adb/nomount/ino1-payload
 T=/data/local/tmp/ino1c
+# The boot and device of the last run: the engine keeps a device's slot after its rules go.
+RAN=/data/local/tmp/ino1c.ran
+ADDED=0 MADE=0
 rm -rf $T; mkdir -p $T
 
 [ -x "$NM" ] || { echo "fatal: no nomount at $NM"; exit 1; }
 [ -d "$P" ] || { echo "fatal: $P not a directory"; exit 1; }
 
 snap() { find "$P" -maxdepth 1 -mindepth 1 -exec stat -c '%d %i %n' {} + 2>$T/err > "$1"
-	g=$(grep -c . "$1"); w=$(ls -1 "$P" | grep -c .)
+	g=$(grep -c . "$1"); w=$(ls -1A "$P" | grep -c .)
 	[ "$g" = "$w" ] || { echo "   !! instrument: stat $g vs ls $w"; sed 's/^/      /' $T/err; }; }
 
 cleanup() {
 	echo
 	echo "== cleanup =="
-	i=1; while [ $i -le $N ]; do $NM vfs del "$P/nm_ino1_$i.tmp" >/dev/null 2>&1; i=$((i+1)); done
-	rm -f "$PAY"
+	i=1; while [ $i -le $ADDED ]; do $NM vfs del "$P/nm_ino1_$i.tmp" >/dev/null 2>&1; i=$((i+1)); done
+	[ "$MADE" = 1 ] && rm -f "$PAY"
 	echo "   rules now: $($NM vfs list 2>/dev/null | grep -c .)  (expected the pre-run count)"
 	rm -rf $T
 }
@@ -62,17 +65,28 @@ case " $(tr '\n' ' ' < $T/warm) " in
 	*" $(stat -c %d "$P") "*) echo "   !! $P is on a WARM device -- this run cannot measure the cold path"; exit 1;;
 esac
 
+now="$(cat /proc/sys/kernel/random/boot_id) $(stat -c %d "$P")"
+if grep -qxF "$now" $RAN 2>/dev/null; then
+	echo "   !! an earlier run this boot already warmed this device -- reboot to measure the cold path"; exit 1
+fi
+if $NM vfs list 2>/dev/null | grep -qF "$P/nm_ino1_" || [ -e "$PAY" ]; then
+	echo "fatal: a rule for $P/nm_ino1_* or $PAY is already there, and it is not this run's"; exit 1
+fi
+
 snap $T/before
 echo "baseline: $(grep -c . $T/before) children, $(awk '{print $1" "$2}' $T/before | sort | uniq -d | grep -c .) collision(s)"
 echo "   file inos:  $(awk '{print $2}' $T/before | sort -n | head -1) .. $(awk '{print $2}' $T/before | sort -n | tail -1)"
 echo "   subdir count: $(find "$P" -maxdepth 1 -mindepth 1 -type d | grep -c .)"
 
+echo "$now" >> $RAN
+MADE=1
 echo "x" > "$PAY"
 echo
 echo "== adds (#1 is the COLD one) =="
 i=1
 while [ $i -le $N ]; do
 	V="$P/nm_ino1_$i.tmp"
+	ADDED=$i
 	t0=$(date +%s%N)
 	out=$($NM vfs add "$V" "$PAY" 2>&1)
 	t1=$(date +%s%N)

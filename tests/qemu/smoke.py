@@ -33,18 +33,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COMMON = [
     "engine_answers",
     "rules_added_erofs", "served_bytes_erofs", "served_stat_erofs", "injected_listed_erofs",
-    "injected_bytes_erofs", "maps_devino_erofs",
+    "injected_bytes_erofs", "maps_devino_erofs", "smaps_devino_erofs",
     "rules_added_ext4", "served_bytes_ext4", "served_stat_ext4", "injected_listed_ext4",
-    "injected_bytes_ext4", "maps_devino_ext4",
+    "injected_bytes_ext4", "maps_devino_ext4", "smaps_devino_ext4",
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
-    "seek_end_erofs",
+    "seek_end_erofs", "list_shape_erofs", "list_shape_made", "list_shape_moved", "nested_rule", "retyped_mode",
+    "retyped_back_mode",
+    "slab_names",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
-    "fioqsize_hidden", "fionread_hidden", "lock_dir_hidden", "lock_overflow_hidden",
+    "fioqsize_hidden", "fionread_hidden", "fionread_cow_hidden", "lock_dir_hidden", "lock_overflow_hidden",
     "fionread_spin_hidden", "setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
     "cached_wo_served", "cached_wo_hidden", "cached_wodir_hidden", "inotify_added_quiet",
     "hidden_unblock",
     "maps_devino_ovl", "del_restores", "clear_restores_listing",
+    "ovl_hidden_first", "ovl_served_after_hidden", "cached_ovl_hidden", "cached_gone_hidden",
+    "cached_moddir_hidden", "xattr_public", "inotify_public_added", "cached_after_clear",
+    "setxattr_freeze",
 ]
 EXPECTED = {
     # The open gate is in-tree only: out of tree that row reads EAGAIN.
@@ -53,6 +58,7 @@ EXPECTED = {
             "fifo_pool_hidden", "open_guard_quiet_hidden",
             "ghost_errno_hidden", "opath_owner_hidden", "ghost_creat_hidden",
             "owner_errno_hidden", "ghost_unsearchable_hidden", "ghost_rows_hidden",
+            "proc_pid_hidden", "rename_onto_hidden", "remove_slash_hidden",
             "flood_hidden", "mountinfo_hidden", "statmount_hidden", "open_guard_no_trunc", "map_files_hidden",
             "map_files_root_exempt", "abstract_sock_hidden"] + COMMON,
 }
@@ -111,12 +117,24 @@ def sh(*cmd, **kw):
     subprocess.run(cmd, check=True, **kw)
 
 
+TWIN_NAMES = ["file%03d%s.apk" % (i, "-long" * (i % 7)) for i in range(240)] + ["file120x.apk"]
+
+
 def victim_tree(root):
-    # The two lower layers of the overlay ovl_maps_check mounts on /o.
-    for d, name in (("ovl", "stock.bin"), ("ovl2", "other.bin")):
-        os.makedirs(os.path.join(root, d))
-        with open(os.path.join(root, d, name), "wb") as f:
+    # The two lower layers of the overlay ovl_maps_check and overlay_checks mount on /o.
+    for name in ("ovl/stock.bin", "ovl2/other.bin", "ovl/repl.bin", "ovl/wo.bin",
+                 "ovl/app/Stock/Stock.apk", "ovl2/app/Two/Two.apk", "app/Stock/Stock.apk"):
+        os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+        with open(os.path.join(root, name), "wb") as f:
             f.write(b"o" * 6000)
+    # Pairs for list_shape_*: stock has in twin/ and pair/ what the engine makes of grow/ and
+    # of two folders that are not there. twin/ spans blocks.
+    for d, names in (("twin", TWIN_NAMES), ("grow", [n for n in TWIN_NAMES if n != "file120x.apk"]),
+                     ("pair", ("in1", "in2"))):
+        os.makedirs(os.path.join(root, d))
+        for n in names:
+            with open(os.path.join(root, d, n), "w") as f:
+                f.write("t\n")
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
     os.makedirs(os.path.join(etc, "wo"))
@@ -165,7 +183,7 @@ def initramfs(args, work):
     init = build_init(args.cc, work)
     c = Cpio()
     for d in ("dev", "proc", "sys", "v", "x", "o", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
-              "m/x/etc", "m/x/etc/sub", "m/o"):
+              "m/x/etc", "m/x/etc/sub", "m/o", "m/v/moved", "m/v/nest"):
         c.dir(d)
     c.chardev("dev/console", 5, 1)
     c.chardev("dev/ttyAMA0", 204, 64)
@@ -180,8 +198,12 @@ def initramfs(args, work):
         c.file("m/%s/etc/shrink.conf" % r, b"m\n")
     # Added names for the RESOLVE_CACHED checks: one nothing served looks up, one it holds open.
     c.file("m/o/inj.bin", b"i" * 5000)
+    c.file("m/o/repl.bin", b"r" * 7000)
+    c.file("m/o/Mod.apk", b"m" * 5000)
     c.file("m/v/etc/cold.conf", b"cold\n")
     c.file("m/v/etc/warm.conf", b"warm\n")
+    for n in ("moved/in1", "moved/in2", "nest/orig.txt", "inner.txt"):
+        c.file("m/v/" + n, b"t\n")
     c.file("init", read(init), 0o755)
     c.file("bin/nm", read(args.nm), 0o755)
     c.file("victim.erofs", read(erofs))
@@ -290,8 +312,7 @@ def verdict(args, lines, timed_out):
         if "FAIL" in seen[name] or "XPASS" in seen[name]:
             problems.append("%s: %s" % (name, seen[name]))
     if begin is not None:
-        stop = end if end is not None else len(lines)
-        for l in lines[begin:stop + 1]:
+        for l in lines[begin:]:
             if "NMSMOKE" not in l and SPLAT.search(l):
                 problems.append("kernel log after BEGIN: %s" % l.strip())
     printed = set()
@@ -328,6 +349,8 @@ def verdict(args, lines, timed_out):
         took = "redirected at" if args.bl == 1 else "would patch"
         if not any(took in l for l in bl):
             problems.append("bl=%d did not take: no \"nomount: bl: ... %s\" line" % (args.bl, took))
+        if args.bl == 2 and args.bl_expect:
+            problems += bl_drift(bl, args.bl_expect)
         for sym in bl_promised(args.bl_like) if args.bl == 1 and args.bl_like else []:
             if not any("nomount: bl: %s redirected at" % sym in l for l in bl):
                 problems.append("bl=1: %s stayed a kprobe, but the bl=2 run would patch it" % sym)
@@ -353,6 +376,23 @@ def verdict(args, lines, timed_out):
 PKVM_UP = re.compile(r"Protected [hn]VHE mode initialized successfully")
 
 
+def bl_drift(bl, path):
+    """What a bl=2 run says about each redirect, against the reviewed list for this kernel.
+
+    bl=1 is only held to bl=2, and one scanner writes both: a scanner that finds nothing
+    leaves a kprobe in each, which works and passes. Call-site counts are the compiler's."""
+    got = {}
+    for l in bl:
+        m = re.search(r"nomount: bl: (\S+) (would patch its entry|would patch \d+ sites|stays a kprobe)", l)
+        if m:
+            got[m.group(1)] = ("entry" if m.group(2).endswith("entry") else
+                               "calls" if m.group(2).endswith("sites") else "kprobe")
+    with open(path) as f:
+        want = dict(l.split() for l in f if l.strip() and not l.startswith("#"))
+    return ["bl=2: %s is %s, %s lists %s" % (s, got.get(s, "absent"), path, want.get(s, "nothing"))
+            for s in sorted(set(got) | set(want)) if got.get(s) != want.get(s)]
+
+
 def bl_promised(log):
     """The redirects a bl=2 run's console log said it would patch."""
     syms = []
@@ -366,14 +406,14 @@ def bl_promised(log):
     return syms
 
 
-def known_issues(path, kmi=None):
+def known_issues(path, kmi=None, image=None):
     """Lines are `check [kmi ...]  # why` or `warn:<text> [kmi ...]  # why`; one that names KMIs
-    is known only on those."""
+    or certified images is known only on those."""
     names = []
     with open(path) as f:
         for l in f:
             words = l.split("#", 1)[0].split()
-            if words and (len(words) == 1 or kmi in words[1:]) and words[0] not in names:
+            if words and (len(words) == 1 or {kmi, image} & set(words[1:])) and words[0] not in names:
                 names.append(words[0])
     return names
 
@@ -391,6 +431,8 @@ def main():
                     help="load the LKM with bl=1 (branch-link redirects) or bl=2 (dry run)")
     ap.add_argument("--bl-like", metavar="LOG",
                     help="with --bl 1: every redirect a bl=2 run's console LOG would patch must patch")
+    ap.add_argument("--bl-expect", metavar="FILE",
+                    help="with --bl 2, the reviewed list of redirects for this kernel (tests/qemu/bl)")
     ap.add_argument("--bl-hidden", action="store_true",
                     help="with --bl: keep hide=1, as users load it, and run the full set")
     ap.add_argument("--pkvm", action="store_true",
@@ -398,6 +440,7 @@ def main():
     ap.add_argument("--xfail", default=None,
                     help="comma-separated checks known to fail today (default: tests/qemu/xfail)")
     ap.add_argument("--kmi", help="the booted kernel's KMI, for the KMI-scoped lines of tests/qemu/xfail")
+    ap.add_argument("--image", help="the certified GKI image booted, for the lines of tests/qemu/xfail that name one")
     ap.add_argument("--cc", default="aarch64-linux-gnu-gcc")
     ap.add_argument("--qemu", default="qemu-system-aarch64")
     # android12-5.10 (5.10.43) hangs before its first printk on -cpu max under QEMU 8.2.
@@ -405,7 +448,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--log", default="smoke-console.log")
     args = ap.parse_args()
-    known = known_issues(os.path.join(HERE, "xfail"), args.kmi)
+    known = known_issues(os.path.join(HERE, "xfail"), args.kmi, args.image or None)
     if args.xfail is None:
         args.xfail = ",".join(n for n in known if not n.startswith(WARN))
     args.xwarn = [n[len(WARN):] for n in known if n.startswith(WARN) and n != WARN and args.mode == "lkm"]

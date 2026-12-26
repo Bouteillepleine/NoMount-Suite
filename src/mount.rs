@@ -37,7 +37,7 @@ use anyhow::{Context, Result};
 use crate::nm::Nm;
 
 pub(crate) const MODULES_DIR: &str = "/data/adb/modules";
-const SELF_ID: &str = "meta-nomount";
+pub(crate) const SELF_ID: &str = "meta-nomount";
 const PASS_LOCK: &str = "/data/adb/nomount/pass.lock";
 
 pub(crate) struct PassLock(std::fs::File);
@@ -62,6 +62,37 @@ pub fn engine_module_loaded() -> bool {
     !boot.trim().is_empty() && boot.trim() == mark.trim()
 }
 
+/// The engine build of the Suite that loaded the module this boot, from `.lkm.build`. None
+/// when a Suite older than the stamp loaded it.
+pub fn module_loaded_for() -> Option<String> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let mark = fs::read_to_string("/data/adb/nomount/.lkm.build").ok()?;
+    let (id, build) = mark.trim().split_once(' ')?;
+    (id == boot.trim()).then(|| build.to_string())
+}
+
+/// Where a responding engine runs. The check and `nomount version` both say it.
+pub fn engine_source_word(module: bool) -> &'static str {
+    if module {
+        "engine module"
+    } else {
+        "built into the kernel"
+    }
+}
+
+/// The engine build this Suite was released with, stamped into module.prop by package.sh.
+pub fn suite_engine_build() -> Option<String> {
+    let prop = fs::read_to_string("/data/adb/modules/meta-nomount/module.prop").ok()?;
+    engine_build_of(&prop)
+}
+
+fn engine_build_of(prop: &str) -> Option<String> {
+    prop.lines()
+        .find_map(|l| l.strip_prefix("engineBuild="))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// lib.sh greps "engine not responding" out of this.
 pub fn engine_down_hint() -> &'static str {
     if lkm_zip() {
@@ -72,37 +103,41 @@ pub fn engine_down_hint() -> &'static str {
     }
 }
 
-pub(crate) fn pass_lock() -> Option<PassLock> {
+fn take_pass_lock() -> Result<PassLock> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
-    let f = match fs::OpenOptions::new()
+    let f = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .mode(0o600)
         .open(PASS_LOCK)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!(
-                "nomount: cannot open {PASS_LOCK} ({e}); continuing unserialised rather than \
-                 stalling the boot -- a concurrent pass can observe the engine empty across \
-                 `nm clear`"
-            );
-            return None;
-        }
-    };
+        .with_context(|| format!("cannot open {PASS_LOCK}"))?;
     for _ in 0..(PASS_LOCK_WAIT * 10) {
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Some(PassLock(f));
+            return Ok(PassLock(f));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    eprintln!(
-        "nomount: another pass still holds {PASS_LOCK} after {PASS_LOCK_WAIT}s; \
-         continuing unserialised rather than stalling the boot"
-    );
-    None
+    anyhow::bail!("another NoMount pass still holds {PASS_LOCK} after {PASS_LOCK_WAIT}s")
+}
+
+/// For a person's edit of a settings file: refused without the lock, since two edits at once
+/// lose one.
+pub(crate) fn edit_lock() -> Result<PassLock> {
+    take_pass_lock().context("nothing was changed, try again in a moment")
+}
+
+/// For a pass: goes on without the lock rather than stalling the boot.
+pub(crate) fn pass_lock() -> Option<PassLock> {
+    take_pass_lock()
+        .map_err(|e| {
+            eprintln!(
+                "nomount: {e:#}; continuing unserialised rather than stalling the boot -- a \
+                 concurrent pass can observe the engine empty across `nm clear`"
+            )
+        })
+        .ok()
 }
 
 impl Drop for PassLock {
@@ -134,7 +169,7 @@ fn is_real_partition(name: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn resolve_target_path(relative: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_target_path(relative: &Path) -> Option<PathBuf> {
     let s = relative.to_str()?;
     if s.is_empty() {
         return None;
@@ -562,6 +597,7 @@ pub(crate) struct Refused {
     pub why: &'static str,
 }
 
+#[derive(Clone)]
 pub(crate) struct PlanEntry {
     pub module: String,
     pub target: PathBuf,
@@ -1183,8 +1219,7 @@ fn report_absorbed_overlap(plan: &[PlanEntry]) {
                     continue;
                 }
                 eprintln!(
-                    "nomount: {} is served from {} by {}, replacing the absorbed rule for {} on \
-                     every pass. Drop it from the module, or from absorbed.list.",
+                    "nomount: {} is served from {} by {}, not from the file taken over earlier, {}",
                     e.target.display(),
                     e.source.display(),
                     e.module,
@@ -1202,13 +1237,23 @@ fn report_absorbed_overlap(plan: &[PlanEntry]) {
 /// An absorbed inject beats a whiteout on the same path, as `whiteout apply` already has it.
 /// Without one precedence the boot pass, reload and absorb took turns replacing each
 /// other's rule, so the path flipped between hidden and served on every pass.
+/// The plan as a pass serves it: a whiteout yields to an absorbed rule, one entry a target.
+pub(crate) fn served_plan(plan: Vec<PlanEntry>) -> (Vec<PlanEntry>, Vec<Collision>) {
+    let absorbed = crate::absorb::read_absorbed_targets().unwrap_or_default();
+    dedupe_by_target(plan.into_iter().filter(|e| !yields_to(e, &absorbed)).collect())
+}
+
+fn yields_to(e: &PlanEntry, absorbed: &HashSet<PathBuf>) -> bool {
+    e.kind == PlanKind::Whiteout && absorbed.contains(&e.target)
+}
+
 fn yield_whiteouts_to_absorbed(plan: Vec<PlanEntry>) -> Vec<PlanEntry> {
     let Ok(absorbed) = crate::absorb::read_absorbed_targets() else {
         return plan;
     };
     plan.into_iter()
         .filter(|e| {
-            let yields = e.kind == PlanKind::Whiteout && absorbed.contains(&e.target);
+            let yields = yields_to(e, &absorbed);
             if yields {
                 eprintln!(
                     "nomount: the whiteout on {} from {} yields to its absorbed rule",
@@ -1494,6 +1539,7 @@ pub fn run_reload() -> Result<()> {
     // Targets this pass could not re-apply. The engine still serves what it served before,
     // so their recorded identity has to survive -- see rulestate::write_keeping.
     let mut kept_identity: Vec<PathBuf> = Vec::new();
+    let mut remap: Vec<PathBuf> = Vec::new();
     for e in apply_order(&plan) {
         let t = e.target.as_path();
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
@@ -1541,6 +1587,7 @@ pub fn run_reload() -> Result<()> {
         };
         match r {
             Ok(_) => {
+                remap.push(e.target.clone());
                 if existed {
                     changed += 1;
                 } else {
@@ -1603,8 +1650,16 @@ pub fn run_reload() -> Result<()> {
             continue;
         }
         match nm.del_any(t) {
-            Ok(()) => removed += 1,
-            Err(why) => fails.add(t, format_args!("could not remove the stale rule: {why:#}")),
+            Ok(()) => {
+                removed += 1;
+                remap.push(t.clone());
+            }
+            Err(why) => {
+                if matches!(live.get(&(t.clone(), *uid)), Some(PassRule::Inject(..))) {
+                    kept_identity.push(t.clone());
+                }
+                fails.add(t, format_args!("could not remove the stale rule: {why:#}"));
+            }
         }
     }
 
@@ -1659,13 +1714,30 @@ pub fn run_reload() -> Result<()> {
         &last_served,
         &kept_identity,
     );
+    // reload never re-adds an absorbed rule, so a public.txt edit on one waits for the boot pass.
+    let absorbed = crate::absorb::absorbed_pairs();
+    let waiting: Vec<PathBuf> = absorbed
+        .iter()
+        .map(|(t, _)| t)
+        .filter(|t| crate::pmcache::public_changed(applied_public.as_ref(), t))
+        .filter(|t| !plan.iter().any(|e| e.target == **t))
+        .cloned()
+        .collect();
+    if !waiting.is_empty() {
+        println!(
+            "nomount: {} public.txt change(s) on absorbed paths apply at the next boot",
+            waiting.len()
+        );
+    }
+    kept_identity.extend(waiting);
     crate::pmcache::record_applied_public(applied_public.as_ref(), &kept_identity);
 
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
-        &crate::absorb::absorbed_pairs(),
+        &crate::absorb::live_pairs(&nm, &absorbed),
     ));
     crate::pmcache::add_pending(&pm);
+    crate::pmcache::add_remapped(&remap);
 
     // No "(gap-free)" trailer. It was printed unconditionally, next to the pass's own
     // `failed` count, so a reload that failed to apply rules still advertised itself as
@@ -1803,6 +1875,14 @@ pub fn run_mount() -> Result<()> {
     nm.version()
         .context(engine_down_hint())?;
 
+    let takeover = crate::absorb::auto_takeover();
+    match &takeover {
+        Ok(false) => crate::absorb::release_for_boot(),
+        Ok(true) => {}
+        Err(e) => eprintln!("nomount: {e:#} - no absorbed rule is served again this boot"),
+    }
+    let takeover = matches!(takeover, Ok(true));
+
     let (mut plan, skipped, _refused) = collect_plan()?;
 
     let durable: Vec<String> = crate::whiteout::read().context(
@@ -1869,7 +1949,7 @@ pub fn run_mount() -> Result<()> {
 
     if !crate::bind::teardown_all() {
         eprintln!(
-            "nomount: at least one my_* bind from the previous pass is still mounted; it \
+            "nomount: at least one my_* bind from the previous pass could not be undone; it \
              stays recorded in binds.list and the next pass will retry it"
         );
     }
@@ -1877,6 +1957,7 @@ pub fn run_mount() -> Result<()> {
         .context("could not clear the engine before rebuilding - rules from uninstalled or updated modules would survive the pass")?;
     let hidden = crate::cli::handlers::reapply_blocklist(&nm, true);
     let recorded = match crate::absorb::read_absorbed_pairs() {
+        Ok(_) if !takeover => Vec::new(),
         Ok(v) => v,
         Err(e) => {
             eprintln!(
@@ -1980,7 +2061,10 @@ pub fn run_mount() -> Result<()> {
     crate::rulestate::write(&injected_pairs(&plan, &applied_apks));
     crate::pmcache::record_applied_public(None, &[]);
 
-    let pm = crate::pmcache::sync(&served_apks_applied(&applied_apks, &recorded));
+    let pm = crate::pmcache::sync(&served_apks_applied(
+        &applied_apks,
+        &crate::absorb::live_pairs(&nm, &recorded),
+    ));
     crate::pmcache::clear_pending();
 
     let modules = served.len();
@@ -3186,6 +3270,7 @@ mod tests {
             (r#"[/^would skip directory bind /"#, r#""would skip directory bind {} <- {}"#),
             (r#"[/^would drop redundant mount /"#, r#""would drop redundant mount {} <- {}"#),
             (r#"[/^would absorb /"#, r#""would absorb {} <- {}""#),
+            (r#"[/^unused /"#, r#""unused {} <- {} ("#),
             (r#"[/^would empty /"#, r#""would empty {} mountlessly"#),
             (r#"[/^redundant /"#, r#""redundant {} <- {}"#),
             (r#"[/^nomount: LEAK /"#, r#""nomount: LEAK "#),
@@ -3291,7 +3376,8 @@ mod tests {
     fn the_harness_runs_the_same_probes_the_page_does() {
         for frag in [
             r#"grep su_compat "#,
-            r#"| grep -q ENABLED && echo 1 || echo 0)"; "#,
+            r#"case "$fl" in "") sc="?";; *) sc="#,
+            r#"| grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; "#,
             r#"echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; "#,
             // Every reading is marked '?' when it could not be taken, and the run ends
             // with a trailer: the exit status of a list of `echo`s is the last echo's, so

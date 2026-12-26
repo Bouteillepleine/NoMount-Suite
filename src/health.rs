@@ -23,6 +23,8 @@ pub struct Fingerprint {
     blocked: String,
     consistency: String,
     served_matches_rule: String,
+    /// Which apps are hidden, as a salted hash. None before the first snapshot.
+    hidden_set: Option<String>,
     guard: String,
     mounts_foreign: Option<usize>,
     manager_umount: String,
@@ -47,6 +49,7 @@ impl Fingerprint {
             ("manager_umount", self.manager_umount.clone()),
         ]
         .into_iter()
+        .chain(self.hidden_set.clone().map(|h| ("hidden_set", h)))
         .map(|(k, v)| (k.to_string(), v))
         .collect()
     }
@@ -252,6 +255,21 @@ impl Fingerprint {
                 "There are more comparable rules than this check compares in one pass, so it \
                  stopped early. Nothing was found wrong - it did not finish looking.",
             ),
+            s if s.starts_with("replaced:") => {
+                let mut c = mk("served bytes match the rule", Verdict::Fail, s.to_string())
+                    .meaning(
+                        "The module's file was replaced after the last pass, and the engine still \
+                         serves the old one. Reload to serve the new file.",
+                    )
+                    .owner("a module updated since the last pass");
+                c.fixes.push(crate::check::Fix {
+                    label: "Reload",
+                    args: vec!["reload".into()],
+                    confirm: String::new(),
+                    reload: false,
+                });
+                c
+            }
             other => mk("served bytes match the rule", Verdict::Fail, other.to_string())
                 .meaning(
                     "A path serves content its own rule does not name. Either two rules hit one \
@@ -279,13 +297,37 @@ impl Fingerprint {
                      install this is expected, as nothing has armed it yet.",
                 )
                 .owner("the state directory")
-        } else {
-            mk("boot guard armed", Verdict::Fail, self.guard.clone())
+        } else if self.guard == "paused" {
+            let mut c = mk("boot guard armed", Verdict::Warn, self.guard.clone())
                 .meaning(
-                    "The boot guard has tripped, so nothing is being injected. Delete \
-                     /data/adb/nomount/disabled once you know why, and reboot.",
+                    "You paused the Suite, so nothing is served or hidden until you resume it and \
+                     reboot.",
                 )
-                .owner("a previous boot")
+                .owner("you");
+            c.fixes.push(crate::check::Fix {
+                label: "Resume",
+                args: vec!["guard".into(), "resume".into()],
+                confirm: String::new(),
+                reload: false,
+            });
+            c
+        } else {
+            let mut c = mk("boot guard armed", Verdict::Fail, self.guard.clone())
+                .meaning(format!(
+                    "The boot guard has tripped, so nothing is being injected. Why: {}. Once you \
+                     know the cause, run `nomount guard rearm` and reboot.",
+                    crate::guard::why_parked()
+                ))
+                .owner("a previous boot");
+            c.fixes.push(crate::check::Fix {
+                label: "Re-arm",
+                args: vec!["guard".into(), "rearm".into()],
+                confirm: "Nothing is served until you reboot. If that boot fails, the guard parks \
+                          the Suite again."
+                    .into(),
+                reload: false,
+            });
+            c
         });
 
         out
@@ -295,7 +337,7 @@ impl Fingerprint {
 /// Bounded: this runs `uname`, `date` and a `dmesg | grep` pipeline, and a terminal
 /// `nomount check` has nothing wrapping it the way the boot path's `nmto` does -- so one
 /// command that never returns hung the diagnostic that was meant to explain the problem.
-fn read_cmd(prog: &str, args: &[&str]) -> String {
+pub(crate) fn read_cmd(prog: &str, args: &[&str]) -> String {
     let mut cmd = Command::new(prog);
     cmd.args(args);
     crate::nm::Nm::run_within(cmd, std::time::Duration::from_secs(15), prog)
@@ -390,6 +432,7 @@ fn count_mounts_split() -> Option<(usize, usize)> {
     // Suite also binds is foreign, and counting it as ours hid it from mounts_foreign.
     let ours: std::collections::HashSet<(std::path::PathBuf, std::path::PathBuf)> =
         tracked.into_iter().collect();
+    let kept = crate::absorb::Kept::read(&rows, &roots);
     let (mut total, mut by_design) = (0usize, 0usize);
     let sourced = rows.iter().filter_map(|r| {
         crate::absorb::source_of(r, &roots).filter(|s| s.starts_with("/data/adb")).map(|s| (r, s))
@@ -399,6 +442,7 @@ fn count_mounts_split() -> Option<(usize, usize)> {
         if ours.contains(&(r.target.clone(), src.clone()))
             || crate::absorb::module_dir_of(&src)
                 .is_some_and(|d| crate::absorb::is_hook_framework(&d))
+            || kept.covers(&src, &r.target)
         {
             by_design += 1;
         }
@@ -650,6 +694,7 @@ fn drift_probe(rules: &[crate::nm::LiveRule]) -> String {
     let mut checked = 0;
     let mut bytes_checked = 0;
     let mut unreadable = 0;
+    let served = crate::rulestate::read();
     for rule in rules.iter().filter(|r| r.uid == 0 && r.source.is_some()).take(CAP) {
         let Some(source) = rule.source.as_deref() else { continue };
         let target = rule.target.as_path();
@@ -667,8 +712,12 @@ fn drift_probe(rules: &[crate::nm::LiveRule]) -> String {
         if !tm.is_file() {
             continue;
         }
+        let replaced = crate::rulestate::is_stale(&served, target, source);
         let (target, source) = (target.display(), source.display());
         checked += 1;
+        if replaced {
+            return format!("replaced:{target}(rule={source})");
+        }
         if tm.len() != sm.len() {
             return format!("drift:{target}(rule={source} size {} vs {})", tm.len(), sm.len());
         }
@@ -737,11 +786,15 @@ pub fn gather() -> Fingerprint {
         (Ok(v), Some(inst)) => pick_probe_uid(inst, v),
         _ => None,
     };
-    let guard = guard_state(
-        crate::mount::guard_tripped(),
-        fs::read_to_string(GUARD_TS).ok(),
-        fs::read_to_string("/proc/sys/kernel/random/boot_id").ok(),
-    );
+    let guard = if crate::guard::is_paused() {
+        "paused"
+    } else {
+        guard_state(
+            crate::mount::guard_tripped(),
+            fs::read_to_string(GUARD_TS).ok(),
+            fs::read_to_string("/proc/sys/kernel/random/boot_id").ok(),
+        )
+    };
     let split = count_mounts_split();
     Fingerprint {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -765,6 +818,7 @@ pub fn gather() -> Fingerprint {
         } else {
             drift_probe(&live_rules)
         },
+        hidden_set: hidden_set(&live),
         guard: guard.to_string(),
         manager_umount: match crate::manager::kernel_umount_enabled() {
             Some(true) => "on".to_string(),
@@ -774,11 +828,50 @@ pub fn gather() -> Fingerprint {
     }
 }
 
+const SALT: &str = "/data/adb/nomount/snapshot.salt";
+
+/// Appids are few enough to guess from a plain hash, and an exported report carries this one.
+fn hidden_set(live: &Result<Vec<u32>>) -> Option<String> {
+    let salt = fs::read(SALT).ok()?;
+    let Ok(live) = live else { return Some("unknown".into()) };
+    Some(hash_appids(&salt, live))
+}
+
+fn hash_appids(salt: &[u8], uids: &[u32]) -> String {
+    let mut ids: Vec<u32> = uids.iter().map(|u| crate::blocklist::appid(*u)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let bytes = salt.iter().copied().chain(ids.iter().flat_map(|i| i.to_le_bytes()));
+    // FNV-1a
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{h:016x}")
+}
+
+fn make_salt() -> std::io::Result<()> {
+    use std::io::Read;
+    if Path::new(SALT).exists() {
+        return Ok(());
+    }
+    let mut b = [0u8; 32];
+    fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    crate::statefile::write_atomic(SALT, b).map_err(std::io::Error::other)
+}
+
 pub fn run_snapshot() -> Result<()> {
+    if let Err(e) = make_salt() {
+        eprintln!("nomount: {SALT}: {e} - verify will compare only how many apps are hidden");
+    }
     let body = fingerprint_text()?;
     crate::statefile::write_atomic(SNAPSHOT, &body).context("write snapshot.txt")?;
     print!("{body}");
     println!("snapshot saved to {SNAPSHOT}");
+    let has = |l: &str| body.lines().any(|x| x == l);
+    if !has("guard=armed") || has("engine=down") {
+        println!(
+            "note: the Suite was not serving normally when this was taken, so it is not a good \
+             baseline. Take it again after a clean boot"
+        );
+    }
     for l in body.lines().filter(|l| l.split_once('=').is_some_and(|(_, v)| v == "unknown" || v.starts_with("unchecked"))) {
         println!("note: {l} was not measured here, so verify cannot compare it against this snapshot");
     }
@@ -800,7 +893,7 @@ pub fn run_verify() -> Result<()> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             println!("no snapshot yet - run `nomount snapshot` on a known-good boot first");
-            return Ok(());
+            return Err(Incomplete.into());
         }
         // A snapshot that exists but will not open is not the same as not having one. Saying
         // "no snapshot yet" invited the user to take a fresh one, which overwrites the good
@@ -1290,49 +1383,10 @@ fn base_unusable(base: &Path) -> Option<String> {
     None
 }
 
-pub fn run_export(dir: Option<String>) -> Result<()> {
-    let ts = read_cmd("date", &["+%Y%m%d-%H%M%S"]);
-    let ts = if ts.is_empty() {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-            .to_string()
-    } else {
-        ts
-    };
-    // An empty folder would be judged as "/nm-diag-..." but created in the current one.
-    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
-        anyhow::bail!("export needs a folder; leave it out for /sdcard/Download");
-    }
-    let base = dir.unwrap_or_else(|| "/sdcard/Download".to_string());
-    let stem = format!("nm-diag-{ts}");
-    let out = format!("{base}/{stem}");
-    if let Some(why) = base_unusable(Path::new(&base)) {
-        anyhow::bail!("cannot export to {base}: {why}");
-    }
-    let resolved = resolve_existing_prefix(Path::new(&out));
-    let public = app_readable_why(&resolved).or_else(|| app_readable_why(Path::new(&out)));
-    let shared = public.is_some();
-    let for_shell = is_for_shell(&resolved, Path::new(&out));
-    let private = !shared || for_shell;
-    let owner = for_shell.then_some((SHELL_ID, SHELL_ID));
-    let bundle = ExportDir::claim(Path::new(&base), &stem, private, owner)
-        .with_context(|| format!("create {out}"))?;
-    let out = format!("{base}/{}", bundle.name);
-    // Shell owns folders on that path, so it can swap one for a link between the check
-    // above and the mkdir: the folder handed to shell must still be under /data/local/tmp.
-    if for_shell && !bundle.resolved().is_some_and(|p| p.starts_with(SHELL_TMP)) {
-        anyhow::bail!("cannot export to {base}: the folder did not stay under {SHELL_TMP} while it was created");
-    }
-
-    let nm = Nm::new();
-    let write = |name: &str, content: &str| {
-        if let Err(e) = bundle.put(name, content.as_bytes()) {
-            eprintln!("nomount: export: could not write {name}: {e} - this diagnostic is incomplete");
-        }
-    };
-
+/// What an export holds, by file name, and the files kept out of a shared one.
+pub(crate) fn collect(nm: &Nm, shared: bool) -> (Vec<(String, String)>, Vec<&'static str>) {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut write = |name: &str, content: &str| files.push((name.to_string(), content.to_string()));
     let fingerprint = fingerprint_text().unwrap_or_else(|e| format!("(fingerprint failed: {e:#})\n"));
     let fingerprint =
         if shared { redact_for_shared("health.txt", &fingerprint) } else { fingerprint };
@@ -1368,7 +1422,7 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
     let check_out = if shared { redact_app_paths_doc(&check_out) } else { check_out };
     write("check.txt", &check_out);
     let dmesg = read_cmd("sh", &["-c", "dmesg 2>&1 | grep -i nomount"]);
-    let mut withheld: Vec<&str> = Vec::new();
+    let mut withheld: Vec<&'static str> = Vec::new();
     let (dmesg_body, dmesg_withheld) = dmesg_section(shared, &dmesg);
     write("dmesg-nomount.txt", &dmesg_body);
     if dmesg_withheld {
@@ -1397,6 +1451,99 @@ pub fn run_export(dir: Option<String>) -> Result<()> {
             let c = if shared { redact_for_shared(f, &c) } else { c };
             write(f, &c);
         }
+    }
+    (files, withheld)
+}
+
+pub(crate) fn export_stamp() -> String {
+    let ts = read_cmd("date", &["+%Y%m%d-%H%M%S"]);
+    if ts.is_empty() {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .to_string()
+    } else {
+        ts
+    }
+}
+
+pub(crate) fn open_report_dir(dir: &Path) -> Result<std::os::fd::OwnedFd> {
+    if let Some(why) = base_unusable(dir) {
+        anyhow::bail!("cannot write to {}: {why}", dir.display());
+    }
+    let _ = fs::create_dir_all(dir);
+    fd_or_err(unsafe {
+        libc::open(cstr(dir.as_os_str())?.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+    })
+    .with_context(|| format!("open {}", dir.display()))
+}
+
+/// `<stem>.zip` in `dir`, or `<stem>-N.zip`, never over a file or through a link that is there.
+pub(crate) fn write_report_zip(
+    dir: &std::os::fd::OwnedFd,
+    stem: &str,
+    files: &[(String, Vec<u8>)],
+) -> std::io::Result<String> {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd;
+    let zip = stored_zip(files);
+    for i in 0..100 {
+        let name = if i == 0 { format!("{stem}.zip") } else { format!("{stem}-{i}.zip") };
+        let c = cstr(std::ffi::OsStr::new(&name))?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = match fd_or_err(unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o644 as libc::c_uint) }) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let mut f = fs::File::from(fd);
+        if let Err(e) = f.write_all(&zip).and_then(|()| f.sync_all()) {
+            unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) };
+            return Err(e);
+        }
+        return Ok(name);
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "100 reports with this name exist"))
+}
+
+pub fn run_export(dir: Option<String>) -> Result<()> {
+    let ts = export_stamp();
+    // An empty folder would be judged as "/nm-diag-..." but created in the current one.
+    if dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        anyhow::bail!("export needs a folder; leave it out for /sdcard/Download");
+    }
+    let base = dir.unwrap_or_else(|| "/sdcard/Download".to_string());
+    let stem = format!("nm-diag-{ts}");
+    let out = format!("{base}/{stem}");
+    if let Some(why) = base_unusable(Path::new(&base)) {
+        anyhow::bail!("cannot export to {base}: {why}");
+    }
+    let resolved = resolve_existing_prefix(Path::new(&out));
+    let public = app_readable_why(&resolved).or_else(|| app_readable_why(Path::new(&out)));
+    let shared = public.is_some();
+    let for_shell = is_for_shell(&resolved, Path::new(&out));
+    let private = !shared || for_shell;
+    let owner = for_shell.then_some((SHELL_ID, SHELL_ID));
+    let bundle = ExportDir::claim(Path::new(&base), &stem, private, owner)
+        .with_context(|| format!("create {out}"))?;
+    let out = format!("{base}/{}", bundle.name);
+    // Shell owns folders on that path, so it can swap one for a link between the check
+    // above and the mkdir: the folder handed to shell must still be under /data/local/tmp.
+    if for_shell && !bundle.resolved().is_some_and(|p| p.starts_with(SHELL_TMP)) {
+        anyhow::bail!("cannot export to {base}: the folder did not stay under {SHELL_TMP} while it was created");
+    }
+
+    let nm = Nm::new();
+    let write = |name: &str, content: &str| {
+        if let Err(e) = bundle.put(name, content.as_bytes()) {
+            eprintln!("nomount: export: could not write {name}: {e} - this diagnostic is incomplete");
+        }
+    };
+
+    let (files, withheld) = collect(&nm, shared);
+    for (name, body) in &files {
+        write(name, body);
     }
     // Written into the bundle as well as printed: whoever reads the bundle has to be able
     // to tell "withheld" from "absent on that device", and the WebUI keeps none of stdout.
@@ -1465,7 +1612,7 @@ fn redact_rules_for_shared(rules: &str) -> String {
         .join("\n")
 }
 
-fn redact_for_shared(name: &str, body: &str) -> String {
+pub(crate) fn redact_for_shared(name: &str, body: &str) -> String {
     let keep_installed = |l: &&str| -> bool {
         let t = l.trim();
         t.is_empty()
@@ -1758,6 +1905,16 @@ rules=3
     }
 
     #[test]
+    fn swapping_one_hidden_app_for_another_is_drift() {
+        let h = |ids: &[u32]| hash_appids(b"salt", ids);
+        assert_eq!(h(&[10123, 10456]), h(&[10456, 10123, 1010123]), "order and users do not count");
+        assert_ne!(h(&[10123]), h(&[10456]));
+        assert_ne!(h(&[10123]), hash_appids(b"pepper", &[10123]));
+        let d = drift_lines("blocked=1\nhidden_set=aa\n", "blocked=1\nhidden_set=bb\n");
+        assert_eq!(d.len(), 1, "{d:?}");
+    }
+
+    #[test]
     fn drift_says_nothing_about_the_users_own_update() {
         let saved = "version=1.3.163\nengine=v30\nrules=257\nguard=armed\nts=1\n";
         let live = "version=1.3.173\nengine=v31\nrules=257\nguard=armed\nts=2\n";
@@ -1803,6 +1960,7 @@ rules=3
             blocked: "0".into(),
             consistency: "unchecked".into(),
             served_matches_rule: "unchecked".into(),
+            hidden_set: None,
             guard: "armed".into(),
             mounts_foreign: Some(0),
             manager_umount: "off".into(),

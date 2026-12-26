@@ -65,7 +65,10 @@
   }
   window.addEventListener("resize", function () { movePill(false); });
 
+  const TAB_Y = {};
   function showTab(name, btn) {
+    const was = document.querySelector(".tab.on");
+    if (was) TAB_Y[was.id] = window.scrollY;
     document.querySelectorAll(".tab").forEach(function (t) { t.classList.remove("on"); });
     var pane = document.getElementById("tab-" + name);
     if (pane) pane.classList.add("on");
@@ -85,9 +88,55 @@
     try {
       if (document.getElementById("nb-" + name)) sessionStorage.setItem("nm_tab", name);
     } catch (e) {}
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // The tab in view again goes to its top; another opens where it was left.
+    const same = !!was && was === pane;
+    window.scrollTo({ top: same || !pane ? 0 : TAB_Y[pane.id] || 0, behavior: same ? "smooth" : "instant" });
   }
 
+  // A swipe to the left opens the next tab, to the right the previous one.
+  const SWIPE_MIN = 60, SWIPE_EDGE = 30;
+  let _swipe = null, _swiped = null;
+  function swipeBlocked(el) {
+    if (!el || !el.closest || el.closest("input, select, textarea, .pkgdd, .nav")) return true;
+    if (!$("confirm").hidden || $("pkgdd").classList.contains("show")) return true;
+    for (let e = el; e && e !== document.body; e = e.parentElement) {
+      if (e.scrollWidth > e.clientWidth && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
+    }
+    return false;
+  }
+  function textSelected() { const s = window.getSelection(); return !!s && !s.isCollapsed; }
+  document.addEventListener("touchstart", function (ev) {
+    const t = ev.touches[0];
+    _swiped = null;
+    // Android's back gesture starts at the edges.
+    _swipe = ev.touches.length === 1 && t.clientX >= SWIPE_EDGE && t.clientX <= window.innerWidth - SWIPE_EDGE &&
+      !textSelected() && !swipeBlocked(ev.target) ? { x: t.clientX, y: t.clientY, el: ev.target } : null;
+  }, { passive: true });
+  // Scrolling, wherever it ends, is not a swipe.
+  document.addEventListener("touchmove", function (ev) {
+    if (!_swipe) return;
+    const dy = Math.abs(ev.touches[0].clientY - _swipe.y);
+    if (dy > 30 && dy > Math.abs(ev.touches[0].clientX - _swipe.x)) _swipe = null;
+  }, { passive: true });
+  document.addEventListener("touchcancel", function () { _swipe = null; }, { passive: true });
+  document.addEventListener("touchend", function (ev) {
+    const s = _swipe, t = ev.changedTouches[0];
+    _swipe = null;
+    if (!s) return;
+    const dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < 2 * Math.abs(dy) || textSelected() || !$("confirm").hidden) return;
+    const all = [...document.querySelectorAll(".navb")];
+    const at = all.findIndex(function (b) { return b.classList.contains("on"); });
+    const to = at < 0 ? null : all[at + (dx < 0 ? 1 : -1)];
+    _swiped = s.el;
+    if (to) showTab(to.getAttribute("data-arg"), to);
+  }, { passive: true });
+  // The button a swipe started on is not pressed by it.
+  document.addEventListener("click", function (ev) {
+    const el = _swiped;
+    _swiped = null;
+    if (el && ev.isTrusted && el.contains(ev.target)) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+  }, true);
   // Arrow keys move between tabs, as a tablist does; Home and End jump to the ends.
   function navKey(el, ev) {
     const all = Array.prototype.slice.call(document.querySelectorAll(".navb"));
@@ -105,12 +154,11 @@
   function openDetail(el) {
     showTab("diag", document.getElementById("nb-diag"));
     // From the incident banner: open the record it is about, not just the tab.
-    if (el && el.closest && el.closest("#incwarn")) {
-      expandCard("incidentcard");
-      const card = $("incidentcard");
-      if (card) setTimeout(function () { card.scrollIntoView({ behavior: "smooth" }); }, 150);
-      return;
-    }
+    const inc = !!(el && el.closest && el.closest("#incwarn"));
+    const card = $(inc ? "incidentcard" : "cardChecks");
+    expandCard(card.id);
+    setTimeout(function () { card.scrollIntoView({ behavior: "smooth" }); }, 150);
+    if (inc) return;
     if (!CHECK && !CHECK_RUNNING) runCheck(null);
   }
 

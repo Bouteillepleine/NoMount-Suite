@@ -21,12 +21,7 @@ if [ -f "$_live" ]; then
         *[!0-9:]*|:*|*:) ;;
         *) [ "$_nc" -lt "$_lc" ] && ui_print "! This is OLDER than the installed ${_lv:-version} (a downgrade)" ;;
     esac
-    # A --lite build still loads a kept engine module, but nothing refreshes it after a kernel update.
-    if [ ! -d "$MODPATH/lkm" ] && [ -e /data/adb/nomount/nomount.ko.bundled ]; then
-        ui_print "! This --lite build has no engine modules: the one kept at"
-        ui_print "! /data/adb/nomount/nomount.ko still loads, but nothing"
-        ui_print "! updates it any more."
-    fi
+    _bootcode=${_lc:-0}
     unset _lv _lc _nc
 fi
 unset _live
@@ -118,6 +113,18 @@ NM_LKM_LOADER="$MODPATH/loader"
 export NM_LKM_SAY NM_LKM_NM NM_LKM_LOADER
 # shellcheck source=module/lkm-load.sh
 [ -f "$MODPATH/lkm-load.sh" ] && . "$MODPATH/lkm-load.sh"
+# A --lite build still loads a kept engine module, but nothing refreshes it after a kernel update.
+if [ -n "${_bootcode:-}" ] && [ ! -d "$MODPATH/lkm" ] && [ -e "${NM_LKM_DEVICE_KO:=/data/adb/nomount/nomount.ko}.bundled" ]; then
+    ui_print "! This --lite build has no engine modules: the one kept at"
+    if ! command -v nm_lkm_gen_ok >/dev/null 2>&1 || (NM_LKM_SAY=:; nm_lkm_gen_ok "$NM_LKM_DEVICE_KO"); then
+        ui_print "! $NM_LKM_DEVICE_KO still loads, but nothing"
+        ui_print "! updates it any more."
+    else
+        ui_print "! $NM_LKM_DEVICE_KO was not built for this"
+        ui_print "! kernel's KMI generation and will not load. Install"
+        ui_print "! the full zip."
+    fi
+fi
 [ -f "$NM_LKM_LOADER" ] && chmod 0755 "$NM_LKM_LOADER" 2>/dev/null
 
 # Read before the probe, not after: from recovery there is no running engine to
@@ -167,9 +174,12 @@ if [ -x "$_nm" ]; then
         # Kernel code outside the guard: if the insmod takes the kernel down, the next boot
         # finds this marker and parks (lib.sh nm_lkm_boot_load).
         mkdir -p /data/adb/nomount
-        echo "build ${_zb:-unknown} on $(uname -r)" > /data/adb/nomount/.install-insmod 2>/dev/null
-        sync 2>/dev/null
-        nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
+        if echo "build ${_zb:-unknown} on $(uname -r)" > /data/adb/nomount/.install-insmod 2>/dev/null; then
+            sync 2>/dev/null
+            nm_lkm_load_best "$MODPATH/lkm"; _lrc=$?
+        else
+            _lskip=nowrite
+        fi
         rm -f /data/adb/nomount/.install-insmod 2>/dev/null
         if [ "$_lrc" = 0 ] || [ "$_lrc" = 2 ]; then
             nm_lkm_prune "$MODPATH/lkm"
@@ -177,6 +187,8 @@ if [ -x "$_nm" ]; then
             mkdir -p /data/adb/nomount
             (umask 077; { cat /proc/sys/kernel/random/boot_id 2>/dev/null; nm_lkm_guard_lines; } \
                 > /data/adb/nomount/lkm-guards 2>/dev/null)
+            cat /proc/sys/kernel/random/boot_id > /data/adb/nomount/.lkm.boot 2>/dev/null
+            echo "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $_zeng" > /data/adb/nomount/.lkm.build 2>/dev/null
             _evl=$("$_nm" v 2>/dev/null | head -n 1)
             _ev=$(printf '%s' "${_evl%% *}" | tr -dc '0-9')
         fi
@@ -192,17 +204,29 @@ if [ -x "$_nm" ]; then
             fi
         else
             ui_print "- Prism engine: v${_ev} (${_eb:+build $_eb, }responding)"
+            _esrc=unknown
+            command -v nm_lkm_engine_source >/dev/null 2>&1 && _esrc=$(nm_lkm_engine_source "${_bootcode:-}")
+            [ "$_esrc" = builtin ] && [ "$_bundled" = 1 ] &&
+                ui_print "- It is built into this kernel: the zip's engine modules stay unused"
             if [ -n "$_eb" ] && [ -n "$_zeng" ] && _nm_older "$_eb" "$_zeng"; then
-                # Built in: /sys/module/nomount without initstate. A loaded module leaves /sys/module.
-                if [ ! -d /sys/module/nomount ] || [ -e /sys/module/nomount/initstate ]; then
-                    ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
-                    ui_print "   replaced at the next boot; one built into the kernel needs"
-                    ui_print "   a kernel rebuilt with it for this release's engine fixes."
-                else
-                    ui_print "- ℹ️  This release's engine is build $_zeng, newer than the"
-                    ui_print "   kernel's: its engine fixes need a kernel rebuilt with it."
-                fi
+                case "$_esrc" in
+                    builtin)
+                        ui_print "! The kernel's engine is older than this release's ($_zeng)."
+                        ui_print "! Hiding still works. Flash a newer NoMount kernel to get"
+                        ui_print "! the engine fixes."
+                        ;;
+                    module)
+                        ui_print "- ℹ️  This release's engine is build $_zeng: it replaces"
+                        ui_print "   the running module at the next boot."
+                        ;;
+                    *)
+                        ui_print "- ℹ️  This release's engine is build $_zeng. An engine module is"
+                        ui_print "   replaced at the next boot; one built into the kernel needs"
+                        ui_print "   a newer NoMount kernel."
+                        ;;
+                esac
             fi
+            unset _esrc
         fi
         # The bundled modules are NOT dropped here any more. That used to happen
         # whenever lsmod showed no nomount line, read as "the engine is built
@@ -243,6 +267,10 @@ if [ -x "$_nm" ]; then
         elif [ "$_lskip" = recovery ] && [ "$_bundled" = 1 ]; then
             ui_print "! Installed from recovery: the engine module loads at the"
             ui_print "! next normal boot, not into the recovery kernel."
+        elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+            ui_print "! /data/adb/nomount cannot be written (storage full?), so the"
+            ui_print "! engine module was NOT tried now. The kernel is not"
+            ui_print "! implicated."
         elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
             ui_print "! This installer runs under the manager app's seccomp"
             ui_print "! filter, which blocks loading a kernel module, so the"
@@ -259,6 +287,10 @@ if [ -x "$_nm" ]; then
             ui_print "! Another NoMount engine is built into this kernel, the"
             ui_print "! Suite's engine can't load beside it. Use a kernel"
             ui_print "! built without it."
+        elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
+            ui_print "! This zip has no engine module for this kernel's KMI"
+            ui_print "! generation, and another one's could crash it. Update"
+            ui_print "! the Suite, or use a kernel with NoMount built in."
         elif [ "${NM_LKM_NOMATCH:-}" = 1 ]; then
             ui_print "! This zip carries no engine module for this kernel's"
             ui_print "! KMI. Use a kernel with NoMount built in."
@@ -423,6 +455,8 @@ elif [ "$_denied" = 1 ]; then
     ui_print "  the kernel is the wrong move - the socket was refused, not absent."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = disabled ]; then
     ui_print "- next step: clear the disable flag (see above), then reboot."
+elif [ "$_eng" != 1 ] && [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+    ui_print "- next step: free some storage, then reboot. The boot tries the engine module."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
     ui_print "- next step: reboot. The boot loads the engine module outside the"
     ui_print "  manager's seccomp filter."
@@ -457,6 +491,9 @@ if [ "$_eng" != 1 ]; then
     elif [ "$_booted" != "1" ]; then
         ui_print "! INSTALLED - engine state UNKNOWN (no running kernel to"
         ui_print "! ask). Reboot and re-check before relying on it."
+    elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
+        ui_print "! INSTALLED - the engine module was not tried: /data could"
+        ui_print "! not be written. See the next step above."
     elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
         ui_print "! INSTALLED - the engine module loads at the next boot,"
         ui_print "! not now: the manager's seccomp filter blocks it here."

@@ -63,13 +63,61 @@ fn mount_state(target: &Path) -> Option<bool> {
 /// then MNT_DETACHes it and reports success: the path reverts to stock, our content is
 /// never served, and nothing records what was destroyed. `None` means the table could not
 /// be read, which is not a licence to claim it either.
-fn mount_here_is_ours(target: &Path, source: &Path) -> Option<bool> {
+fn mount_here_is_ours(target: &Path, source: &Path) -> Option<Origin> {
     let body = fs::read("/proc/self/mountinfo").ok()?;
     let rows = crate::absorb::parse_mountinfo_bytes(&body);
     let roots = crate::absorb::fs_roots(&rows);
     // The last row at a path is the one a lookup resolves to.
     let top = rows.iter().rfind(|r| r.target == target)?;
-    Some(crate::absorb::source_of(top, &roots).as_deref() == Some(source))
+    Some(origin_of(top, &roots, source))
+}
+
+/// ksud moves a module it hot-installs over into the first, and renames that to the second
+/// at the next (soft) boot before deleting it. Each entry is `<id>.<nanoseconds>`.
+const HOT_TRASH: [&str; 2] =
+    ["/data/adb/ksu/hot_install_trash", "/data/adb/ksu/hot_install_trash.old"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The file `source` names now.
+    Live,
+    /// The file `source` named before its module was updated, removed or hot-installed over.
+    /// A soft reboot keeps the mount, and it still serves the old file.
+    Replaced,
+    Other,
+}
+
+fn origin_of(
+    r: &crate::absorb::MountRow,
+    roots: &std::collections::HashMap<String, PathBuf>,
+    source: &Path,
+) -> Origin {
+    let Some(from) = crate::absorb::source_of(r, roots) else { return Origin::Other };
+    if from == source {
+        return Origin::Live;
+    }
+    // d_path() marks a root whose file is gone with "//deleted".
+    let bytes = from.as_os_str().as_encoded_bytes();
+    let path = match bytes.strip_suffix(b"//deleted") {
+        Some(b) => Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b)),
+        None => from.as_path(),
+    };
+    if path == source || trashed_copy(path, source) { Origin::Replaced } else { Origin::Other }
+}
+
+fn trashed_copy(path: &Path, source: &Path) -> bool {
+    let Ok(want) = source.strip_prefix(crate::mount::MODULES_DIR) else { return false };
+    let Some(rel) = HOT_TRASH.iter().find_map(|d| path.strip_prefix(d).ok()) else { return false };
+    let (mut want, mut rel) = (want.components(), rel.components());
+    let (Some(id), Some(entry)) = (want.next(), rel.next()) else { return false };
+    let (Some(id), Some(entry)) = (id.as_os_str().to_str(), entry.as_os_str().to_str()) else {
+        return false;
+    };
+    entry
+        .strip_prefix(id)
+        .and_then(|e| e.strip_prefix('.'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && want.as_path() == rel.as_path()
 }
 
 /// Ask for the length, then read. The fixed 256-byte buffer this replaces did not
@@ -108,20 +156,27 @@ fn read_selinux(p: &Path) -> Option<Vec<u8>> {
     if label.is_empty() { None } else { Some(label) }
 }
 
-fn restore_selinux(p: &Path, label: &[u8]) {
-    if let Ok(c) = cstr(p) {
-        unsafe {
-            libc::lsetxattr(c.as_ptr(), SELINUX_XATTR.as_ptr() as *const libc::c_char,
-                            label.as_ptr() as *const libc::c_void, label.len(), 0);
-        }
+/// False when the file is there and did not take the label.
+fn restore_selinux(p: &Path, label: &[u8]) -> bool {
+    let Ok(c) = cstr(p) else { return true };
+    let r = unsafe {
+        libc::lsetxattr(c.as_ptr(), SELINUX_XATTR.as_ptr() as *const libc::c_char,
+                        label.as_ptr() as *const libc::c_void, label.len(), 0)
+    };
+    if r == 0 {
+        return true;
     }
+    let e = std::io::Error::last_os_error();
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return true;
+    }
+    eprintln!("nomount: could not put the SELinux label back on {}: {e}", p.display());
+    false
 }
 
-fn restore_source_label(source: &Path, lbl: &str) {
-    if source.as_os_str().is_empty() {
-        return;
-    }
-    restore_selinux(source, format!("{}\0", label_to_restore(lbl)).as_bytes());
+fn restore_source_label(source: &Path, lbl: &str) -> bool {
+    source.as_os_str().is_empty()
+        || restore_selinux(source, format!("{}\0", label_to_restore(lbl)).as_bytes())
 }
 
 fn label_to_restore(lbl: &str) -> &str {
@@ -169,14 +224,20 @@ pub fn apply(source: &Path, target: &Path) -> Result<BindOutcome> {
     let _lock = Lock::acquire()?;
     // Unknown reads as "not mounted" here: binding again over our own bind is recoverable,
     // refusing to bind because we could not look is not.
-    if mount_state(target).unwrap_or(false) {
+    while mount_state(target).unwrap_or(false) {
         // Something is mounted here -- but is it OURS? Claiming it otherwise writes a
         // binds.list row for a mount another module made, and teardown_all takes that row
         // at its word on the next pass. Refusing costs this one bind; claiming it costs
         // whoever owns the mount their content, irreversibly, with no record.
         match mount_here_is_ours(target, source) {
-            Some(true) => {}
-            Some(false) => bail!(
+            Some(Origin::Live) => {}
+            Some(Origin::Replaced) => {
+                if let Err(e) = umount_target(target) {
+                    bail!("{t} still serves the module's previous file and could not be umounted ({e})");
+                }
+                continue;
+            }
+            Some(Origin::Other) => bail!(
                 "{t} already carries a mount from somewhere else; binding over it or \
                  recording it as ours would take down content this Suite did not serve"
             ),
@@ -285,7 +346,11 @@ pub fn register_try_umount() -> (usize, usize) {
     }
     let mut done = 0;
     let mut failed = 0;
-    for (target, _) in tracked() {
+    for (target, source) in tracked() {
+        // A row kept only to put a source's label back has no bind of ours to unmount.
+        if matches!(recorded_here(&target, &source), Here::Nothing | Here::Foreign) {
+            continue;
+        }
         match crate::ksu::umount_list_add(&target, libc::MNT_DETACH as u32) {
             Ok(()) => done += 1,
             Err(e) => {
@@ -334,9 +399,7 @@ fn recorded_here(target: &Path, source: &Path) -> Here {
 
 fn here_in(rows: &[crate::absorb::MountRow], target: &Path, source: &Path) -> Here {
     let roots = crate::absorb::fs_roots(rows);
-    let ours = |r: &&crate::absorb::MountRow| {
-        crate::absorb::source_of(r, &roots).as_deref() == Some(source)
-    };
+    let ours = |r: &&crate::absorb::MountRow| origin_of(r, &roots, source) != Origin::Other;
     let at: Vec<&crate::absorb::MountRow> = rows.iter().filter(|r| r.target == target).collect();
     match at.last() {
         None => Here::Nothing,
@@ -424,11 +487,12 @@ pub fn teardown_all() -> bool {
                 // binds.list outlives a reboot and the binds do not: after one, whatever is
                 // here was put there by another module's post-fs-data.sh.
                 println!(
-                    "nomount: not unmounting {}: what is mounted there now is not the recorded \
-                     bind, so its row is dropped",
+                    "nomount: not unmounting {}: what is mounted there now is not the recorded bind",
                     t.display()
                 );
-                restore_source_label(&s, &lbl);
+                if !restore_source_label(&s, &lbl) {
+                    kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
+                }
                 continue;
             }
             Here::Buried | Here::Unknown => {
@@ -452,7 +516,9 @@ pub fn teardown_all() -> bool {
             kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
             continue;
         }
-        restore_source_label(&s, &lbl);
+        if !restore_source_label(&s, &lbl) {
+            kept.push_str(&format!("{}\t{}\t{}\n", t.display(), s.display(), lbl));
+        }
     }
     if !kept.is_empty() {
         if let Err(e) = write_binds_list(&kept) {
@@ -552,5 +618,39 @@ mod tests {
         assert_eq!(here_in(&rows(&row(90, "/adb/modules/B/my_product/etc/x")), t, src), Here::Foreign);
         let stacked = row(90, "/adb/modules/A/my_product/etc/x") + &row(91, "/adb/modules/B/x");
         assert_eq!(here_in(&rows(&stacked), t, src), Here::Buried);
+    }
+
+    #[test]
+    fn a_bind_whose_module_was_replaced_is_still_ours() {
+        let src = Path::new("/data/adb/modules/A/my_product/etc/x");
+        let origin = |root: &str| {
+            let rows = crate::absorb::parse_mountinfo(&format!(
+                "30 1 254:40 / /data rw - ext4 /dev/block/dm-40 rw\n\
+                 90 30 254:40 {root} /my_product/etc/x rw - ext4 /dev/block/dm-40 rw\n"
+            ));
+            let roots = crate::absorb::fs_roots(&rows);
+            origin_of(rows.last().unwrap(), &roots, src)
+        };
+        assert_eq!(origin("/adb/modules/A/my_product/etc/x"), Origin::Live);
+        for replaced in [
+            "/adb/modules/A/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash/A.1766550000123456789/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.1/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash.old/A.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash.old/A.1/my_product/etc/x//deleted",
+        ] {
+            assert_eq!(origin(replaced), Origin::Replaced, "{replaced}");
+        }
+        for other in [
+            "/adb/modules/B/my_product/etc/x//deleted",
+            "/adb/ksu/hot_install_trash/B.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.b.1/my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A./my_product/etc/x",
+            "/adb/ksu/hot_install_trash/A.1/my_product/etc/y",
+            "/adb/ksu/hot_install_trash/A.1",
+            "/adb/ksu/other/A.1/my_product/etc/x",
+        ] {
+            assert_eq!(origin(other), Origin::Other, "{other}");
+        }
     }
 }

@@ -30,12 +30,15 @@ _decline() {
 # $NMDIR is 0700 root:root so only root can have put it there, but a request is a command
 # to run the engine binary: verify rather than assume.
 _own=$(stat -c '%u:%g' "$REQ" 2>/dev/null)
+# Another handler took it between the two looks.
+[ -n "$_own" ] || [ -e "$REQ" ] || exit 0
 rm -f "$REQ"
 if [ "$_own" != "0:0" ]; then
     nmlog "⚠ check request was owned by $_own, not root - ignored"
     _decline "the request was not root's"
 fi
 
+nm_paused && _decline "you paused the Suite"
 [ -e "$NMDIR/disabled" ] && _decline "the Suite is parked by the bootloop guard"
 nm_set_bin
 [ -x "$BIN" ] || _decline "the engine binary is missing or not executable"

@@ -33,9 +33,16 @@ echo "== what is really there (root, no guard acts) =="
 root_out=$("$PROBE" 2>&1)
 printf '%s\n' "$root_out"
 root_n=$(printf '%s\n' "$root_out" | sed -n 's|^statmount/listmount: \([0-9]*\) module-rooted.*|\1|p')
+root_ids=$(printf '%s\n' "$root_out" | sed -n 's|^ids: \([0-9]* [0-9]*\)$|\1|p')
 echo "-- mountinfo, for comparison --"
 root_mi=$(grep -c '/adb/modules/' /proc/self/mountinfo 2>/dev/null)
 echo "$root_mi"
+if [ -z "$root_n" ] || [ -z "$root_ids" ]; then
+	echo
+	echo "UNMEASURED: the probe gave no mount count as root, so there is no baseline."
+	echo "RESULT: UNMEASURED (not a pass)"
+	exit 2
+fi
 # With nothing module-rooted mounted at all, "the uid sees none" holds whether or not the
 # filter works, so the comparison below would pass without measuring anything.
 if [ "$root_n" = 0 ] && [ "${root_mi:-0}" = 0 ]; then
@@ -65,7 +72,7 @@ if [ -z "$HID" ]; then
 fi
 echo "uid: $HID"
 chmod 755 "$PROBE"
-hid_out=$(su "$HID" -c "$PROBE" 2>&1)
+hid_out=$(su "$HID" -c "$PROBE $root_ids" 2>&1)
 hid_rc=$?
 printf '%s\n' "$hid_out"
 echo "-- that uid's mountinfo --"

@@ -66,9 +66,24 @@ pub fn write_keeping(
     previous: &HashMap<PathBuf, String>,
     keep: &[PathBuf],
 ) {
+    let body = rows(served, previous, keep);
+    if let Err(e) = crate::statefile::write_atomic(STATE, body.join("\n")) {
+        eprintln!("nomount: could not write {STATE}: {e} - a hot-swapped module may serve stale bytes until the next boot");
+    }
+}
+
+fn rows(
+    served: &[(PathBuf, PathBuf)],
+    previous: &HashMap<PathBuf, String>,
+    keep: &[PathBuf],
+) -> Vec<String> {
     let mut body: Vec<String> = served
         .iter()
-        .filter_map(|(t, s)| Some(format!("{}\t{}", t.display(), identity(s)?)))
+        // A source that cannot be read now has not changed what the engine serves.
+        .filter_map(|(t, s)| {
+            let id = identity(s).or_else(|| previous.get(t).cloned())?;
+            Some(format!("{}\t{}", t.display(), id))
+        })
         .collect();
     for t in keep {
         if served.iter().any(|(st, _)| st == t) {
@@ -78,9 +93,7 @@ pub fn write_keeping(
             body.push(format!("{}\t{}", t.display(), prev));
         }
     }
-    if let Err(e) = crate::statefile::write_atomic(STATE, body.join("\n")) {
-        eprintln!("nomount: could not write {STATE}: {e} - a hot-swapped module may serve stale bytes until the next boot");
-    }
+    body
 }
 
 #[cfg(test)]
@@ -93,6 +106,14 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_read_keeps_what_was_recorded() {
+        let gone = tempdir().join("gone");
+        let prev = HashMap::from([(PathBuf::from("/system/a"), "1:2".to_string())]);
+        assert_eq!(rows(&[("/system/a".into(), gone.clone())], &prev, &[]), ["/system/a\t1:2"]);
+        assert!(rows(&[("/system/b".into(), gone)], &prev, &[]).is_empty());
     }
 
     /// The hot-install shape: same path, different file behind it.

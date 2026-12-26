@@ -89,10 +89,12 @@ echo "== does it name itself in the ring buffer? =="
 # line is a per-guard line whatever it ends with.
 # The per-probe warnings (a surface one guard cannot reach) are deliberate too: they are what
 # lkm-guards keeps for check. Same patterns as tests/qemu/smoke.py's PROBE_OFF.
+# So is the kernel's own line for the empty __versions of the 6.12 and 6.18 modules.
 # Anchored like smoke.py's PROBE_OFF: SELinux relabel lines end in ".../meta-nomount:".
 k=$(dmesg 2>/dev/null | grep -E '(^|\] ?)nomount:' \
 	| grep -vE 'nomount: guard [a-z_]+ |[0-9]+ of [0-9]+ guards armed' \
 	| grep -vE 'nomount: .*(cannot (probe|redirect)|staying visible|is inlined into|not inside nm_rd_call)' \
+	| grep -v 'nomount: no symbol version for module_layout' \
 	| grep -c .)
 if [ -e /data/adb/nomount/kmsg ]; then
 	note "kmsg opt-in marker present, so $k line(s) is expected"
@@ -195,12 +197,15 @@ else
 	mino=$(printf '%s\n' "$out" | sed -n 's/^mapsino  *//p')
 	fino=$(printf '%s\n' "$out" | sed -n 's/^statino  *//p')
 	sdev=$(stat -c '%d' "$APK" 2>/dev/null); sino=$(stat -c '%i' "$APK" 2>/dev/null)
-	bino=$(stat -c '%i' "$SRC" 2>/dev/null)
+	bino=$(stat -c '%i' "$SRC" 2>/dev/null); bdev=$(stat -c '%d' "$SRC" 2>/dev/null)
 	# /proc/<pid>/maps prints MAJOR:MINOR in hex; stat %d is the packed decimal dev_t.
 	# Both guarded: a malformed $((...)) ends the whole script in sh.
 	case "$sdev" in ''|*[!0-9]*) sdev=0 ;; esac
 	smaj=$(( ((sdev >> 8) & 0xfff) | ((sdev >> 32) & ~0xfff) ))
 	smin=$(( (sdev & 0xff) | ((sdev >> 12) & ~0xff) ))
+	case "$bdev" in ''|*[!0-9]*) bdev=0 ;; esac
+	bmaj=$(( ((bdev >> 8) & 0xfff) | ((bdev >> 32) & ~0xfff) ))
+	bmin=$(( (bdev & 0xff) | ((bdev >> 12) & ~0xff) ))
 	case "$mdev" in
 	*[!0-9a-f:]* | '' | :* | *: | *:*:*) mmaj=x; mmin=x ;;
 	*) mmaj=$((0x${mdev%%:*})); mmin=$((0x${mdev##*:})) ;;
@@ -214,7 +219,7 @@ else
 	cdev=
 	[ -n "$CTL" ] && cdev=$("$PROBE" -u "$READER" "$CTL" "$(basename "$CTL")" 2>/dev/null | sed -n 's/^mapsdev  *//p')
 	case "$cdev" in
-	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=$smaj; cmin=$smin; cwhat="stat" ;;
+	*[!0-9a-f:]* | '' | :* | *: | *:*:*) cmaj=?; cmin=?; cwhat="nothing: no stock sibling" ;;
 	*) cmaj=$((0x${cdev%%:*})); cmin=$((0x${cdev##*:})); cwhat="stock sibling $CTL" ;;
 	esac
 	note "$APK: maps rows=$mrows dev=$mdev ino=$mino | stat dev=$smaj:$smin ino=$sino | backing ino=${bino:-?} | expected dev $cmaj:$cmin from $cwhat"
@@ -222,12 +227,14 @@ else
 		um "the probe found no maps row for the mapping"
 	elif [ "$mino" != "$sino" ] || [ "$mino" != "$fino" ]; then
 		bad "maps reports ino $mino, stat says $sino (fstat $fino): the two views disagree"
+	elif [ -n "$bino" ] && [ "$mino" = "$bino" ] && [ "$mmaj:$mmin" = "$bmaj:$bmin" ]; then
+		bad "maps reports the backing file's dev $bmaj:$bmin and ino $bino"
+	elif [ "$cmaj" = "?" ]; then
+		um "no stock .apk beside $APK to say which dev maps should show"
 	elif [ "$mmaj:$mmin" != "$cmaj:$cmin" ]; then
 		bad "maps reports dev $mmaj:$mmin, $cwhat says $cmaj:$cmin"
-	elif [ -n "$bino" ] && [ "$mino" = "$bino" ]; then
-		bad "maps and stat both report the backing file's ino $bino"
 	else
-		ok "maps reports dev $mmaj:$mmin as $cwhat does, stat's ino $sino, not the backing ino"
+		ok "maps reports dev $mmaj:$mmin as $cwhat does, stat's ino $sino, not the backing file"
 	fi
 fi
 

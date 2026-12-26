@@ -25,7 +25,7 @@ nmlog() {
 }
 
 nmlog_absorb_notes() {
-    printf '%s\n' "$1" | grep -i -e 'uninstalled module' -e 'released [0-9]* absorbed rule' -e 'absorbed row(s) whose' -e 'held [0-9]* absorbed rule' | while IFS= read -r _l; do
+    printf '%s\n' "$1" | grep -i -e 'uninstalled module' -e 'released [0-9]* absorbed rule' -e 'absorbed row(s) whose' -e 'held [0-9]* absorbed rule' -e '^unused /' | while IFS= read -r _l; do
         [ -n "$_l" ] && nmlog "$_l"
     done
 }
@@ -77,7 +77,7 @@ nm_card() {
     _cd=$1
     # Magisk: no WebUI, and service.sh links nomount onto PATH only for KernelSU and APatch.
     if [ -z "$APATCH" ] && ! command -v apd >/dev/null 2>&1 && ! command -v ksud >/dev/null 2>&1; then
-        _cd=$(printf '%s' "$_cd" | sed "s|tap Reload in the WebUI|run ${BIN:-nomount} reload|; s|see the WebUI|tap the action button|")
+        _cd=$(printf '%s' "$_cd" | sed "s|tap Reload in the WebUI|run ${BIN:-nomount} reload|; s|see the WebUI|tap the action button|; s|resume in the WebUI, or run nomount guard resume|tap the action button twice to resume|")
     fi
     _cp="$MODDIR/module.prop"
     [ -f "$_cp" ] || return 1
@@ -265,13 +265,19 @@ nm_incident_since_good() {
 
 # A kernel panic or watchdog from the boot that died, if the kernel kept one in pstore.
 nm_incident_pstore() {
-    _ps=$(grep -hsE 'Kernel panic|Internal error|BUG:|watchdog|nomount' /sys/fs/pstore/console-ramoops* \
-        /sys/fs/pstore/dmesg-ramoops* 2>/dev/null | head -n 20)
+    _pd=${NM_PSTORE:-/sys/fs/pstore}
+    _ps=$(grep -hsE 'Kernel panic|Internal error|BUG:|watchdog|nomount' "$_pd"/console-ramoops* \
+        "$_pd"/dmesg-ramoops* 2>/dev/null | head -n 20)
+    # A backtrace line of ours. The log lines and module list name nomount on every boot.
+    grep -qsE 'Kernel panic|Internal error|BUG:' "$_pd"/console-ramoops* "$_pd"/dmesg-ramoops* 2>/dev/null \
+        && grep -qsE '(^|[^a-z0-9_])_*(nm|nomount)_[A-Za-z0-9_.$]*\+0x|\+0x.*\[nomount\]' \
+            "$_pd"/console-ramoops* "$_pd"/dmesg-ramoops* 2>/dev/null \
+        && echo "crash_in_nomount=yes"
     if [ -n "$_ps" ]; then
         echo "pstore:"
         printf '%s\n' "$_ps" | sed 's/^/  /'
     fi
-    unset _ps
+    unset _ps _pd
 }
 
 # Keeps the last three records, so a recurring cause shows as a pattern.
@@ -399,7 +405,13 @@ nm_lkm_boot_load() {
     # shellcheck source=module/lkm-load.sh
     . "$MODDIR/lkm-load.sh" 2>/dev/null || return 0
 
-    nm_lkm_probe && return 0
+    if nm_lkm_probe; then
+        # One caller of a boot says it, and not over a module metamount.sh loaded first.
+        [ "${NMLOG_TAG:-}" = post-fs-data ] &&
+            [ "$(cat "$NMDIR/.lkm.boot" 2>/dev/null)" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] &&
+            nmlog "engine: built into this kernel ($("$NM_BIN" v 2>/dev/null | head -n 1)), this zip's engine modules stay unused, no reinstall needed"
+        return 0
+    fi
     # metamount.sh calls this again after post-fs-data.sh. When the module went in but nm
     # cannot answer (rc 2) the probe fails there too, and every loader would run a second init.
     _lgid=$(cat "$NM_BOOT_ID" 2>/dev/null)
@@ -409,7 +421,14 @@ nm_lkm_boot_load() {
     fi
     nm_lkm_load_best "$MODDIR/lkm"
     _lrc=$?
-    case "$_lrc" in 0|2) [ -n "$_lgid" ] && echo "$_lgid" > "$NMDIR/.lkm.boot" 2>/dev/null; nm_lkm_save_guards ;; esac
+    case "$_lrc" in
+        0|2)
+            if [ -n "$_lgid" ]; then
+                echo "$_lgid" > "$NMDIR/.lkm.boot" 2>/dev/null
+                echo "$_lgid $(sed -n 's/^engineBuild=//p' "$MODDIR/module.prop" 2>/dev/null)" > "$NMDIR/.lkm.build" 2>/dev/null
+            fi
+            nm_lkm_save_guards ;;
+    esac
     if [ "$_lrc" = 0 ] && [ "${NM_LKM_SOURCE:-}" = previous ]; then
         # The copy kept from before this update is another engine build than this zip's.
         for _zk in "$MODDIR"/lkm/nomount-*.ko; do break; done
@@ -424,6 +443,8 @@ nm_lkm_boot_load() {
         nm_lkm_prune "$MODDIR/lkm"
     elif [ "${NM_LKM_NOMATCH:-}" = builtin ]; then
         nmlog "⛔ another NoMount engine is built into this kernel, the Suite's engine can't load beside it - nothing will be injected this boot. Use a kernel built without it."
+    elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
+        nmlog "⛔ this zip has no engine module for this kernel's KMI generation ($(uname -r)) - nothing will be injected this boot. Update the Suite, or use a kernel with NoMount built in."
     elif [ "${NM_LKM_NOMATCH:-}" = pruned ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
         nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the zip."
     elif [ "${NM_LKM_NOMATCH:-}" = 1 ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
@@ -577,7 +598,7 @@ nm_early_absorb() {
     nm_pass_ran || return 0
     [ -x "$BIN" ] || return 0
     [ -f "$NMDIR/my_hookless" ] || return 0
-    _ea=$(nmto 60 "$BIN" absorb --early 2>&1)
+    _ea=$(nmto 60 "$BIN" absorb --early --auto 2>&1)
     _ea_rc=$?
     nmlog_absorb_notes "$_ea"
     if [ "$_ea_rc" -eq 124 ]; then
@@ -622,6 +643,12 @@ nm_guard_arm_now() {
     unset _f
     _gid=$(cat "$NM_BOOT_ID" 2>/dev/null)
     if [ -n "$_gid" ] && [ "$(cat "$NMDIR/guard.ts" 2>/dev/null)" = "$_gid" ]; then
+        unset _gid
+        return 0
+    fi
+    # A paused boot serves nothing, so it says nothing about the Suite.
+    if nm_paused; then
+        cat "$NM_BOOT_ID" > "$NMDIR/guard.ts" 2>/dev/null
         unset _gid
         return 0
     fi
@@ -790,21 +817,52 @@ nm_guard_late_release() {
     nm_lastgood_write
 }
 
+# A pass after the unlock comes after the release: it counts the boot again while it runs.
+# $1 = this boot's count, empty to leave the count alone; the rest is the pass.
+nm_guard_pass() {
+    _gpc=$1; shift
+    case "$_gpc" in
+        ''|*[!0-9]*|0) unset _gpc; "$@"; return ;;
+    esac
+    echo "$_gpc" > "$NMDIR/bootcount"; nm_stage after-unlock; sync 2>/dev/null
+    "$@"
+    nm_guard_count_clear
+    nm_stage finished
+    unset _gpc
+}
+
 # sys.system_server.start_count counts every start since the KERNEL booted, and a manager
 # "soft reboot" (ksud soft-reboot: stop, the boot scripts, start) keeps it, so three of them
 # read as a crash loop. Recorded before zygote; $1 = the start count read then.
 nm_ssc_base_record() {
     _sb=$1
     case "$_sb" in ''|*[!0-9]*) _sb=0 ;; esac
-    echo "$(cat "$NM_BOOT_ID" 2>/dev/null) $_sb" > "$NMDIR/.ssc_base.nm$$" 2>/dev/null &&
+    # A late-loaded root mounts after Android is up, so its first pass of a kernel boot finds
+    # starts too. That one loaded the engine module itself: it is marked, and counts as cold.
+    _sf=""
+    if [ -n "${KSU_LATE_LOAD:-}${APATCH_LATE_LOAD:-}" ]; then
+        _sp=""
+        [ -f "$NMDIR/.ssc_base" ] && read -r _sp _ < "$NMDIR/.ssc_base"
+        [ "$_sp" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] || _sf=" first"
+    fi
+    echo "$(cat "$NM_BOOT_ID" 2>/dev/null) $_sb$_sf" > "$NMDIR/.ssc_base.nm$$" 2>/dev/null &&
         mv -f "$NMDIR/.ssc_base.nm$$" "$NMDIR/.ssc_base" 2>/dev/null
-    unset _sb
+    unset _sb _sf _sp
+}
+
+# APatch starts the metamodule's service.sh twice per session. mkdir picks one; the boot
+# scripts that run before either clear it for the next session. No boot id, no guard.
+nm_service_claim() {
+    [ "${APATCH:-}" = true ] || return 0
+    _sc=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    [ -n "$_sc" ] || return 0
+    mkdir "$NMDIR/.service.$_sc" 2>/dev/null || [ ! -d "$NMDIR/.service.$_sc" ]
 }
 
 # Starts before this session, as recorded in this kernel boot; 0 on a cold boot.
 nm_ssc_base() {
     _sbb=""; _sbn=0
-    [ -f "$NMDIR/.ssc_base" ] && read -r _sbb _sbn < "$NMDIR/.ssc_base"
+    [ -f "$NMDIR/.ssc_base" ] && read -r _sbb _sbn _ < "$NMDIR/.ssc_base"
     case "$_sbn" in ''|*[!0-9]*) _sbn=0 ;; esac
     { [ -n "$_sbb" ] && [ "$_sbb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; } || _sbn=0
     echo "$_sbn"
@@ -817,17 +875,28 @@ nm_ssc_since() {
     echo $(($1 - ${2:-0}))
 }
 
+nm_soft_session() {
+    case "$(cat "$NMDIR/.ssc_base" 2>/dev/null)" in *" first") return 1 ;; esac
+    [ "$(nm_ssc_base)" -gt 0 ]
+}
+
+# A resume or re-arm in this very boot: the probation is for the next one.
+nm_probation_waits() {
+    [ -s "$NMDIR/probation" ] && [ "$(cat "$NMDIR/probation")" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]
+}
+
 # A soft-reboot session runs the new scripts over the LKM the cold boot loaded, so it proves
 # nothing about new engine code: the install or re-arm probation waits for a cold boot.
 nm_probation_end() {
-    [ "$(nm_ssc_base)" -gt 0 ] && return 0
+    nm_soft_session && return 0
+    nm_probation_waits && return 0
     rm -f "$NMDIR/probation"
 }
 
 # Probation parks on one failed boot because its counter starts at 1, so a soft session that
 # keeps the probation keeps that 1 too.
 nm_guard_count_clear() {
-    if [ -e "$NMDIR/probation" ] && [ "$(nm_ssc_base)" -gt 0 ]; then
+    if [ -e "$NMDIR/probation" ] && { nm_soft_session || nm_probation_waits; }; then
         echo 1 > "$NMDIR/bootcount"
     else
         rm -f "$NMDIR/bootcount"
@@ -837,6 +906,7 @@ nm_guard_count_clear() {
 # Watcher state from this kernel boot may belong to watchers still running, since a soft
 # reboot re-runs the boot scripts without a new kernel boot. Only an earlier boot's is stale.
 nm_watch_state_reset() {
+    rm -rf "$NMDIR"/.service.* 2>/dev/null
     _wb=""
     [ -f "$NMDIR/.watchers" ] && read -r _wb _wrest < "$NMDIR/.watchers"
     if [ -z "$_wb" ] || [ "$_wb" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
@@ -865,6 +935,37 @@ nm_watchers_stop() {
     fi
     rm -f "$NMDIR/.watchers" 2>/dev/null
     unset _wb _wp _w _wc
+}
+
+# `nomount guard pause` leaves pause-next; the first boot script turns it into `disabled`
+# before anything loads. A park the guard is about to make, or made, wins and drops it. The
+# boot id keeps a script that runs again in the boot it was tapped in from taking it early.
+nm_pause_take() {
+    [ -e "$NMDIR/pause-next" ] || return 0
+    _pb=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    if [ -n "$_pb" ] && grep -q "boot=$_pb" "$NMDIR/pause-next" 2>/dev/null; then
+        unset _pb
+        return 0
+    fi
+    unset _pb
+    _pc=$(cat "$NMDIR/bootcount" 2>/dev/null)
+    case "$_pc" in ''|*[!0-9]*) _pc=0 ;; esac
+    if [ -e "$NMDIR/disabled" ] || [ -f "$NMDIR/.install-insmod" ] || [ "$_pc" -ge 2 ]; then
+        rm -rf "${NMDIR:?}/pause-next" 2>/dev/null
+    elif mv -f "$NMDIR/pause-next" "$NMDIR/disabled" 2>/dev/null; then
+        nmlog "paused by you - nothing is served or hidden until you resume"
+    fi
+    unset _pc
+    return 0
+}
+
+# `nomount guard pause` writes the word; the guard's own marker is empty.
+nm_paused() { grep -q '^paused' "$NMDIR/disabled" 2>/dev/null; }
+
+# The manager's card for a boot that serves nothing because of the marker.
+nm_parked_card() {
+    if nm_paused; then echo "⏸ paused by you - resume in the WebUI, or run nomount guard resume"
+    else echo "⛔ disabled - bootloop guard tripped, see the WebUI"; fi
 }
 
 nm_guard_armed() {

@@ -1,7 +1,7 @@
 
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -25,6 +25,10 @@ pub struct Summary {
     /// alone rather than replaced with a set we could not build. Stale, still hiding.
     pub extra_unreadable: bool,
     pub conceal_unreadable: bool,
+    /// Entries the kernel should no longer hold, and still may.
+    pub stale_left: bool,
+    /// ghostpaths entries whose name an app still reads in a listing of the folder.
+    pub still_listed: Vec<String>,
 }
 
 impl Summary {
@@ -33,6 +37,16 @@ impl Summary {
     }
 
     fn warning(&self) -> Option<String> {
+        const STALE: &str = "the kernel would not take a table update, so it may still hold old \
+                             entries - the next sync tries again";
+        match (self.stale_left, self.main_warning()) {
+            (true, Some(w)) => Some(format!("{w}; {STALE}")),
+            (true, None) => Some(format!("\u{26a0} ghost cloak: {STALE}")),
+            (false, w) => w,
+        }
+    }
+
+    fn main_warning(&self) -> Option<String> {
         if self.cloak_unknown {
             return Some(
                 "\u{26a0} ghost cloak: nm would not answer, so whether this kernel has the \
@@ -101,6 +115,9 @@ impl Summary {
         None
     }
 }
+
+/// lkm/ghost.c.
+const GH_MAX_UIDS: usize = 128;
 
 const CTL_CHUNK: usize = 12 * 1024;
 
@@ -189,6 +206,10 @@ fn expand_ghost_uids(appids: &[u32], users: &[u32]) -> Vec<u32> {
 /// value. Hand-maintained, one absolute path per line, `#` comments. These are
 /// pushed as-is: the absence probe judges injected paths, and a path the Suite
 /// does not serve has nothing to probe.
+///
+/// The cloak answers calls that name the path. A listing of the folder it sits in still
+/// shows the name (`still_listed`), and for an `@name` socket `bind()` still answers that
+/// the name is taken.
 pub const EXTRA_PATHS: &str = "/data/adb/nomount/ghostpaths";
 
 /// A cloak list from disk, or `None` when the file is there and could not be read.
@@ -214,6 +235,36 @@ fn extra_paths() -> Option<Vec<String>> {
             .filter(|p| p.starts_with('/') || p.starts_with('@'))
             .collect(),
     )
+}
+
+/// Of `paths` (none of them served by a rule), the ones that exist in a folder apps can
+/// list: world-readable, or shared storage, which apps read through a group. The adbd
+/// socket is left out: phones list it whenever USB debugging is on.
+pub(crate) fn still_listed<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+    mode: impl Fn(&Path) -> Option<u32>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        if s == "/dev/socket/adbd" {
+            continue;
+        }
+        // `/dir/` hides what is inside, and that is what a listing of /dir shows.
+        let dir = if s.ends_with('/') { Some(p) } else { p.parent() };
+        let Some(dir) = dir.filter(|_| s.starts_with('/')) else { continue };
+        let shared = ["/sdcard", "/storage"].iter().any(|r| dir.starts_with(r));
+        if mode(p).is_some() && mode(dir).is_some_and(|m| shared || m & 0o004 != 0) {
+            out.push(s.into_owned());
+        }
+    }
+    out
+}
+
+pub(crate) fn path_mode(p: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    // The folder may be a symlink (/sdcard); the entry itself only has to exist.
+    std::fs::metadata(p).or_else(|_| std::fs::symlink_metadata(p)).ok().map(|m| m.mode())
 }
 
 pub const CONCEAL_PATH: &str = "/data/adb/nomount/uidconceal";
@@ -540,7 +591,9 @@ fn absent_to(uid: u32, paths: &[PathBuf]) -> Option<Vec<bool>> {
 }
 
 /// The kernel's ghost_rule_sane() (lkm/ghost.c), mirrored so a path it would refuse is
-/// never sent: one refused token fails the whole replace it rides in.
+/// never sent: one refused token fails the whole replace it rides in. A `.` or `..` part is
+/// refused here only: the kernel takes it, and it then hides
+/// only that exact spelling.
 pub(crate) const GH_RULE_LEN: usize = 192;
 
 pub(crate) fn ghost_rule_ok(s: &str) -> bool {
@@ -551,7 +604,7 @@ pub(crate) fn ghost_rule_ok(s: &str) -> bool {
     if b.first() == Some(&b'@') {
         return b.len() >= 2;
     }
-    if b.len() < 6 || b[0] != b'/' || s.contains("//") {
+    if b.len() < 6 || b[0] != b'/' || s.contains("//") || s.split('/').any(|c| c == "." || c == "..") {
         return false;
     }
     let slashes = b.iter().filter(|&&c| c == b'/').count();
@@ -656,7 +709,17 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
         }
     }
     if want.is_empty() {
-        let _ = nm.ghost_ctl(&format!("{kind}-"));
+        out.stale_left |= nm.ghost_ctl(&format!("{kind}-")).is_err();
+        return;
+    }
+    // The guards ask the engine who is hidden (nm_uid_blocked), so a uid table that ran out
+    // of slots uncloaks nobody: fill it once instead of one nm per entry on every sync.
+    if kind == 'u' && engine_keeps(&want).len() > GH_MAX_UIDS {
+        if live.is_none_or(|l| l.lines().filter(|l| l.starts_with("u ")).count() < GH_MAX_UIDS) {
+            let first = engine_keeps(&want)[..GH_MAX_UIDS].join("\n");
+            out.stale_left |= nm.ghost_ctl(&format!("u={first}")).is_err();
+        }
+        bump(out, kind, want.len());
         return;
     }
     let parts = chunks(&want);
@@ -687,7 +750,10 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
     }
     // Stale entries go last. An unreadable table leaves them in place: over-hiding until
     // the next sync, never under-hiding.
-    let Ok(live) = nm.ghost_list() else { return };
+    let Ok(live) = nm.ghost_list() else {
+        out.stale_left = true;
+        return;
+    };
     let stale: Vec<&str> = live
         .lines()
         .filter_map(|l| l.strip_prefix(prefix.as_str()))
@@ -695,7 +761,7 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
         .filter(|e| !e.is_empty() && !seen.contains(e))
         .collect();
     for part in chunks(&stale) {
-        let _ = nm.ghost_ctl(&format!("{kind}~{part}"));
+        out.stale_left |= nm.ghost_ctl(&format!("{kind}~{part}")).is_err();
     }
 }
 
@@ -784,6 +850,10 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
     } else {
         match extra_paths() {
             Some(extra) => {
+                out.still_listed = still_listed(
+                    extra.iter().map(Path::new).filter(|p| !cands.iter().any(|c| c == p)),
+                    path_mode,
+                );
                 let mut paths = ghostable;
                 for e in extra {
                     if !paths.contains(&e) {
@@ -835,6 +905,15 @@ pub fn run_sync(verbose: bool) -> Result<()> {
                     s.paths, s.uids
                 );
             } else if verbose {
+                if !s.still_listed.is_empty() {
+                    println!(
+                        "nomount ghost: \u{26a0} {} ghostpaths entr{} still named in a folder \
+                         listing that apps can read: {}",
+                        s.still_listed.len(),
+                        if s.still_listed.len() == 1 { "y is" } else { "ies are" },
+                        s.still_listed.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                    );
+                }
                 println!(
                     "nomount ghost: {} of {} rule target(s) ghosted, {} uid(s)",
                     s.paths, s.candidates, s.uids
@@ -1063,6 +1142,27 @@ mod tests {
         assert!(calls().ends_with("k g u=10002\n10001\n"), "an unreadable table pushes: {}", calls());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn more_hidden_apps_than_the_kernels_table_holds_cost_one_call() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("nm-ghost-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, log) = (d.join("nm"), d.join("log"));
+        std::fs::write(&f, format!("#!/bin/sh\necho x >> {}\n", log.display())).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = super::Nm::at(f.to_string_lossy().into_owned());
+        let calls = || std::fs::read_to_string(&log).map(|s| s.lines().count()).unwrap_or(0);
+        let uids: Vec<String> = (10_001..10_301u32).flat_map(|u| [u, u + 10_000]).map(|u| u.to_string()).collect();
+        let mut out = super::Summary::default();
+        super::push(&nm, 'u', &uids, None, &mut out);
+        assert_eq!((calls(), out.rejected_uids), (1, 0));
+        let full: String = uids.iter().step_by(2).take(super::GH_MAX_UIDS).map(|u| format!("u {u}\n")).collect();
+        super::push(&nm, 'u', &uids, Some(&full), &mut out);
+        assert_eq!((calls(), out.rejected_uids), (1, 0), "a full table is left alone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn engine_keeps_mirrors_the_kernels_uid_dedupe() {
         let got = super::engine_keeps(&["10001", "20001", "1010001", "1010002", "10002", "99001"]);
@@ -1119,6 +1219,32 @@ mod tests {
         assert!(all.len() > GHOST_MAX_UIDS, "the expansion is not pre-trimmed");
         assert_eq!(all[0], 10000, "primary-user appids lead");
         assert!(all.iter().take(many.len()).all(|u| many.contains(u)));
+    }
+
+    #[test]
+    fn still_listed_names_only_entries_in_a_folder_apps_can_list() {
+        let mode = |p: &Path| match p.to_str().unwrap() {
+            "/dev/socket" | "/data/open" | "/data/open/" => Some(0o40755),
+            "/data/local/tmp" => Some(0o40771),
+            "/sdcard" => Some(0o40770),
+            "/dev/socket/adbd" | "/dev/socket/x" | "/data/local/tmp/su" | "/sdcard/TWRP" => {
+                Some(0o100600)
+            }
+            _ => None,
+        };
+        let paths = [
+            "/dev/socket/adbd",
+            "/dev/socket/x",
+            "/dev/socket/gone",
+            "/data/local/tmp/su",
+            "/sdcard/TWRP",
+            "/data/open/",
+            "@abstract",
+        ];
+        assert_eq!(
+            still_listed(paths.iter().map(Path::new), mode),
+            ["/dev/socket/x", "/sdcard/TWRP", "/data/open/"]
+        );
     }
 
     #[test]
@@ -1229,14 +1355,14 @@ not-a-path -> /q
     }
 
     /// Pinned against the kernel's ghost_rule_sane(): any path it refuses fails the whole
-    /// replace it rides in, so Rust must refuse exactly the same set.
+    /// replace it rides in, so Rust must refuse all of those, and dot parts, which match nothing.
     #[test]
     fn ghost_rule_ok_matches_the_kernel() {
-        for ok in ["/dev/socket/adbd", "/system/etc/a", "/data/adb/x/", "@jdwp-control", "@x"] {
+        for ok in ["/dev/socket/adbd", "/system/etc/a", "/data/adb/x/", "@jdwp-control", "@x", "/a/.b/c", "/a/b/..c"] {
             assert!(ghost_rule_ok(ok), "{ok}");
         }
         let long = format!("/system/etc/{}", "x".repeat(180));
-        for bad in ["/sbin", "/su", "/dev/", "/debug_ramdisk", "/dev//socket", "@", "rel/a/b", "/a/b/c\0d"] {
+        for bad in ["/sbin", "/su", "/dev/", "/debug_ramdisk", "/dev//socket", "@", "rel/a/b", "/a/b/c\0d", "/a/./bc", "/a/b/..", "/a/b/./"] {
             assert!(!ghost_rule_ok(bad), "{bad}");
         }
         assert!(!ghost_rule_ok(&long), "{} bytes", long.len());
@@ -1296,5 +1422,8 @@ not-a-path -> /q
         assert!(w.contains("2 of 9 path(s) and 1 of 2 uid(s)"), "{w}");
 
         assert!(Summary::default().warning().is_none(), "a clean sync says nothing");
+        let both = Summary { stale_left: true, conceal_unreadable: true, ..Summary::default() };
+        let w = both.warning().unwrap();
+        assert!(w.contains("uidconceal") && w.contains("old entries"), "{w}");
     }
 }

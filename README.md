@@ -27,7 +27,7 @@ Not a goal: a fallback. With no engine, nothing is served; it does not switch to
 OverlayFS or Magic Mount.
 
 > **Beta.** Reports from other phones, managers and odd modules move it to
-> stable. `nomount export` builds the bundle, hide list redacted.
+> stable. See [Report a problem](#report-a-problem).
 
 <table>
   <tr>
@@ -57,10 +57,12 @@ that phone, not the Suite alone.</sub>
    NoMount) and reboot. Only one can run, and the installer stops beside another.
 2. Download `00_NoMount-Module` from the [latest release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest).
    It works on any kernel. It uses the engine built into a [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases), [`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases) or [`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases)
-   OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/).
+   OnePlus kernel, or your own build with `CONFIG_NOMOUNT=y` from [`hookless/`](hookless/), which
+   lacks the cloaks the builders add.
    On any other kernel it loads the engine as a module at boot (android12-5.10 to
    android17-6.18), which needs kprobes and kallsyms. Stock GKI kernels have both; some
-   custom kernels drop them.
+   custom kernels drop them. Flashing a kernel with NoMount built in later needs no
+   reinstall: from that boot on, the Suite uses the kernel's engine.
 3. Flash it from your manager, read the last lines of the install log, and reboot.
 4. Check it. In the WebUI, **Status** should read **Active** and **Nothing found**.
    From a root shell:
@@ -99,8 +101,8 @@ is android13-5.15.
 | android14-5.15 | `5.15.x-android14-…` | Google's GKI build |
 | android14-6.1 | `6.1.x-android14-…` | Google's GKI build |
 | android15-6.6 | `6.6.x-android15-…` | Google's GKI build |
-| android16-6.12 | `6.12.x-android16-…` | Google's GKI build |
-| android17-6.18 | `6.18.x-android17-…` | a source build (no GKI release yet) |
+| android16-6.12 | `6.12.x-android16-…` | Google's GKI builds of generations 5, 6 and 7 |
+| android17-6.18 | `6.18.x-android17-5-…`, `6.18.x-android17-6-…` | Google's GKI builds of both generations |
 
 The [`hookless/`](hookless/) patches that build the engine into a kernel cover 4.9
 to 6.18.
@@ -110,7 +112,11 @@ to 6.18.
 | Needs | a kernel built with `CONFIG_NOMOUNT=y` | kprobes and kallsyms |
 | Engine updates | flash a rebuilt kernel | come with the Suite update, after a reboot |
 | Listed as a kernel module | no | no: it leaves `/proc/modules`, `/sys/module` and kallsyms once loaded |
-| Maps cloak misses | - | `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+| Maps cloak misses | the address range (below); a `hookless/` build has no cloaks | the address range, `VmSize`/`statm` totals, `map_files/` entries, `smaps_rollup` |
+
+The maps cloak hides a library's name, not the memory it uses. If a root library stays
+loaded in an app, that app can test the gaps in its own `maps` with `mmap()`, see that
+one is in use, and read what is there.
 
 [`lkm/README.md`](lkm/README.md) has the details.
 
@@ -120,19 +126,29 @@ Module files are injected, not mounted (OnePlus `my_*` partitions excepted). App
 the hide list also get the stock files. The `my_*` binds are real mounts the hide list
 does not cover; on KernelSU, its DenyList unmounts them per app.
 
-- WebUI → **Hiding**: add a package, a glob (`*.duckdetector`), or **Add detector
-  globs** for 5 detector globs. `nomount uid preset detectors` adds those plus 43
+- WebUI → **Hiding**: add a package, a pattern (`*.duckdetector`), or **Hide from
+  detectors** for 5 detector patterns. `nomount uid preset detectors` adds those plus 43
   named detectors. One entry covers the app in every user and work profile.
 - Coming from Magic Mount or an overlay metamodule? KernelSU's "Umount modules" app
   profiles do nothing here until you pick **Follow** under **Hiding → Apps set to
-  “Umount modules” in KernelSU** (`nomount uid ksu on`).
+  “Umount modules” in KernelSU** (`nomount uid ksu on`). If KernelSU's "Umount modules
+  by default" is on, which is its default, Follow is refused, because it would hide from
+  nearly every app: add your apps under Hiding, or turn that setting off first.
 - The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
   SUSFS-level traces are other tools' job.
+
+## Pausing it
+
+**Checks → Bootloop guard → Pause**, or `nomount guard pause`, then reboot. Everything
+works as usual until that reboot; after it nothing is served or hidden, so hidden apps
+lose their protection. **Resume** before the reboot cancels it. After it, **Resume**, or
+`nomount guard resume`, and another reboot bring it back.
 
 ## If your phone bootloops
 
 1. Let it boot twice more. After two boots that do not finish, the third comes up
-   parked, with nothing injected. A system_server crash loop (four starts before the
+   parked, with nothing injected. Right after an install, an update or a re-arm, one
+   failed boot is enough. A system_server crash loop (four starts before the
    boot completes) parks it within that boot. On a kernel without it built in, loading
    the engine module is part of the counted boot, so a kernel that panics on it parks the same way.
    If the installer's own test load took the phone down, the next boot comes up parked.
@@ -160,6 +176,18 @@ to re-arm), or from a root shell:
 nomount guard rearm
 ```
 
+If a module is new or was updated since the last boot that worked, the **Bootloop
+guard** card names it with a **Turn off** button. That turns the module off, re-arms the
+guard and asks you to reboot. It may not be the cause; if that boot fails too, the Suite
+parks again. Turn the module on again in your root manager. No module is named when the
+Suite or the kernel changed as well, when the kernel crashed in the Suite's own engine, or when an update kept its
+version code. From a root shell:
+
+```sh
+nomount guard suspects
+nomount guard rearm --turn-off <id>
+```
+
 Re-arming sets the boot counter to 1, not 0. If the Suite really was the cause, one
 more failed boot parks it again; a boot that finishes clears the counter as before.
 By hand, from adb or a recovery:
@@ -179,8 +207,20 @@ only, without patching call sites. Delete the file to go back.
 - **One hide list for everything served.** There is no saved per-module app list. To
   stop serving one module, turn it off in your manager and tap **Reload** on
   **Status**; its `my_*` files wait for a reboot. To keep a module enabled (its
-  scripts still run) but not served, run `nomount module skip <id>` and Reload.
+  scripts still run) but not served, pick **Rules → Modules → Change → Don't serve**,
+  or run `nomount module skip <id>` and Reload. If it mounts files itself, also run
+  `nomount module leave <id>` and reboot.
   `nomount module list` shows the list, which is kept in `/data/adb/nomount/blocklist`.
+- **A module that mounts its own files.** The Suite takes such mounts over, which can
+  break an app that edits the file, like AdAway with a hosts module. Pick **Leave its
+  mounts alone** there, or run `nomount module leave <id>`, then reboot. To leave every
+  module's mounts alone, turn off **Rules → Other modules' mounts → Take over other modules'
+  mounts**, or run `nomount module takeover off`. Detectors can see a mount that is left
+  alone. Hook frameworks (Zygisk, LSPosed) are always left alone, because taking them
+  over breaks them.
+- **Two modules with the same file.** If one module ships a file and another mounts its own
+  copy over it, the shipped file is served and the mount is removed. To use the mounted copy
+  instead, choose **Don't serve** for the module that ships the file, then reboot.
 - **Two modules, one file.** The module whose id sorts last serves it, and a file wins
   over another module's deletion of it. `nomount check` lists each case as "target
   claimed twice", and `nomount plan` marks it `COLLIDED`.
@@ -205,9 +245,12 @@ rest.
 
 - `nomount explain <path> [--as <pkg>]` says why one path is or is not served, and
   what that app sees.
-- `nomount config export <file>` writes your settings (hide list, hidden paths, skip
-  lists) to one file; `config import <file>` loads them on a new install. The file
-  names the apps you hide from, so keep it private.
+- **Checks → Backup** in the WebUI saves your settings (hide list, hidden paths, skip
+  lists) to one file only root can read. Uninstalling the Suite deletes it, so use
+  **Copy to Download** first if you want to keep it. **Restore** shows what would change
+  before it writes anything.
+- `nomount config export|import <file>` does the same from a shell. The file names the
+  apps you hide from, so keep it private.
 - `plan`, `uid list` and `explain` take `--json`.
 - Exit codes: 1 error or a failed check, 2 not clean (`check --strict`, `verify`
   drift), 3 partial pass, 4 report not saved, 5 parked by the guard.
@@ -230,10 +273,13 @@ content that must come back every boot, ship it in a module.
 
 ## Report a problem
 
-Paste what **Checks → Copy report** copies into a
-[bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md).
-If we need more, **Checks → Developer tools → Export** writes a zip to attach. What
-changed in each release is in the [CHANGELOG](CHANGELOG.md).
+**Checks → Report a problem** saves one zip to Download. Attach it to a
+[bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md),
+then delete it with the button on the same page. Nothing is sent on its own. App names,
+the uids of hidden apps, serial numbers and account names are removed. System apps you do
+not hide from can still be named, and it shows which modules you use, so read it first. From a root shell: `nomount export --report`.
+
+What changed in each release is in the [CHANGELOG](CHANGELOG.md).
 
 ## Uninstall or switch
 
@@ -249,7 +295,7 @@ cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 
 That builds a zip without the engine modules, for a kernel with NoMount built in,
 labelled with the next patch version; `Cargo.toml`, `Cargo.lock` and `module.prop`
-are put back afterwards. Without `--lite`, `package.sh` stops unless the eight
+are put back afterwards. Without `--lite`, `package.sh` stops unless the nine
 `module/lkm/nomount-*.ko` from CI's `build.yaml` are there; a release build
 (`--version vX.Y.Z`) also needs `module/bin/ko-loader-arm64`.
 

@@ -30,11 +30,12 @@
 
   async function showBootLog() {
     showTab("diag", $("nb-diag"));
+    expandCard("cardChecks");
     $("devtools").open = true;
     const box = $("bootlogbox"), out = $("bootlogout");
     out.textContent = "Reading...";
     box.classList.remove("u-hide");
-    const r = await exec("/system/bin/tail -n 200 /data/adb/nomount/boot.log");
+    const r = await exec("/system/bin/tail -n 200 /data/adb/nomount/boot.log", READ);
     out.textContent = r.errno === 0 && (r.stdout || "").trim() ? r.stdout
       : "boot.log could not be read" + ((r.stderr || "").trim() ? ": " + r.stderr.trim() : "");
     try { box.scrollIntoView({ block: "start", behavior: "smooth" }); } catch (e) {}
@@ -70,10 +71,14 @@
   function measuredReport(r) {
     return !!(r && Array.isArray(r.checks) && r.checks.length && r.summary);
   }
+  // Made in another boot. An unknown boot on either side is not a mismatch.
+  function otherBoot(r) {
+    return !!(r && r.boot && BOOT_ID && r.boot !== BOOT_ID);
+  }
   // A report the hero may call clean: measured, complete, with the device checks run and
   // none of them left unmeasured.
   function reportSettled(r) {
-    if (!measuredReport(r) || !ranSection(r, "device")) return false;
+    if (!measuredReport(r) || !ranSection(r, "device") || otherBoot(r)) return false;
     return r.summary.complete !== false && !((r.summary.unmeasured || 0) > 0);
   }
 
@@ -88,6 +93,8 @@
   // a timeout or a missing bridge says nothing about the engine, and a live read beats a
   // cached report that once said engine: null.
   function engineDown(r) {
+    // A paused boot does not load an engine module, so the pause is the reason to show.
+    if (GUARD_TRIPPED === true && GUARD_PAUSED) return false;
     if (ENGINE_STATE === "absent" || ENGINE_STATE === "unreachable") return true;
     if (ENGINE_STATE === "live" || ENGINE_STATE === "refused") return false;
     return !!r && ranSection(r, "device") && r.engine === null;
@@ -152,7 +159,13 @@
       dot.className = "hl-dot info";
       txt.innerHTML = engineDown(r)
         ? "<b>The engine isn’t running</b> <span class=\"age\">· nothing is being injected</span>"
+        : GUARD_PAUSED ? "<b>Paused by you</b>"
         : "<b>The bootloop guard tripped</b> <span class=\"age\">· the Suite disabled itself</span>";
+      return;
+    }
+    if ((!r || !r.summary) && CHECK_RUNNING) {
+      dot.className = "hl-dot";
+      txt.innerHTML = "<b>Checking now</b>";
       return;
     }
     if (!r || !r.summary) {
@@ -165,11 +178,16 @@
     const unm = s.unmeasured || 0;
     // A background re-check can swap the verdict a minute later; say one is running.
     const again = CHECK_RUNNING ? " · re-checking…" : "";
-    const age = r.ts ? ' <span class="age">· checked ' + esc(auAge(r.ts)) + again + "</span>" : "";
+    const old = otherBoot(r);
+    const age = old ? ' <span class="age">· last checked before this boot' + again + "</span>"
+      : r.ts ? ' <span class="age">· checked ' + esc(auAge(r.ts)) + again + "</span>" : "";
     if (attn > 0) {
       dot.className = "hl-dot info";
       txt.innerHTML = "<b>" + attn + (attn > 1 ? " findings" : " finding") +
                       " worth reading</b>" + age;
+    } else if (old) {
+      dot.className = "hl-dot";
+      txt.innerHTML = "<b>Not checked since the reboot</b>" + (again ? ' <span class="age">' + again + "</span>" : "");
     } else if (!ranSection(r, "device")) {
       // Grey, not blue: blue is a finding; this is a gap in what was measured.
       dot.className = "hl-dot";
@@ -202,7 +220,7 @@
     if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
     else CHECK_RUNNING = checkLoop(checkPass);
     paintHeroDot();
-    try { await CHECK_RUNNING; } finally { done(); paintHeroDot(); }
+    try { await CHECK_RUNNING; } finally { done(); renderCheck(CHECK); paintHeroDot(); }
   }
   async function checkLoop(pass) {
     try {
@@ -238,7 +256,7 @@
   // A bare `cat` here would fail the same way and silently disable the watcher path.
   async function watcherAlive() {
     const r = await exec('p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); ' +
-                         'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1');
+                         'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1', READ);
     return (r.stdout || "").trim() === "1";
   }
   // Whether a report's check began at or after a moment in ms. started_ms tells a request and
@@ -249,7 +267,7 @@
     return typeof rep.ts === "number" && rep.ts >= Math.floor(ms / 1000);
   }
   async function readCheckCache() {
-    return parseJson(await exec("/system/bin/cat " + CHECK_CACHE + " 2>/dev/null"));
+    return parseJson(await exec("/system/bin/cat " + CHECK_CACHE + " 2>/dev/null", READ));
   }
   async function checkViaWatcher() {
     if (!(await watcherAlive())) return null;
@@ -284,7 +302,7 @@
       // back now, not at the end of the budget.
       if (i < 10) {
         const st = ((await exec("[ -e " + CHECK_REQ + " ] && echo pending; " +
-          "/system/bin/cat /data/adb/nomount/request/declined 2>/dev/null")).stdout || "").trim();
+          "/system/bin/cat /data/adb/nomount/request/declined 2>/dev/null", READ)).stdout || "").trim();
         if (st && st !== "pending") return null;
         if (i === 9 && st === "pending") return null;
       }
@@ -319,7 +337,7 @@
       "ls -d /data/adb/modules/* /data/adb/modules/*/disable /data/adb/modules/*/remove " +
       "/data/adb/modules/*/skip_mount /data/adb/modules_update/*; " +
       'for f in $N/*; do case "${f##*/}" in audit.json*|health.txt*|boot.log*|kmsg*|*.new|*.lock|request|report) continue;; esac; ' +
-      'stat -c "%n %s %Y" "$f"; done; } 2>&1 | md5sum');
+      'stat -c "%n %s %Y" "$f"; done; } 2>&1 | md5sum', READ);
     const h = (r.stdout || "").trim().split(/\s+/)[0];
     return r.errno === 0 && /^[0-9a-f]{32}$/.test(h) ? h : null;
   }
@@ -348,7 +366,7 @@
     if (rep && !rep.error) { CHECK = rep; forgetAbsorbScan(); }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
-    refreshStealth(); refreshStatus(); paintModuleMetric();
+    refreshStealth(); refreshStatus().then(refreshRebootNotice); paintModuleMetric();
   }
 
   const CHECK_FRESH_SECS = 60, CHECK_SAME_STATE_SECS = 900;
@@ -374,23 +392,49 @@
     if (await cachedIsFresh()) return;
     if (CHECK_RUNNING) return;
     CHECK_RUNNING = checkLoop(autoPass);
-    paintHealthLine(CHECK);
+    renderCheck(CHECK);
     paintHeroDot();
     await CHECK_RUNNING;
-    paintHealthLine(CHECK);
+    renderCheck(CHECK);
     paintHeroDot();
   }
   async function autoPass() {
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth(); refreshStatus(); paintModuleMetric();
-      }
+        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
+        refreshStatus().then(refreshRebootNotice); paintModuleMetric();
+      } else toast("Check did not run: " + ((r && r.error) || "no output"), "bad");
     } catch (e) {
     }
   }
 
+  // Where the engine runs, from a report of this boot: "builtin", "module" or null. A kernel
+  // flash makes the last boot's report wrong about the engine.
+  let ENGINE_SRC = null;
+  async function paintEngineNotice(r) {
+    const boot = r && r.boot ? (await stealthProbe()).kv.bootid : null;
+    if (r !== CHECK) return;
+    const live = !!boot && r.boot === boot;
+    ENGINE_SRC = live ? r.engine_source || null : null;
+    const w = $("enginewarn");
+    const c = live ? findCheck(r, "engine-build") : null;
+    const m = c && c.verdict === "warn" &&
+      /^engine build (\S+), built into the kernel; .*released with (\S+)$/.exec(c.evidence || "");
+    w.hidden = !m;
+    if (m) {
+      w.innerHTML = "<b>Your kernel’s NoMount engine is older than this Suite</b> " +
+        "<span>engine " + esc(m[1]) + ", this Suite has " + esc(m[2]) + "</span>. " +
+        "<span>Hiding still works. Flash a newer NoMount kernel to get the engine fixes.</span>";
+    }
+    paintVersions();
+  }
+
   async function loadCheckCache() {
+    if (!BOOT_ID) {
+      const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id", READ)).stdout || "").trim();
+      if (/^[0-9a-f-]{36}$/.test(id)) BOOT_ID = id;
+    }
     CHECK = await readCheckCache();
     renderCheck(CHECK);
   }
@@ -398,16 +442,17 @@
   function renderCheck(r) {
     const list = $("findlist"), chip = $("fchip"), sub = $("fsub"), age = $("auage");
     paintHealthLine(r);
+    paintEngineNotice(r);
     paintAbsorbChip();
-    // Keep Copy report reachable when the engine is down. That is the state a bug report is
-    // most needed in, and it is exactly the state that produces no report to gate the button on.
+    // With the engine down there is no report to gate the button on, and one is most needed.
     $("auCopy").classList.toggle("u-hide", !((r || engineDown(r))));
 
     if (!r || !r.checks) {
       list.innerHTML = engineDown(r)
-        ? '<div class="empty">The engine is not answering, so there is nothing to check yet. Use <b>Copy report</b> to get the details for a bug report.</div>'
+        ? '<div class="empty">The engine is not answering, so there is nothing to check yet. Use <b>Report a problem</b> to save the details in one file.</div>'
+        : CHECK_RUNNING ? '<div class="empty">Checking...</div>'
         : '<div class="empty">Not checked yet. Press <b>Re-run</b>.</div>';
-      chip.textContent = engineDown(r) ? "engine down" : "not checked";
+      chip.textContent = engineDown(r) ? "engine down" : CHECK_RUNNING ? "checking" : "not checked";
       chip.className = "chip info";
       age.classList.add("u-hide");
       return;
@@ -428,11 +473,12 @@
     const down = engineDown(r);
 
     if (down) { chip.textContent = "engine down"; chip.className = "chip info"; }
-    else if (guardTripped(r)) { chip.textContent = "guard tripped"; chip.className = "chip info"; }
+    else if (guardTripped(r)) { chip.textContent = GUARD_PAUSED ? "paused" : "guard tripped"; chip.className = "chip info"; }
     else if (attention.length) {
       chip.textContent = attention.length + (attention.length > 1 ? " findings" : " finding");
       chip.className = "chip info";
     }
+    else if (otherBoot(r)) { chip.textContent = "before this boot"; chip.className = "chip"; }
     else if (!ranSection(r, "device")) { chip.textContent = "plan only"; chip.className = "chip"; }
     else if (unmeasured.length) { chip.textContent = unmeasured.length + " not measured"; chip.className = "chip"; }
     // A report with no checks at all, or no summary, has measured nothing - and this chip
@@ -460,17 +506,19 @@
     if (down || guardTripped(r)) {
       sub.textContent = down
         ? "The engine is not answering, so nothing here describes what is being served."
+        : GUARD_PAUSED ? "You paused NoMount, so nothing is served or hidden."
         : "The Suite disabled itself, so nothing is being injected.";
       list.innerHTML =
         '<div class="frow"><div class="fname">' +
-        (down ? "The engine isn’t running" : "The bootloop guard tripped") + "</div>" +
+        (down ? "The engine isn’t running" : GUARD_PAUSED ? "Paused by you" : "The bootloop guard tripped") + "</div>" +
         '<div class="fmean">' +
         (down
           ? "Nothing is being injected, so a clean result below says nothing about how you " +
             "look to an app."
+          : GUARD_PAUSED ? "Resume it in Bootloop guard below."
           : "Re-arm it in Bootloop guard below, then reboot.") +
         '</div><div class="fmeta"><span class="tag info">' +
-        (down ? "engine down" : "guard tripped") + "</span></div></div>" +
+        (down ? "engine down" : GUARD_PAUSED ? "paused" : "guard tripped") + "</span></div></div>" +
         groups(attention);
       return;
     }
@@ -567,7 +615,20 @@
     return exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
       'echo "$(getprop ro.product.marketname)|$(getprop ro.build.version.release)|' +
       '$(getprop ro.build.id)|$(uname -r)|$(uname -v)|$(getprop ro.product.model)|' +
-      '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)"');
+      '$(l=$(lsmod 2>/dev/null); if [ -n "$l" ]; then printf "%s\\n" "$l" | grep -c -i kernelsu; else echo "?"; fi)|' +
+      '$(if [ -d /data/adb/ap ]; then echo APatch; elif [ -d /data/adb/ksu ]; then echo KernelSU family; ' +
+      'elif [ -d /data/adb/magisk ]; then echo Magisk; fi)|' +
+      '$(/data/adb/ksud -V 2>/dev/null || /data/adb/apd -V 2>/dev/null || magisk -v 2>/dev/null)"', READ);
+  }
+  function managerLine(name, ver) {
+    const v = String(ver || "").split("\n")[0].trim();
+    return "manager: " + (name || "unknown") + (v ? " (" + v + ")" : "");
+  }
+  function engineLine() {
+    if (CHECK.engine === null || CHECK.engine === undefined) return "engine: not responding";
+    const ev = VERSIONS && VERSIONS.ev;
+    return "engine: v" + (ev ? ev.proto : CHECK.engine) + (ev && ev.build ? " (" + ev.build + ")" : "") + ", " +
+      (ENGINE_SRC === "builtin" ? "in kernel" : ENGINE_SRC === "module" ? "as a module" : "source unknown");
   }
   function rootLine(v) {
     return "root: " + (!v || v === "?" ? "unknown (lsmod gave nothing)"
@@ -583,7 +644,7 @@
       const q = (e.stdout || "").trim().split("|");
       // The engine module loader logs every KMI it tried under post-fs-data.
       const bl = await exec("/system/bin/grep -F '[post-fs-data]' /data/adb/nomount/boot.log " +
-                            "| /system/bin/tail -n 25");
+                            "| /system/bin/tail -n 25", READ);
       await zipVariant();
       const t = [
         "NoMount Suite " + SUITE_VERSION +
@@ -621,7 +682,10 @@
       "device: " + (p[0] || p[5] || "?") + " · Android " + (p[1] || "?") + " · " + (p[2] || "?"),
       "kernel: " + (p[3] || "?") + (p[4] ? " · " + p[4] : ""),
       rootLine(p[6]),
-      "engine: " + (CHECK.engine === null || CHECK.engine === undefined ? "not responding" : "v" + CHECK.engine),
+      engineLine(),
+      managerLine(p[7], p[8]),
+      "hidden apps: " + (HIDDEN_APPS === null || HIDDEN_APPS < 0 ? "unknown" : HIDDEN_APPS),
+      "guard: " + (((CHECK.checks || []).find(function (c) { return c.id === "boot-guard-armed"; }) || {}).evidence || "unknown"),
       "sections: " + ((CHECK.sections || []).join(", ") || "?"),
       "rules: " + (CHECK.rules === null || CHECK.rules === undefined
         ? "could not enumerate"
@@ -668,34 +732,82 @@
   function _healthShow(txt) { const o = $("healthout"); o.classList.remove("u-hide"); o.textContent = txt.trim() || "(no output)"; }
 
   async function runSnapshot(btn) {
-    const had = (await exec("[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0")).stdout.trim() === "1";
-    if (had && !(await confirmAction(
+    const q = await exec("[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0", READ);
+    const has = q.stdout.trim();
+    if (q.errno !== 0 || !/^[01]$/.test(has)) { toast("Could not check for a saved baseline, nothing was changed", "bad"); return; }
+    if (has === "1" && !(await confirmAction(
       "Replace the saved baseline?",
-      "Verify compares this device against the snapshot you took when you were happy with it. " +
+      "Compare checks this device against the baseline you saved when you were happy with it. " +
       "A new one overwrites that reference with today's state, including anything that has " +
       "drifted since. The old baseline cannot be recovered.",
       "Replace"))) return;
     const done = busy(btn, "Saving...");
     const r = await nm("snapshot");
     _healthShow((r.stdout || "") + (r.stderr || ""));
-    toast(r.errno === 0 ? "Snapshot saved as baseline" : "Snapshot failed", r.errno === 0 ? "ok" : "bad");
+    toast(r.errno === 0 ? "Baseline saved" : "Could not save the baseline", r.errno === 0 ? "ok" : "bad");
     done();
   }
   async function runVerify(btn) {
-    const done = busy(btn, "Verifying...");
+    const done = busy(btn, "Comparing...");
     const r = await nm("verify");
     const txt = (r.stdout || "") + (r.stderr || "");
     _healthShow(txt);
     // A newer CLI exits 2 on drift; an older one exits 0 and only says so.
     const drift = /DRIFT|\b[1-9]\d* field\(s\) drifted/.test(txt);
     const incomplete = /^verify: incomplete/m.test(txt);
-    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete))) || !txt.trim()) toast("Verify did not run", "bad");
-    else if (drift) toast("Drift from snapshot · see output", "bad");
+    if ((r.errno !== 0 && !(r.errno === 2 && (drift || incomplete || /no snapshot yet/.test(txt)))) || !txt.trim()) toast("Compare did not run", "bad");
+    else if (drift) toast("Changed since the baseline · see output", "bad");
     else if (incomplete) toast("Not every field was compared · see output", "");
-    else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Take a snapshot first", "");
-    else if (/no drift/.test(txt)) toast("Matches snapshot", "ok");
-    else toast("Verify gave no verdict · see output", "");
+    else if (/no snapshot yet/.test(txt)) toast("No baseline yet. Save one first", "");
+    else if (/no drift/.test(txt)) toast("Matches the baseline", "ok");
+    else toast("Compare gave no verdict · see output", "");
     done();
+  }
+  // Read from Download, so a report stays on the page after a reload or a save that timed out.
+  const REPORT_RE = /^nm-report-[0-9-]+\.zip$/;
+  let REPORT_NOTES = [];
+  async function refreshReports() {
+    const r = await exec("for f in /sdcard/Download/nm-report-*.zip; do [ -f \"$f\" ] && echo \"${f##*/}\"; done; true", READ);
+    if (r.errno !== 0) return;
+    const files = (r.stdout || "").split("\n").filter(function (f) { return REPORT_RE.test(f); }).sort().reverse();
+    const box = $("reportbox");
+    if (!files.length) REPORT_NOTES = [];
+    box.innerHTML = !files.length ? "" : files.map(function (f) {
+      return '<div class="blk"><span class="bmid"><span class="bn">' + esc(f) + "</span>" +
+        '<span class="bs">In Download</span></span>' +
+        '<button class="act u-btn-tight" data-act="deleteReport" data-arg="' + esc(f) + '">Delete the file</button></div>';
+    }).join("") +
+      '<p class="note">Nothing was sent. Attach the file to a bug report on GitHub, then delete it here: ' +
+      "any app with storage access can read it.</p>" +
+      REPORT_NOTES.map(function (n) { return '<p class="note">' + esc(n) + "</p>"; }).join("");
+    box.classList.toggle("u-hide", !files.length);
+  }
+  async function reportProblem(btn) {
+    if (!(await confirmAction("Save a problem report?",
+      "One zip file is saved to Download, and nothing is sent. App names, serial numbers and account " +
+      "names are removed, but system apps you do not hide from can still be named. It also shows which " +
+      "modules you use, so read it before you post it publicly.",
+      "Save", "ok"))) return;
+    const done = busy(btn, "Saving...");
+    const r = await nm("export --report");
+    done();
+    const file = ((r.stdout || "").match(/^report: (\/sdcard\/Download\/nm-report-[0-9-]+\.zip)$/m) || [])[1];
+    if (r.errno !== 0 || !file) {
+      toast(failText(r, "The report could not be saved"), "bad");
+    } else {
+      const said = function (head, re) { const m = (r.stdout || "").match(re); return m ? [head + m[1]] : []; };
+      REPORT_NOTES = said("Left out: ", /^left out: (.+)$/m).concat(said("Shortened: ", /^shortened: (.+)$/m));
+    }
+    refreshReports();
+  }
+  async function deleteReport(btn, name) {
+    if (!REPORT_RE.test(name || "")) return;
+    const file = "/sdcard/Download/" + name;
+    const done = busy(btn);
+    const r = await exec("/system/bin/rm -f " + shq(file));
+    done();
+    toast(r.errno === 0 ? "Report deleted" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshReports();
   }
   async function runExport(btn) {
     if (!(await confirmAction(
@@ -714,6 +826,146 @@
           path ? "ok" : "bad");
     done();
   }
+  // ---- backup and restore, on `nomount config` ----
+  const CFG_NAMES = {
+    "uidhide": "Hidden apps",
+    "uidhide.conf": "Hiding options",
+    "whiteouts.txt": "Hidden paths",
+    "public.txt": "Always visible files",
+    "blocklist": "Modules not served",
+    "absorb-skip.txt": "Mounts left alone",
+    "absorb.conf": "Take over other modules' mounts",
+    "accepted.list": "Accepted findings",
+  };
+  const BACKUP_DIR = "/data/adb/nomount/backup/", COPY_DIR = "/sdcard/Download/";
+  const BACKUP_RE = /^settings-backup-\d{8}-\d{6}\.txt$/;
+  // Any app with storage access can write Download, so the file is read once: what the dry
+  // run showed is what is imported.
+  const RESTORE_TMP = "/data/adb/nomount/.restore.txt";
+  let RESTORE_FILES = [];
+  let RESTORE_BUSY = false;
+  // Newest first, each a full path.
+  async function backupFiles() {
+    const r = await exec("for f in " + shq(BACKUP_DIR) + "settings-backup-*.txt " + shq(COPY_DIR) +
+      'settings-backup-*.txt; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done; true', READ);
+    const base = function (f) { return f.replace(/^.*\//, ""); };
+    return (r.stdout || "").split("\n").filter(function (f) {
+      return (f.indexOf(BACKUP_DIR) === 0 || f.indexOf(COPY_DIR) === 0) && BACKUP_RE.test(base(f));
+    }).sort(function (a, b) { return base(a) < base(b) ? 1 : base(a) > base(b) ? -1 : 0; });
+  }
+  async function backupSettings(btn) {
+    const done = busy(btn, "Saving...");
+    const d = new Date(), two = function (n) { return String(n).padStart(2, "0"); };
+    const file = BACKUP_DIR + "settings-backup-" + d.getFullYear() + two(d.getMonth() + 1) +
+      two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + ".txt";
+    const m = await exec("umask 077; /system/bin/mkdir -p " + shq(BACKUP_DIR));
+    const r = m.errno === 0 ? await nm("config export " + shq(file)) : m;
+    done();
+    const warn = ((r.stdout || "").match(/^warning: .*$/m) || [])[0];
+    if (r.errno !== 0) toast(failText(r), "bad");
+    else if (warn) toast("Saved, but Restore will refuse it until you fix one entry.\n" + warn, "bad");
+    else toast("Backup saved", "ok");
+  }
+  async function copyBackup(btn) {
+    const file = (await backupFiles()).filter(function (f) { return f.indexOf(BACKUP_DIR) === 0; })[0];
+    if (!file) { toast("No backup yet. Tap Back up first."); return; }
+    if (!(await confirmAction("Copy the newest backup to Download?",
+      "The private backup is deleted if you uninstall the Suite. A copy in Download stays, but any app " +
+      "with storage access can read it, and it lists the apps you hide from. Move it somewhere " +
+      "private, then delete the copy.", "Copy"))) return;
+    const done = busy(btn, "Saving..."), copy = COPY_DIR + file.replace(/^.*\//, "");
+    const r = await exec("/system/bin/cp " + shq(file) + " " + shq(copy));
+    done();
+    if (r.errno !== 0) { toast(failText(r), "bad"); return; }
+    RESTORE_FILES = [copy];
+    const box = $("restorebox");
+    box.classList.remove("u-hide");
+    box.innerHTML = '<div class="blk-head">Copied to Download</div>' + backupRow(copy, 0, false);
+  }
+  function backupRow(f, i, open) {
+    const copy = f.indexOf(COPY_DIR) === 0;
+    return '<div class="blk"><span class="bmid"><span class="bn">' + esc(f.replace(/^.*\//, "")) + "</span>" +
+      (open ? '<span class="bs">' + (copy ? "In Download" : "Private") + "</span>" : "") + "</span>" +
+      (copy ? '<button class="act u-btn-tight" data-act="deleteCopy" data-arg="' + i + '">' +
+        (open ? "Delete" : "Delete the copy") + "</button>" : "") +
+      (open ? '<button class="act u-btn-tight" data-act="restorePick" data-arg="' + i + '">Open</button>' : "") + "</div>";
+  }
+  async function deleteCopy(btn, i) {
+    const file = RESTORE_FILES[Number(i)];
+    if (!file || file.indexOf(COPY_DIR) !== 0) return;
+    const kept = (await backupFiles()).indexOf(file.replace(COPY_DIR, BACKUP_DIR)) >= 0;
+    if (!kept && !(await confirmAction("Delete this backup?",
+      "There is no private backup with this name, so this may be your only one.", "Delete"))) return;
+    const r = await exec("/system/bin/rm -f " + shq(file));
+    toast(r.errno === 0 ? "Copy deleted" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno === 0) restoreClose();
+  }
+  async function restoreList(btn) {
+    const box = $("restorebox"), done = busy(btn, "Looking...");
+    RESTORE_FILES = await backupFiles();
+    done();
+    box.classList.remove("u-hide");
+    box.innerHTML = RESTORE_FILES.length
+      ? '<div class="blk-head">Pick a backup</div>' +
+        RESTORE_FILES.map(function (f, i) { return backupRow(f, i, true); }).join("")
+      : '<div class="blk-none">No backup found. To use one from another phone, put it in Download.</div>';
+  }
+  async function restorePick(btn, i) {
+    const file = RESTORE_FILES[Number(i)];
+    // One preview or restore at a time: they share one file.
+    if (!file || RESTORE_BUSY) return;
+    RESTORE_BUSY = true;
+    const box = $("restorebox"), done = busy(btn);
+    // One byte over the limit `config import` takes, so a larger file is refused, not cut.
+    const c = await exec("umask 077; /system/bin/rm -f " + shq(RESTORE_TMP) + "; /system/bin/head -c 1048577 " +
+      shq(file) + " > " + shq(RESTORE_TMP));
+    const r = c.errno === 0 ? await nm("config import " + shq(RESTORE_TMP) + " --dry-run") : c;
+    done();
+    RESTORE_BUSY = false;
+    const rows = [];
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const m = /^(\S+)\twould be (replaced|created|removed)$/.exec(l);
+      if (m) rows.push({ name: m[1], how: m[2] === "created" ? "added" : m[2], lines: [] });
+      else if (rows.length && /^ {2}[+-] /.test(l)) rows[rows.length - 1].lines.push(l.trim());
+    });
+    if (r.errno !== 0 || !rows.length) {
+      await exec("/system/bin/rm -f " + shq(RESTORE_TMP));
+      toast(r.errno !== 0 ? failText(r) : "Nothing to restore. It matches your settings", r.errno !== 0 ? "bad" : "ok");
+      return;
+    }
+    box.innerHTML = '<div class="blk-head">This would change</div>' + rows.map(function (m) {
+      const known = Object.prototype.hasOwnProperty.call(CFG_NAMES, m.name);
+      return '<div class="blk"><span class="bmid"><span' + (known ? ">" + CFG_NAMES[m.name] : ' class="bn">' + esc(m.name)) +
+        '</span><span class="bs">' + m.how + "</span>" +
+        (m.lines.length ? '<span class="cfgd">' + esc(m.lines.join("\n")) + "</span>" : "") + "</span></div>";
+    }).join("") +
+      '<p class="note">Settings not listed stay as they are. This needs a reboot.</p>' +
+      (file.indexOf(COPY_DIR) === 0
+        ? '<p class="note">This file was in Download, where other apps can change it. Check the entries first.</p>' : "") +
+      '<div class="btns"><button class="act" data-act="restoreCancel">Cancel</button>' +
+      '<button class="act primary" data-act="restoreApply">Restore</button></div>';
+  }
+  function restoreClose() {
+    if (RESTORE_BUSY) return;
+    $("restorebox").classList.add("u-hide");
+    $("restorebox").innerHTML = "";
+    return exec("/system/bin/rm -f " + shq(RESTORE_TMP));
+  }
+  async function restoreApply(btn) {
+    if (RESTORE_BUSY) return;
+    RESTORE_BUSY = true;
+    const done = busy(btn, "Restoring...");
+    markDirty();
+    const r = await nm("config import " + shq(RESTORE_TMP));
+    done();
+    RESTORE_BUSY = false;
+    toast(r.errno === 0 ? "Restored · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno !== 0) return;
+    await restoreClose();
+    await refreshAll();
+    rebootDevice(null, "Your settings are restored.");
+  }
+
   async function copyIncident(btn) {
     const t = ($("incidentout").textContent || "").trim();
     if (!t) { toast("No incident to copy."); return; }
@@ -730,7 +982,7 @@
   async function readIncident() {
     const r = await exec("N=/data/adb/nomount; if [ -s $N/incident.log ]; then echo log; " +
       "/system/bin/cat $N/incident.log; elif [ -s $N/incident.prev ]; then echo prev; " +
-      "/system/bin/cat $N/incident.prev; fi 2>/dev/null");
+      "/system/bin/cat $N/incident.prev; fi 2>/dev/null", READ);
     const raw = (r && r.stdout) || "";
     const nl = raw.indexOf("\n");
     const kind = (nl < 0 ? raw : raw.slice(0, nl)).trim();
@@ -741,19 +993,25 @@
 
   // The commands a row may offer. A report from another build must not run anything else.
   const FIX_VERBS = ["public add", "module serve", "module skip"];
+  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload"];
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
     const verb = f && Array.isArray(f.args) ? f.args.slice(0, 2).join(" ") : "";
     const rest = verb ? f.args.slice(2) : [];
-    if (FIX_VERBS.indexOf(verb) < 0 || !rest.length) {
+    const plain = FIX_PLAIN.indexOf(verb) >= 0 && !rest.length;
+    if (!plain && (FIX_VERBS.indexOf(verb) < 0 || !rest.length)) {
       toast("This fix is no longer offered. Run the check again.", "bad");
       return;
     }
     if (f.confirm && !(await confirmAction(f.label + "?", f.confirm, f.label))) return;
     const done = busy(btn);
     markDirty();
-    const r = verb === "public add"
+    const r = plain
+      ? (verb === "uid apply" ? await nm("uid apply")
+        : verb === "guard rearm" ? await nm("guard rearm")
+        : verb === "guard resume" ? await nm("guard resume") : await nm("reload"))
+      : verb === "public add"
       ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
       : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
       : await nm("module skip " + shq(rest[0]));
@@ -769,6 +1027,7 @@
     RULES = null;
     PLAN_BY_MODULE = null;
     done();
+    await refreshAll();
     if (ok) runCheck(null);
   }
 
@@ -777,13 +1036,13 @@
     const w = $("rebootwarn");
     if (!w) return;
     const r = await exec("N=/data/adb/nomount; echo apk $(/system/bin/grep -c . $N/pm-reboot.list 2>/dev/null); " +
-      "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n");
+      "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n", READ);
     const num = function (k) {
       const m = ((r && r.stdout) || "").match(new RegExp("^" + k + " (\\d+)", "m"));
       return m ? Number(m[1]) : 0;
     };
     const apk = num("apk"), upd = num("upd");
-    const rows = CHECK && CHECK.checks
+    const rows = CHECK && CHECK.checks && !otherBoot(CHECK)
       ? CHECK.checks.filter(function (c) {
           return c.verdict === "reboot" && c.name !== "my_* changes wait for the next boot";
         }).length
@@ -791,7 +1050,8 @@
     const why = [];
     if (apk > 0) why.push(apk + " system APK" + (apk > 1 ? "s" : "") + " changed; apps over them can force-close until then");
     if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
-    if (PENDING_MY > 0) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
+    // While parked or paused a reboot alone serves nothing.
+    if (PENDING_MY > 0 && GUARD_TRIPPED !== true) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
     if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
     w.hidden = !why.length;
     if (why.length) {
@@ -835,13 +1095,16 @@
       : "Saved when the bootloop guard fired. Not live state.";
     const el = $("incwarn");
     if (el) {
-      const dr = await exec("[ -e /data/adb/nomount/disabled ] && echo 1 || echo 0");
-      const off = ((dr && dr.stdout) || "").trim() === "1";
+      const dr = await exec("D=/data/adb/nomount/disabled; [ -e $D ] || { echo 0; exit 0; }; " +
+        "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1", READ);
+      const mark = ((dr && dr.stdout) || "").trim();
+      if (mark === "paused") { el.hidden = true; return; }
+      const off = mark === "1";
       let now = false, holder = "";
       if (noEntry && !off) {
         const nr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
           '[ -n "$b" ] && [ "$(/system/bin/cat /data/adb/nomount/mountpass.ts 2>/dev/null)" != "$b" ] ' +
-          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0");
+          "&& echo 1 $([ -L /data/adb/metamodule ] && /system/bin/readlink -f /data/adb/metamodule 2>/dev/null) || echo 0", READ);
         const out = ((nr && nr.stdout) || "").trim().split(/\s+/);
         now = out[0] === "1";
         // Another metamodule in the slot looks exactly like a manager without support.

@@ -2,6 +2,101 @@
 
   const UID_TARGET_RE = /^[A-Za-z0-9._*]+$/;
   const PKG_RE = /^[A-Za-z]\w*(?:\.[A-Za-z]\w*)+$/;
+  // App names from the manager (ksu.getPackagesInfo). Without that call, or for an app it
+  // does not know, the package name is shown alone. A name is the app's own text: control and
+  // direction characters go, and every use is escaped.
+  const LABELS = Object.create(null);
+  function loadLabels(pkgs) {
+    const want = pkgs.filter(function (p) { return PKG_RE.test(p) && !(p in LABELS); });
+    if (!want.length || !KSU || typeof KSU.getPackagesInfo !== "function") return;
+    let known = false;
+    try {
+      JSON.parse(KSU.getPackagesInfo(JSON.stringify(want))).forEach(function (a) {
+        if (a && !a.error && a.packageName) known = true;
+        const l = String((a && !a.error && a.appLabel) || "")
+          .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
+          .replace(/\s+/g, " ").trim().slice(0, 60);
+        if (l && l !== a.packageName) LABELS[a.packageName] = l;
+      });
+    } catch (e) {}
+    if (NAMED) return;
+    want.forEach(function (p) { NO_LABEL.add(p); });
+    if (known) namesCame();
+    else retryLabels();
+  }
+  // KernelSU Next loads its app list after the page opens: until then it knows no name and every
+  // icon fails. Asked again more and more slowly for two minutes, and anew when the page comes back.
+  const NO_LABEL = new Set();
+  let NAMED = false, _labelT = 0, _labelTries = 0;
+  function labelWait(n) { return n < 5 ? 1000 : n < 10 ? 3000 : n < 30 ? 5000 : 0; }
+  function retryLabels() {
+    if (_labelT || document.hidden) return;
+    const ms = labelWait(_labelTries);
+    $("nonames").hidden = !!ms;
+    if (!ms) return;
+    _labelTries++;
+    _labelT = setTimeout(function () {
+      _labelT = 0;
+      loadLabels([...NO_LABEL]);
+    }, ms);
+  }
+  document.addEventListener("visibilitychange", function () {
+    clearTimeout(_labelT);
+    _labelT = 0;
+    if (document.hidden || NAMED || !NO_LABEL.size) return;
+    _labelTries = 0;
+    loadLabels([...NO_LABEL]);
+  });
+  // Fills the rows in place: a redraw would move a list that is open or being typed in.
+  function namesCame() {
+    NAMED = true;
+    clearTimeout(_labelT);
+    $("nonames").hidden = true;
+    loadLabels([...NO_LABEL]);
+    sortPkgs();
+    NO_ICON.clear();
+    document.querySelectorAll(".ai[data-ic]").forEach(function (b) {
+      const pkg = b.getAttribute("data-ic"), row = b.parentElement;
+      const name = LABELS[pkg] && row.querySelector(".bn, .pn, .usn");
+      if (!name) return;
+      name.innerHTML = appName(pkg);
+      if (row.hasAttribute("aria-label")) row.setAttribute("aria-label", LABELS[pkg] + " " + pkg);
+    });
+    watchIcons(document);
+    // A search from before the names may have found nothing.
+    const d = $("pkgdd");
+    if (d.classList.contains("show") && !d.querySelector(".opt")) pkgFilter();
+  }
+  function appName(pkg) {
+    const l = LABELS[pkg];
+    return l ? esc(l) + `<span class="apk">${esc(pkg)}</span>` : esc(pkg);
+  }
+  // The manager serves an app's icon at ksu://icon/<package>. One that does not leaves the
+  // plain box, and only rows on screen ask.
+  const NO_ICON = new Set();
+  function appIcon(pkg) {
+    return '<span class="ai" aria-hidden="true"' + (PKG_RE.test(pkg) ? ' data-ic="' + esc(pkg) + '"' : "") + "></span>";
+  }
+  function loadIcon(box) {
+    const pkg = box.getAttribute("data-ic") || "";
+    if (!PKG_RE.test(pkg) || NO_ICON.has(pkg)) return;
+    const img = new Image(), early = !NAMED;
+    img.alt = "";
+    img.addEventListener("load", function () { box.replaceChildren(img); });
+    img.addEventListener("error", function () { if (!early || !NAMED) NO_ICON.add(pkg); });
+    img.src = "ksu://icon/" + pkg;
+  }
+  const ICON_SEEN = !KSU || typeof IntersectionObserver !== "function" ? null
+    : new IntersectionObserver(function (seen) {
+        seen.forEach(function (e) {
+          if (!e.isIntersecting) return;
+          ICON_SEEN.unobserve(e.target);
+          loadIcon(e.target);
+        });
+      });
+  function watchIcons(root) {
+    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]:empty").forEach(function (b) { ICON_SEEN.observe(b); });
+  }
   // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
   // "already hidden" counts when an earlier line of the same run hid that appid (a shared uid),
   // or for any line when `saved` asks what was saved rather than what changed.
@@ -18,29 +113,66 @@
   }
   // A running app keeps the files it opened and the verdict it reached, so hiding alone
   // looks like it did nothing until the app restarts. Only on the user's tap.
-  async function offerRestart(pkgs) {
+  async function offerRestart(pkgs, shown) {
     const list = (pkgs || []).filter(function (p) { return UID_TARGET_RE.test(p) && PKG_RE.test(p); });
     if (!list.length) return;
     const one = list.length === 1;
     if (!(await confirmAction(
-      one ? list[0] + " is hidden" : list.length + " apps are hidden",
+      shown ? list[0] + " is shown until reboot" : one ? list[0] + " is hidden" : list.length + " apps are hidden",
+      shown ? "If it is open, it keeps what it already saw until it restarts." :
       (one ? "It now sees the stock ROM, so your module changes don't apply inside it. If it is " +
              "open, it keeps what it already saw until it restarts."
            : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
              "that are open keep what they already saw until they restart.\n\n" + list.join("\n")),
       one ? "Restart app" : "Restart these apps", "ok", "Not now"))) return;
-    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
-      list.map(function (p) { return `am force-stop ${shq(p)}`; }).join("; "));
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; rc=0; " +
+      list.map(function (p) { return `am force-stop ${shq(p)} || rc=1`; }).join("; ") + "; ( exit $rc )");
     if (r.errno === 0) toast(one ? "Closed. It starts fresh the next time you open it."
                                  : "Closed. They start fresh the next time you open them.", "ok");
     else toast("Could not restart: " + (((r.stderr || "").trim().split("\n")[0]) || "am failed"), "bad");
+  }
+  // Package names the engine hides now, or null when that could not be read.
+  async function liveHides() {
+    const r = await nm("uid list");
+    if (r.errno !== 0 || /engine unreadable/.test(r.stdout || "")) return null;
+    const out = new Set();
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const c = l.split("\t");
+      if (/(^|· )live\b/.test(c.slice(1).join("\t"))) out.add(c[0].trim());
+    });
+    return out;
+  }
+  async function offerRestartNew(before) {
+    const after = before && await liveHides();
+    if (after) offerRestart([...after].filter(function (p) { return !before.has(p); }));
+  }
+  // Undo of an unhide: the same entry, a pattern as the pattern. --force, because an entry that
+  // was on the list was accepted when it went on.
+  async function hideAgain(target) {
+    markDirty();
+    const r = await nm(`uid block ${shq(target)} --force`);
+    toast(r.errno === 0 ? "Hidden again" : "Could not undo. " + failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    refreshKsuSource();
+    if (r.errno === 0) offerRestart(justHidden(r.stdout).filter(function (p) { return p === target; }));
+  }
+  function unhidden(target, r) {
+    const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
+      .split("\n").find(l => /\bstays? hidden\b/.test(l));
+    // Nothing came off the list, so there is nothing to put back.
+    if (/\bwas not in the hide list\b/.test(r.stdout || "")) {
+      toast((still || r.stdout || "").replace(/^ok:\s*/, "").trim(), still ? "bad" : "ok");
+      return;
+    }
+    toastUndo(still ? still.replace(/^ok:\s*/, "") : "Removed " + (LABELS[target] || target),
+      still ? "bad" : "ok", function () { hideAgain(target); });
   }
   async function uidOp(op, btn) {
     // op reaches the command line unquoted, so only the two literal ops pass.
     if (op !== "block" && op !== "unblock") return;
     const v = $("uid").value.trim();
     if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
-    if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a glob", "bad"); return; }
+    if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a pattern", "bad"); return; }
     if (op === "unblock" && !(await confirmAction(
       "Stop hiding " + v + "?",
       v.indexOf("*") >= 0
@@ -51,12 +183,17 @@
       "Stop hiding"))) return;
     const done = busy(btn, op === "block" ? "Hiding..." : "Unhiding...");
     markDirty();
+    const listed = HIDE_NAMES && HIDE_NAMES.has(v);
     const r = await nm(`uid ${op} ${shq(v)}`);
     // The row's Unhide already reads this line: a glob or the DenyList still covering the
     // app exits 0, and a green toast there says the opposite of what happened.
     const still = op === "unblock" && ((r.stdout || "") + "\n" + (r.stderr || ""))
       .split("\n").find(l => /\bstays? hidden\b/.test(l));
-    if (r.errno === 0 && still) {
+    if (r.errno === 0 && op === "unblock" && listed) {
+      unhidden(v, r);
+      refreshBlocked();
+      refreshKsuSource();
+    } else if (r.errno === 0 && still) {
       toast(still.replace(/^ok:\s*/, ""), "bad");
       refreshBlocked();
       refreshKsuSource();
@@ -78,6 +215,7 @@
   const HIDE_WORDS = {
     "live": "active",
     "saved, not applied": "saved · tap Apply",
+    "shown until reboot": "shown until reboot",
     "live, not saved": "active · not saved",
     "engine unreadable": "not checked",
     "not installed": "not installed",
@@ -105,6 +243,8 @@
   // Every name `uid list` printed, for the KernelSU banner: an app already on the list is
   // waiting on Apply, not missing. null when the list could not be read.
   let HIDE_NAMES = null;
+  // App IDs of the same rows: one row can stand for several packages.
+  let HIDE_IDS = new Set();
   async function refreshBlocked() {
     const box = $("blocked");
     const r = await nm("uid list");
@@ -129,7 +269,12 @@
     const diag = raw.filter(l => l.indexOf("\t") === -1 && l !== SENTINEL);
     const none = !lines.length && !diag.length;
     const uc = $("uidchip");
+    // One that is not installed has no name to wait for.
+    loadLabels(lines.filter(function (l) { return !/\tnot installed/.test(l); })
+      .map(function (l) { return l.split("\t")[0].trim(); }));
     HIDE_NAMES = new Set(lines.map(function (l) { return l.split("\t")[0].trim(); }));
+    HIDE_IDS = new Set(lines.map(function (l) { return (l.match(/\buid (\d+)/) || [])[1]; })
+      .filter(Boolean).map(function (u) { return Number(u) % 100000; }));
     paintKsuGap();
     if (none && uc) uc.textContent = "0";
     if (none) {
@@ -154,6 +299,7 @@
       else if (/not installed/.test(s) ||
           /no match/.test(s) || /invalid glob/.test(s)) cls = "gone";
       else if (/not applied/.test(s)) cls = "pending";
+      else if (/shown until reboot/.test(s)) cls = "paused";
       else if (/not saved/.test(s)) cls = "drift";
       else if (/\blive\b/.test(s)) cls = "live";
       const uidM = s.match(/uid (\d+)/);
@@ -172,7 +318,13 @@
         ? `<button class="bx save" title="Save so it survives reboot" data-act="save" data-nmt="${esc(target)}">💾</button>` : "";
       const apply = cls === "pending"
         ? `<button class="act u-btn-tight" data-act="apply" data-nmt="${esc(target)}">Apply now</button>` : "";
-      return { active: cls === "live" || cls === "pending" || cls === "drift",
+      const pause = cls === "live" && PKG_RE.test(name)
+        ? `<button class="bx eye" title="Show until reboot" aria-label="Show until reboot" data-act="pause" data-nmt="${esc(name)}"${s.indexOf("KernelSU DenyList") >= 0 ? ' data-ksu="1"' : ""}>` +
+          `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : "";
+      const resume = cls === "paused"
+        ? `<button class="act u-btn-tight" data-act="resume" data-nmt="${esc(name)}">Hide again</button>` : "";
+      return { paused: cls === "paused",
+               active: cls === "live" || cls === "pending" || cls === "drift",
                pending: cls === "pending",
                hiding: cls === "live" || cls === "drift",
                unknown: cls === "unknown",
@@ -180,14 +332,16 @@
                key: uidM ? uidM[1] : name,
                html: `<div class="blk ${cls}">
         <span class="dot"></span>
+        ${appIcon(name)}
         <span class="bmid">
-          <span class="btop"><span class="bn">${esc(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
+          <span class="btop"><span class="bn">${appName(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
+          ${apply}${resume}
         </span>
         ${save}
-        ${apply}
+        ${pause}
         ${actionable ? `<button class="bx" title="${esc(xTitle)}" aria-label="${esc(xTitle)}" data-act="unblock" data-nmt="${esc(target)}">✕</button>` : ""}
-        ${viaKsu ? `<span class="bks">set in KernelSU</span>` : ""}
+        ${viaKsu && cls !== "paused" ? `<span class="bks">set in KernelSU</span>` : ""}
       </div>` };
     }).concat(diag.map(function (l) {
       return {
@@ -199,7 +353,8 @@
     const active = rows.filter(function (x) { return x.active; });
     const toApply = rows.filter(function (x) { return x.pending; }).length;
     const unknown = rows.filter(function (x) { return x.unknown; });
-    const waiting = rows.filter(function (x) { return !x.active && !x.unknown; });
+    const paused = rows.filter(function (x) { return x.paused; });
+    const waiting = rows.filter(function (x) { return !x.active && !x.unknown && !x.paused; });
     const hiding = new Set(rows.filter(function (x) { return x.hiding; })
                                .map(function (x) { return x.key; })).size;
     const htmlOf = function (a) { return a.map(function (x) { return x.html; }).join(""); };
@@ -209,6 +364,7 @@
     box.innerHTML =
       (active.length ? `<div class="blk-head">Hidden apps · ${hiding}` +
         (toApply ? ` of ${active.length} · ${toApply} to apply` : "") + `</div>` + htmlOf(active) : "") +
+      (paused.length ? `<div class="blk-head">Shown until reboot · ${paused.length}</div>` + htmlOf(paused) : "") +
       (unknown.length ? `<div class="blk-head">Could not be checked · ${unknown.length}</div>` +
         `<div class="blk-sub">These are saved, but the engine did not answer, so whether they are
           in force right now is unknown.</div>` + htmlOf(unknown) : "") +
@@ -218,6 +374,7 @@
             "later is hidden the moment it appears."
           : "These apps are not installed. Each is hidden as soon as it is."}</div>` +
         htmlOf(waiting) : "");
+    watchIcons(box);
   }
 
   document.getElementById("blocked").addEventListener("click", ev => {
@@ -228,16 +385,62 @@
     const act = b.getAttribute("data-act");
     if (act === "save") saveOne(t, b);
     else if (act === "apply") applyNow(b);
+    else if (act === "pause") pauseOne(t, b);
+    else if (act === "resume") resumeOne(t, b);
     else unblockOne(t, b);
   });
+  // Other packages with this app's ID: a pause shows the modules' files to them too.
+  async function sameAppId(pkg) {
+    const r = await exec("pm list packages -U 2>/dev/null", READ);
+    const id = {};
+    (r.stdout || "").split("\n").forEach(function (l) {
+      const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
+      if (m) id[m[1]] = Number(m[2]) % 100000;
+    });
+    if (!(pkg in id)) return null;
+    return Object.keys(id).filter(function (p) { return p !== pkg && id[p] === id[pkg]; }).sort();
+  }
+  async function pauseOne(pkg, btn) {
+    const ksu = btn.getAttribute("data-ksu") === "1";
+    const same = await sameAppId(pkg);
+    if (!(await confirmAction(
+      "Show your modules to " + pkg + " until reboot?",
+      "Use this to test whether hiding is what breaks the app. It sees everything the Suite serves " +
+      "until the phone restarts or you tap Hide again.\n\n" +
+      "Not for a banking app: it can remember what it saw." +
+      (ksu ? "\n\nKernelSU still unmounts modules for this app." : "") +
+      (!same ? "\n\nWhich other apps share its app ID could not be checked. They are shown too." :
+       same.length ? "\n\nThese share its app ID and are shown too: " + same.join(", ") : ""),
+      "Show until reboot"))) return;
+    btn.disabled = true;
+    markDirty();
+    const r = await nm(`uid pause ${shq(pkg)}`);
+    toast(r.errno === 0 ? "Shown until reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    if (r.errno === 0) offerRestart([pkg], true);
+  }
+  async function resumeOne(pkg, btn) {
+    const done = busy(btn, "Hiding...");
+    markDirty();
+    const r = await nm(`uid resume ${shq(pkg)}`);
+    done();
+    toast(r.errno === 0 ? "Hidden again" : failText(r), r.errno === 0 ? "ok" : "bad");
+    refreshBlocked();
+    if (r.errno === 0) offerRestart([pkg]);
+  }
   async function applyNow(btn) {
     const done = busy(btn, "Applying...");
     markDirty();
+    const before = await liveHides();
     const r = await nm("uid apply");
     done();
-    toast(r.errno === 0 ? ((r.stdout || "").trim().split("\n").pop() || "Applied") : failText(r),
-          r.errno === 0 ? "ok" : "bad");
+    const n = ((r.stdout || "").match(/\bhidden (\d+)/) || [])[1];
+    const refused = /knob refused/.test(r.stdout || "");
+    toast(r.errno === 0
+      ? (n ? "Hidden from " + n + " app(s)" + (refused ? ", but this kernel refused the isolated-app setting" : "") : "Applied")
+      : failText(r), r.errno === 0 && !refused ? "ok" : "bad");
     refreshBlocked();
+    if (r.errno === 0) offerRestartNew(before);
   }
   function usPickFrom(row) {
     if (!row) return;
@@ -256,37 +459,82 @@
     usPickFrom(row);
   });
   var _pkgsLoaded = false, _pkgs = [], _pkgSel = -1;
+  // Apps installed since the list was last looked at. Kept in this page only.
+  const SEEN_KEY = "nm_apps_seen";
+  let NEW_APPS = new Set();
+  function readNewApps() {
+    let seen = null;
+    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "null"); } catch (e) {}
+    if (!Array.isArray(seen)) { saveSeenApps(); return; }
+    const known = new Set(seen);
+    NEW_APPS = new Set(_pkgs.map(function (p) { return p.name; }).filter(function (p) { return !known.has(p); }));
+  }
+  function saveSeenApps() {
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(_pkgs.map(function (p) { return p.name; }))); } catch (e) {}
+  }
+  function isNewApp(p) { return NEW_APPS.has(p.name) && !HIDE_IDS.has(Number(p.uid) % 100000); }
   async function loadPkgList() {
     if (_pkgsLoaded) return;
-    const r = await exec("pm list packages -3 -U 2>/dev/null | sort");
+    const r = await exec("pm list packages -3 -U 2>/dev/null | sort", READ);
     _pkgs = (r.stdout || "").split("\n").map(function (l) {
       const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
       return m ? { name: m[1], uid: m[2] } : null;
     }).filter(Boolean);
-    if (_pkgs.length) _pkgsLoaded = true;
+    if (_pkgs.length) { _pkgsLoaded = true; readNewApps(); }
+    loadLabels(_pkgs.map(function (p) { return p.name; }));
+    sortPkgs();
   }
-  function pkgHide() { const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
+  function sortPkgs() {
+    _pkgs.sort(function (a, b) { return (LABELS[a.name] || a.name).localeCompare(LABELS[b.name] || b.name); });
+  }
+  // The list is drawn a part at a time: a phone can have hundreds of apps.
+  const PKG_STEP = 40;
+  let _pkgRest = [], _pkgT = 0;
+  function pkgRow(p) {
+    return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+           appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
+           (isNewApp(p) ? '<span class="pnew">New</span>' : '') +
+           '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
+  }
+  function pkgMore() {
+    const d = $("pkgdd");
+    if (!_pkgRest.length) return;
+    const t = document.createElement("div");
+    t.innerHTML = _pkgRest.splice(0, PKG_STEP).map(pkgRow).join("");
+    watchIcons(t);
+    d.append(...t.childNodes);
+  }
+  $("pkgdd").addEventListener("scroll", function () {
+    if (this.scrollTop + this.clientHeight * 2 >= this.scrollHeight) pkgMore();
+  }, { passive: true });
+  function pkgType() { _pkgSel = -1; clearTimeout(_pkgT); _pkgT = setTimeout(pkgFilter, 120); }
+  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
   function pkgBlur() { setTimeout(pkgHide, 130); }
   function pkgFilter() {
     const q = ($("uid").value || "").trim().toLowerCase();
-    const d = $("pkgdd"); _pkgSel = -1;
+    const d = $("pkgdd"); _pkgSel = -1; _pkgRest = []; clearTimeout(_pkgT); _pkgT = 0;
     if (!_pkgs.length) { pkgHide(); return; }
     const matches = q
-      ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 || p.uid.indexOf(q) !== -1; })
+      ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 ||
+          (LABELS[p.name] || "").toLowerCase().indexOf(q) !== -1 || p.uid.indexOf(q) !== -1; })
       : _pkgs;
+    // Shown once is seen: the marks stay for this visit and are gone the next time.
+    if (!q) saveSeenApps();
+    const fresh = matches.filter(function (p) { return isNewApp(p); });
     if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
-    d.innerHTML = head + matches.map(function (p) {
-      return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
-             '<span class="pn">' + esc(p.name) + '</span>' +
-             '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
-    }).join("");
+    d.innerHTML = head;
+    _pkgRest = fresh.concat(matches.filter(function (p) { return !isNewApp(p); }));
+    pkgMore();
+    d.scrollTop = 0;
     d.classList.add("show");
   }
   function pkgPick(el) { $("uid").value = el.getAttribute("data-nm"); pkgHide(); }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
+    if (_pkgT && /^(Arrow(Down|Up)|Enter)$/.test(e.key)) pkgFilter();
+    if (e.key === "ArrowDown" && _pkgSel + 1 >= d.querySelectorAll(".opt").length) pkgMore();
     const opts = d.querySelectorAll(".opt");
     if (e.key === "Escape") { pkgHide(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -300,10 +548,10 @@
     }
   }
   const ISO_MODES = {
-    both:      "Hiding covers every isolated process.",
+    both:      "Hiding covers every helper process.",
     appzygote: "Hiding covers the app-zygote pool only.",
     platform:  "Hiding covers the platform pool (99000-99999) only.",
-    off:       "Isolated processes are not hidden from.",
+    off:       "Helper processes are not hidden from.",
   };
   // Pool bits, as `nomount uid isolated` numbers them.
   const ISO_POOLS = { both: 3, appzygote: 1, platform: 2, off: 0 };
@@ -337,7 +585,7 @@
     if (dropped && !(await confirmAction(
       "Stop hiding from the " + (dropped === 3 ? "app-zygote and platform pools"
         : dropped === 1 ? "app-zygote pool" : "platform pool") + "?",
-      "Isolated services your hidden apps run there see your injected files again the moment " +
+      "Helper processes your hidden apps run there see your injected files again the moment " +
       "they next look. Detectors often run as one.",
       "Stop hiding"))) return;
     const seg = $("isoSeg");
@@ -423,7 +671,7 @@
     } else if (/DenyList covers\s+unknown/.test(out)) {
       note = "Package list unreadable, coverage unknown.";
     }
-    if (dflt) note += " ⚠ Global umount-by-default is on.";
+    if (dflt) note += " ⚠ Global umount-by-default is on: add apps under Hidden apps instead of following.";
     ksuPaint(on ? "on" : "off", note.trim(), on && dflt);
   }
   async function setKsuSource(state) {
@@ -450,7 +698,8 @@
         r = await nm("uid ksu on --force");
       }
       if (r.errno === 0) {
-        toast((r.stdout || "").replace(/^ok:/, "").trim() || "Updated", "ok");
+        toast(((r.stdout || "").replace(/^ok:/, "").trim() || "Updated") +
+              (state === "on" ? ". Restart the apps that are open" : ""), "ok");
         await refreshKsuSource();
         await refreshBlocked();
       } else {
@@ -537,7 +786,7 @@
   }
   async function uidScan(btn) {
     const done = busy(btn, "Scanning...");
-    const r = await exec("sh /data/adb/modules/meta-nomount/uidscan.sh");
+    const r = await exec("sh /data/adb/modules/meta-nomount/uidscan.sh", READ);
     if (r.errno !== 0) {
       done();
       toast("Scan did not run: " +
@@ -557,6 +806,7 @@
     } else {
       usParse(r.stdout);
     }
+    const found = US.size;
     const cur = await nm("uid list");
     (cur.stdout || "").split("\n").forEach(function (l) {
       const name = l.split("\t")[0].trim();
@@ -568,7 +818,9 @@
     const note = (degraded ? " (by manifest only; the detector name list was unavailable)" : "") +
       (reused ? " (from the last scan; this one could not list packages)" : "");
     toast(
-      US.size ? `${US.size} candidate(s)${note}` : `Nothing worth hiding found${note}`,
+      US.size ? `${US.size} candidate(s)${note}`
+        : found ? `No new candidates${note}`
+        : `No known detector found. Banking apps often do not show up here: add yours by name${note}`,
       US.size ? "ok" : ""
     );
   }
@@ -589,6 +841,7 @@
       box.innerHTML = '<div class="blk-none">Nothing left to pick. Scan again after installing apps.</div>';
       return;
     }
+    loadLabels([...US.keys()]);
     const order = ["detector", "queries-root", "su-perm", "queries-all"];
     const rank = (e) => Math.min.apply(null, e.reasons.map(function (r) {
       const i = order.indexOf(r); return i < 0 ? 9 : i;
@@ -602,9 +855,10 @@
       }).join("");
       return `<div class="usrow${e.pick ? " on" : ""}" data-act="uspick" data-nmt="${esc(pkg)}"
         role="checkbox" tabindex="0" aria-checked="${e.pick ? "true" : "false"}"
-        aria-label="${esc(pkg)}">
+        aria-label="${esc((LABELS[pkg] ? LABELS[pkg] + " " : "") + pkg)}">
         <span class="uscb">${e.pick ? "✓" : ""}</span>
-        <span class="usn">${esc(pkg)}</span>
+        ${appIcon(pkg)}
+        <span class="usn">${appName(pkg)}</span>
         <span class="usr">${chips}</span>
       </div>`;
     }).join("");
@@ -616,6 +870,7 @@
           manager. Apps that merely request superuser are left unpicked - those are usually your own
           root tools, and hiding shows them the stock tree instead of your module content.</span>
       </div>`;
+    watchIcons(box);
   }
   async function usApply(btn) {
     const all = [...US.entries()].filter(function ([, e]) { return e.pick; }).map(function ([p]) { return p; });
@@ -638,35 +893,27 @@
     // ";"-separated list, so picks 2..N ran without NM_BIN set at all.
     const r = await exec(`export NM_BIN=${shq(nmClient)}; ` +
                picks.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
-    const after = await nm("uid list");
+    const listed = await liveHides();
     // Correctness here rests entirely on reading the list back. If THAT failed, every
     // pick counts as failed and the toast says "0 hidden, N failed" -- when the blocks
     // may all have landed. Say what is actually known instead.
-    if (after.errno !== 0) {
+    if (!listed) {
       done();
       refreshBlocked();
       toast("Applied, but the hide list could not be read back, so this cannot confirm which", "bad");
       return;
     }
-    if (r.errno !== 0) {
-      // A timeout here means the run was cut off mid-list, so the readback below is a
-      // sample of a half-finished pass rather than a result.
-      toast("The hide run did not finish; counts below may be partial", "bad");
-    }
-    const listed = {};
-    (after.stdout || "").split("\n").forEach(function (l) {
-      const n = (l.split("\t")[0] || "").trim();
-      if (n) listed[n] = 1;
-    });
     let ok = 0, bad = 0;
     picks.forEach(function (p) {
-      if (listed[p]) { ok++; US.delete(p); } else bad++;
+      if (listed.has(p)) { ok++; US.delete(p); } else bad++;
     });
     done();
     usRender();
     refreshBlocked();
     const tail = skipped ? `, ${skipped} rejected by the name check` : "";
-    toast(bad || skipped ? `${ok} hidden, ${bad} failed${tail}` : `${ok} app(s) hidden`,
+    // Not 0 means the run was cut off mid-list, so the counts are of a half-finished pass.
+    if (r.errno !== 0) toast(`The hide run did not finish: ${ok} hidden, ${bad} not${tail}`, "bad");
+    else toast(bad || skipped ? `${ok} hidden, ${bad} failed${tail}` : `${ok} app(s) hidden`,
           bad || skipped ? "bad" : "ok");
     refreshKsuSource();
     offerRestart(justHidden(r.stdout).filter(function (p) { return picks.indexOf(p) >= 0; }));
@@ -674,11 +921,13 @@
   async function addGlobs(btn) {
     const done = busy(btn, "Adding...");
     markDirty();
+    const before = await liveHides();
     const r = await nm("uid preset detectors --globs");
     if (r.errno === 0) toast((r.stdout || "").replace(/^preset /, "").trim() || "Added", "ok");
     else toast("Failed: " + (r.stderr || "error"), "bad");
     done();
     refreshBlocked();
+    if (r.errno === 0) offerRestartNew(before);
   }
 
   async function unblockOne(target, btn) {
@@ -693,10 +942,7 @@
     btn.disabled = true;
     markDirty();
     const r = await nm(`uid unblock ${shq(target)}`);
-    const still = ((r.stdout || "") + "\n" + (r.stderr || ""))
-      .split("\n").find(l => /\bstays? hidden\b/.test(l));
-    if (r.errno === 0 && still) toast(still.replace(/^ok:\s*/, ""), "bad");
-    else if (r.errno === 0) toast((r.stdout || "").replace(/^ok:\s*/, "").trim() || `${target} unhidden`, "ok");
+    if (r.errno === 0) unhidden(target, r);
     else toast(failText(r), "bad");
     refreshBlocked();
     refreshKsuSource();

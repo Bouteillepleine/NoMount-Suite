@@ -11,6 +11,7 @@ check() {
 	else fail=$((fail + 1)); printf '  FAIL %s\n       want=%s got=%s\n' "$1" "$3" "$2"; fi
 }
 . "$HERE/module/lib.sh"
+sync() { :; }
 NMDIR="$WORK/nm"; BOOTLOG="$NMDIR/boot.log"; MODDIR="$WORK/mod"; NM_BIN=/bin/false
 NM_BOOT_ID="$WORK/boot_id"; NM_GUARD_FG_WAIT=0
 mkdir -p "$MODDIR"; echo 'version=vtest' > "$MODDIR/module.prop"
@@ -27,6 +28,8 @@ boot() {
 	fg-done) nm_guard_fg_done; return 0 ;;                    # user reboots in the gap
 	late) nm_guard_fg_done; nm_guard_late_hold "$count"; return 0 ;;  # dies in the late pass
 	hung) nm_guard_late_hold "$count"; return 0 ;;            # boot never completes, late pass runs
+	unlock) nm_guard_fg_done; nm_guard_late_hold "$count"; count=$(cat "$NMDIR/bootcount"); nm_guard_late_release
+		nm_guard_pass "$count" eval 'cp "$NMDIR/bootcount" "$WORK/dead"'; cp "$WORK/dead" "$NMDIR/bootcount"; return 0 ;;  # dies in the pass after the unlock
 	clean) nm_guard_fg_done; nm_guard_late_hold "$count"; nm_guard_late_release; return 0 ;;
 	esac
 }
@@ -58,6 +61,17 @@ rm -f "$NMDIR/.guard_fg"; sh -c 'exit 0' & fg=$!; wait "$fg"
 nm_guard_late_hold "$c" "$fg"
 check "a foreground that died without signalling: the hold still takes the count" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1"
 
+fresh; boot unlock; boot unlock; boot unlock
+check "a panic in the pass after the unlock every boot parks it on the third" "$(tripped)" "tripped"
+fresh; boot clean; nm_guard_pass 1 true
+check "  and a pass that returns leaves no count" "$([ -e "$NMDIR/bootcount" ] && cat "$NMDIR/bootcount" || echo none)" "none"
+nm_guard_pass "" true
+check "  nor one whose count was never read" "$([ -e "$NMDIR/bootcount" ] && cat "$NMDIR/bootcount" || echo none)" "none"
+hung_unlock() { boot hung && nm_guard_pass "" true; }
+fresh; hung_unlock; hung_unlock; hung_unlock
+check "boots that never complete still park on the third when storage comes up late" "$(tripped)" "tripped"
+check "  service.sh passes no count for such a boot" "$(grep -c '^ *\[ "\$booted" = 1 \] || _guard_count=$' "$HERE/module/service.sh")" "1"
+
 echo
 echo "probation after a re-arm or an install"
 probation() { fresh; echo 1 > "$NMDIR/bootcount"; : > "$NMDIR/probation"; }
@@ -74,6 +88,8 @@ probation; boot late; boot foreground
 check "a reboot during the late pass of a probation boot does not park" "$(tripped)" "armed"
 probation; boot late; boot late; boot late
 check "  but a late pass that fails twice still does" "$(tripped)" "tripped"
+probation; boot unlock; boot foreground
+check "nor does one during the pass after the unlock" "$(tripped)" "armed"
 probation; boot hung; boot foreground
 check "a probation boot that never completes keeps its count" "$(tripped)" "tripped"
 fresh; boot hung; boot hung; boot hung
@@ -176,6 +192,106 @@ boot foreground; boot foreground
 check "  so one failed cold boot after it still parks" "$(tripped)" "tripped"
 fresh; boot foreground; nm_ssc_base_record 2; nm_guard_fg_done; nm_guard_late_release
 check "a soft session with no probation leaves no count" "$([ -e "$NMDIR/bootcount" ] && echo held || echo none)" "none"
+
+echo
+echo "a root loaded after Android is up"
+on_probation() { [ -e "$NMDIR/probation" ] && echo on || echo off; }
+KSU_LATE_LOAD=1
+probation; boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "its first good session ends the install probation" "$(on_probation)" "off"
+boot foreground; nm_ssc_base_record 1; boot foreground; nm_ssc_base_record 1
+check "  so one session cut short later does not park" "$(tripped)" "armed"
+check "  and its start count is still the base" "$(nm_ssc_base)" "1"
+: > "$NMDIR/probation"; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "a soft reboot after an update keeps the new one" "$(on_probation)" "on"
+boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "  and the next late-load ends it" "$(on_probation)" "off"
+unset KSU_LATE_LOAD
+APATCH_LATE_LOAD=1
+probation; boot foreground; nm_ssc_base_record 1; nm_guard_fg_done; nm_guard_late_release
+check "the same under APatch" "$(on_probation)" "off"
+unset APATCH_LATE_LOAD
+
+echo
+echo "service.sh once per session"
+claim() { command -v nm_service_claim >/dev/null 2>&1 || { echo runs; return; }; nm_service_claim && echo runs || echo exits; }
+fresh; boot foreground; nm_watch_state_reset; APATCH=true
+check "APatch's first service.sh runs" "$(claim)" "runs"
+check "  its second does not" "$(claim)" "exits"
+nm_watch_state_reset
+check "  and a soft reboot gets its own" "$(claim)" "runs"
+boot foreground
+check "a marker from an earlier boot stops nothing" "$(claim)" "runs"
+nm_watch_state_reset
+check "  and is cleared with the next pass" "$(find "$NMDIR" -name '.service.*' | wc -l | tr -d ' ')" "0"
+twice=0; t=0
+while [ "$t" -lt 20 ]; do
+	fresh; echo "claim-$t-$$" > "$NM_BOOT_ID"
+	claim > "$WORK/c1" & claim > "$WORK/c2" & wait
+	[ "$(cat "$WORK/c1" "$WORK/c2" | grep -c runs)" = 1 ] || twice=$((twice + 1))
+	t=$((t + 1))
+done
+check "started together, one of the two runs" "$twice" "0"
+unset APATCH twice t
+fresh; boot foreground; claim >/dev/null
+check "KernelSU, which starts it once, is not guarded" "$(claim)" "runs"
+check "service.sh asks before it does anything" \
+	"$(sed -n '/^nm_service_claim || exit 0$/,/^nm_set_bin$/p' "$HERE/module/service.sh" | wc -l | tr -d ' ')" "2"
+
+echo
+echo "the manager's module card"
+{ echo 'if false; then :'; sed -n '/mount pass never ran - see the WebUI/,/^        fi$/p' "$HERE/module/service.sh" | sed 1d; } > "$WORK/card"
+card() {
+	( _hv=$1; _wrn=${2:-0}; _armed=1; _docok=1; _hfresh=1; _consbad=0
+	  _health_get() { :; }; nm_lkm_zip() { return 1; }
+	  . "$WORK/card"; echo "$_health" )
+}
+check "a clean verdict reads healthy" "$(card clean)" "healthy"
+check "  with accepted findings too, and says how many" "$(card 'clean, 2 accepted')" "healthy, 2 accepted"
+check "  but not with a finding" "$(card '1 finding worth reading')" "ℹ️ 1 finding worth reading - see the WebUI"
+check "  nor with one the plan check adds" "$(card 'clean, 2 accepted' 1)" "ℹ️ 1 finding(s) - see the WebUI"
+
+echo
+echo "the saved check after the late passes"
+{ sed -n '/^    _late_absorb() {/,/^    }$/p;/^    _late_check() {/,/^    }$/p' "$HERE/module/service.sh"
+  echo 'late_reload() {'; grep '_recheck=1 ;; esac$' "$HERE/module/service.sh"; echo '}'; } > "$WORK/recheck"
+# recheck <reload counters> <absorb output> [exit of the check]: how often the check ran, and
+# whether it is still due.
+recheck() {
+	( BIN=bin; _recheck=0; nmlog() { :; }; nmlog_absorb_notes() { :; }; : > "$WORK/ran"; _want=${3:-0}
+	  nmto() { shift; case "$2" in absorb) echo "$_out" ;; check) echo "$*" >> "$WORK/ran"; _rc=${_want%% *}; _want=${_want#* }; return "$_rc" ;; esac; }
+	  sleep() { :; }
+	  . "$WORK/recheck"; _rl2_all="nomount reload: $1, +0 -0 binds, 0 failed, 0 skipped"; _out=$2
+	  late_reload; _late_absorb late; _late_check "late passes"
+	  echo "$(grep -c '^bin check --write$' "$WORK/ran") due=$_recheck" )
+}
+fresh
+same='+0 ~0 -0 rules' idle='nomount absorb: nothing to absorb; 1 mount(s) left by design and still visible'
+check "nothing changed: not run again" "$(recheck "$same" "$idle")" "0 due=0"
+check "  nor with a clean mount table" "$(recheck "$same" 'nomount absorb: nothing mounted over the ROM (posture clean)')" "0 due=0"
+check "  nor with the switch off" "$(recheck "$same" "nomount absorb: off - other modules' mounts are left alone, and apps can see them")" "0 due=0"
+check "the late reload changed a rule: run again" "$(recheck '+0 ~1 -0 rules' "$idle")" "1 due=0"
+check "absorb took a mount: run again" "$(recheck "$same" 'nomount absorb: 1 mount(s) absorbed')" "1 due=0"
+check "  also one only another process saw" "$(recheck "$same" "dropped redundant mount /system/etc/hosts in zygote64 (pid 9) (already served by an injection)
+$idle")" "1 due=0"
+check "  also next to a my_* mount that has to stay" "$(recheck "$same" "nomount: LEAK /my_product/a <- /data/adb/modules/m/a is redundant - the next boot then serves it by injection with nothing to absorb
+nomount absorb: 1 mount(s) absorbed as 0 rule(s)")" "1 due=0"
+check "  the my_* mount alone changes nothing" "$(recheck "$same" "nomount: LEAK /my_product/a <- /data/adb/modules/m/a is redundant - the next boot then serves it by injection with nothing to absorb
+nomount absorb: nothing to absorb, but 1 foreign mount(s) remain, plus 0 more left by design - the posture is not clean")" "0 due=0"
+check "a tmpfs over a ROM folder was taken: run again" "$(recheck "$same" "nomount absorb: 1 ROM director(ies) emptied mountlessly (0 failed)
+$idle")" "1 due=0"
+check "absorb dropped a rule of its own: run again" "$(recheck "$same" "released 1 absorbed rule(s) now on the opt-out list: /system/etc/x
+$idle")" "1 due=0"
+check "an app's APK was served again: run again" "$(recheck "$same" "re-served 1 recorded APK rule(s)
+$idle")" "1 due=0"
+check "a check that found something is done" "$(recheck '+0 ~1 -0 rules' "$idle" 2)" "1 due=0"
+check "  one that timed out is tried once more, and stays due" "$(recheck '+0 ~1 -0 rules' "$idle" 124)" "2 due=1"
+check "  and one that could not be saved" "$(recheck '+0 ~1 -0 rules' "$idle" 4)" "2 due=1"
+check "  the second try can settle it" "$(recheck '+0 ~1 -0 rules' "$idle" '124 1')" "2 due=0"
+: > "$NMDIR/disabled"
+check "a paused Suite does not run it" "$(recheck '+0 ~1 -0 rules' "$idle")" "0 due=1"
+
+echo "watchers across a soft reboot"
 fresh; boot foreground; : > "$NMDIR/.uidwatch.lock"; echo "$(cat "$NM_BOOT_ID") 1" > "$NMDIR/.watchers"
 nm_watch_state_reset
 check "watcher locks from this kernel boot are kept" "$([ -e "$NMDIR/.uidwatch.lock" ] && echo kept || echo gone)" "kept"
@@ -206,7 +322,7 @@ fresh; boot foreground; rm -f "$WORK/bin.calls"; BIN="$WORK/stub"; : > "$NMDIR/m
 nm_early_absorb
 check "another metamodule's boot runs no early absorb" "$(cat "$WORK/bin.calls" 2>/dev/null)" ""
 cat "$NM_BOOT_ID" > "$NMDIR/mountpass.ts"; nm_early_absorb
-check "  while this boot's own pass does" "$(cat "$WORK/bin.calls" 2>/dev/null)" "absorb --early"
+check "  while this boot's own pass does" "$(cat "$WORK/bin.calls" 2>/dev/null)" "absorb --early --auto"
 unset BIN
 
 echo
@@ -300,6 +416,37 @@ timeout() { return 3; }
 nmto 1 true; check "  and any other status passes through" "$?" "3"
 unset -f timeout
 nmto 1 sleep 5; check "a real timeout says 124" "$?" "124"
+
+echo
+echo "a pause is not a guard trip"
+fresh; boot clean; echo 'reason=old' > "$NMDIR/incident.log"; echo "paused boot=boot-1-$$" > "$NMDIR/disabled"
+boot foreground; boot foreground; boot foreground; boot foreground
+check "failed boots while paused record no incident" "$(cat "$NMDIR/incident.log")" "reason=old"
+check "  keep the pause marker" "$(nm_paused && echo paused || echo tripped)" "paused"
+check "  and the card says who did it" "$(nm_parked_card | cut -d' ' -f2-4)" "paused by you"
+check "  and raise no boot counter" "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "none"
+pending() { fresh; echo "boot-now-$$" > "$NM_BOOT_ID"; echo "paused boot=boot-now-$$" > "$NMDIR/pause-next"; }
+left() { [ -e "$NMDIR/pause-next" ] && echo pending || echo gone; }
+pending; nm_pause_take
+check "a pause waits for the reboot" "$(tripped) $(left)" "armed pending"
+echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take
+check "  and the next boot takes it" "$(nm_paused && echo paused) $(left)" "paused gone"
+nm_guard_bump test >/dev/null; rc=$?
+check "  which stops the mount pass and counts nothing" "$rc $(cat "$NMDIR/bootcount" 2>/dev/null || echo none)" "1 none"
+pending; echo 2 > "$NMDIR/bootcount"; echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take; nm_guard_bump test
+check "a guard trip wins over it" "$(nm_paused && echo paused || tripped) $(left)" "tripped gone"
+pending; : > "$NMDIR/.install-insmod"; echo "boot-next-$$" > "$NM_BOOT_ID"; nm_pause_take
+check "  and so does an install that took the kernel down" "$(tripped) $(left)" "armed gone"
+rm -f "$NMDIR/.install-insmod"
+fresh
+: > "$NMDIR/disabled"
+check "an empty marker is the guard's" "$(nm_paused && echo paused || echo tripped)" "tripped"
+check "  and its card says so" "$(nm_parked_card)" "⛔ disabled - bootloop guard tripped, see the WebUI"
+fresh; cat "$NM_BOOT_ID" > "$NMDIR/probation"; echo 1 > "$NMDIR/bootcount"
+nm_guard_fg_done; nm_guard_late_release
+check "a resume during a paused boot keeps its probation for the next one" "$(on_probation) $(cat "$NMDIR/bootcount")" "on 1"
+echo other-boot > "$NMDIR/probation"; nm_guard_late_release
+check "  and that one ends it" "$(on_probation)" "off"
 
 echo
 echo "the guard's card on Magisk"

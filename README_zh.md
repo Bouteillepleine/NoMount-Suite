@@ -21,7 +21,7 @@
 不提供回退方案：没有引擎时不提供任何内容，也不会改用 OverlayFS 或 Magic Mount。
 
 > [!NOTE]
-> **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。`nomount export` 可生成诊断包，隐藏列表会被脱敏。
+> **测试版。** 欢迎反馈其他机型、管理器与特殊模块的使用情况。参见[反馈问题](#反馈问题)。
 
 <table>
   <tr>
@@ -32,10 +32,10 @@
     <td align="center"><a href="https://github.com/Bouteillepleine/NoMount-Suite/blob/main/docs/screenshots/duckdetector.jpg"><img src="https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/screenshots/duckdetector.jpg" width="155" alt="Duck Detector"></a></td>
   </tr>
   <tr>
-    <td align="center"><sub><b>Status</b></sub></td>
-    <td align="center"><sub><b>Hiding</b></sub></td>
-    <td align="center"><sub><b>Rules</b></sub></td>
-    <td align="center"><sub><b>Checks</b></sub></td>
+    <td align="center"><sub><b>状态 Status</b></sub></td>
+    <td align="center"><sub><b>隐藏 Hiding</b></sub></td>
+    <td align="center"><sub><b>规则 Rules</b></sub></td>
+    <td align="center"><sub><b>检查 Checks</b></sub></td>
     <td align="center"><sub><b>Duck Detector</b></sub></td>
   </tr>
 </table>
@@ -45,9 +45,9 @@
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
-2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`，任何内核都适用。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`，任何内核都适用。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。
 3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
-4. 检查是否生效。在 WebUI 中，**Status** 应显示 **Active** 和 **Nothing found**。在 root shell 中：
+4. 检查是否生效。在 WebUI 中，**状态**（Status）应显示 **运行中**（Active）和 **未发现问题**（Nothing found）。在 root shell 中：
 
    ```sh
    nomount check      # 期望：verdict: clean, 0 failed, 0 unmeasured
@@ -77,8 +77,8 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 | android14-5.15 | `5.15.x-android14-…` | Google 官方 GKI 构建 |
 | android14-6.1 | `6.1.x-android14-…` | Google 官方 GKI 构建 |
 | android15-6.6 | `6.6.x-android15-…` | Google 官方 GKI 构建 |
-| android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建 |
-| android17-6.18 | `6.18.x-android17-…` | 源码构建（尚无 GKI 发布） |
+| android16-6.12 | `6.12.x-android16-…` | Google 官方 GKI 构建（第 5、6、7 代） |
+| android17-6.18 | `6.18.x-android17-5-…`、`6.18.x-android17-6-…` | 两代的 Google 官方 GKI 构建 |
 
 将引擎编译进内核的 [`hookless/`](hookless/) 补丁覆盖 4.9 至 6.18。
 
@@ -87,7 +87,9 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 | 需要 | 以 `CONFIG_NOMOUNT=y` 编译的内核 | kprobes 和 kallsyms |
 | 引擎更新 | 刷入重新编译的内核 | 随 Suite 更新提供，重启后生效 |
 | 是否显示为内核模块 | 否 | 否：加载后会从 `/proc/modules`、`/sys/module` 和 kallsyms 中移除自己 |
-| maps 隐藏未覆盖 | - | `VmSize`/`statm` 统计、`map_files/` 条目、`smaps_rollup` |
+| maps 隐藏未覆盖 | 地址范围（见下文）；`hookless/` 构建不含任何隐藏 | 地址范围、`VmSize`/`statm` 统计、`map_files/` 条目、`smaps_rollup` |
+
+maps 隐藏的是库的名称，不是它占用的内存。如果某个 root 库一直加载在应用中，该应用可以用 `mmap()` 测试自己 `maps` 中的空隙，发现其中一处已被占用，并读取其中的内容。
 
 详情见 [`lkm/README.md`](lkm/README.md)（英文）。
 
@@ -95,13 +97,17 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 
 模块文件以注入方式提供，不是挂载（一加 `my_*` 分区除外）。隐藏列表中的应用还会看到原厂文件。`my_*` 是真实挂载，隐藏列表不覆盖；在 KernelSU 上，由其 DenyList 按应用卸载。
 
-- WebUI → **Hiding**：添加包名、通配符（`*.duckdetector`），或用 **Add detector globs** 添加 5 个检测器通配符。`nomount uid preset detectors` 会再加上 43 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
-- 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需在 **Hiding → Apps set to “Umount modules” in KernelSU** 下选择 **Follow**（`nomount uid ksu on`）。
+- WebUI → **隐藏**（Hiding）：添加包名、通配符（`*.duckdetector`），或用 **对检测器隐藏**（Hide from detectors）添加 5 个检测器通配符。`nomount uid preset detectors` 会再加上 43 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
+- 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需在 **Hiding → Apps set to “Umount modules” in KernelSU** 下选择 **跟随**（Follow，`nomount uid ksu on`）。KernelSU 的“默认卸载模块”开启时（这是它的默认设置），跟随会被拒绝，因为那会对几乎所有应用隐藏：请在 **隐藏** 中逐个添加应用，或先关闭该设置。
 - Suite 只隐藏它自己提供的内容。root 管理器、Zygisk/LSPosed、属性和 SUSFS 层面的痕迹需要其他工具处理。
+
+## 暂停
+
+在 **检查 → 开机循环保护 → 暂停**（Pause）中操作，或运行 `nomount guard pause`，然后重启。重启前一切照常，此时点 **恢复** 即可取消；重启后不提供也不隐藏任何内容，被隐藏的应用会失去保护。点 **恢复**（Resume）或运行 `nomount guard resume`，再重启一次即可恢复。
 
 ## 卡开机时
 
-1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。内核未内置引擎时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
+1. 再让它启动两次。连续两次启动未完成时，第三次启动会自动停用 NoMount，不注入任何内容。刚安装、更新或重新启用之后，一次启动失败就足够。同一次启动内 system_server 崩溃循环（启动完成前启动四次）也会立即停用。内核未内置引擎时，加载引擎模块也计入这次启动，加载时内核崩溃同样会触发停用。如果安装程序自己的测试加载导致手机崩溃，下次启动会直接处于停用状态。
 2. **音量减**键是 root 管理器自带的安全模式，会关闭所有模块。在 KernelSU 和 APatch 上，开机早期连按三次；在 Magisk 上，按住 3 秒。KernelSU 的 late-load 模式没有安全模式。
 3. 如果 adb 可用且有 root，手动停用：
 
@@ -113,10 +119,17 @@ ZIP 为每个 GKI KMI 各附一个引擎模块。KMI 由 `uname -r` 中的 `andr
 
 ### 自动停用之后
 
-重新启用前不会注入任何内容。`nomount guard status` 显示停用原因，完整记录在 `/data/adb/nomount/incident.log`，请先复制保存（WebUI：**Checks → Copy incident**）。然后重新启用并重启：在 **Checks → Bootloop guard** 中操作，或使用操作按钮（点一次查看原因，15 秒内再点一次重新启用），或在 root shell 中执行：
+重新启用前不会注入任何内容。`nomount guard status` 显示停用原因，完整记录在 `/data/adb/nomount/incident.log`，请先复制保存（WebUI：**检查 → 复制故障记录**，Checks → Copy incident）。然后重新启用并重启：在 **检查 → 开机循环保护**（Checks → Bootloop guard）中操作，或使用操作按钮（点一次查看原因，15 秒内再点一次重新启用），或在 root shell 中执行：
 
 ```sh
 nomount guard rearm
+```
+
+如果有模块在上次正常开机之后新安装或更新过，**开机循环保护** 卡片会列出它，并提供 **关闭** 按钮（Turn off）。它会关闭该模块、重新启用保护，并提示你重启。该模块不一定是原因；如果那次开机也失败，Suite 会再次停用。要重新开启该模块，请使用 root 管理器。如果 Suite 或内核也有变化、内核在 Suite 自己的引擎中崩溃，或更新没有改变版本号（versionCode），则不会列出模块。在 root shell 中：
+
+```sh
+nomount guard suspects
+nomount guard rearm --turn-off <id>
 ```
 
 重新启用会把启动计数设为 1，而不是 0。如果问题确实出在 Suite，再失败一次启动就会再次停用；顺利完成的启动会像以前一样清零计数。也可以在 adb 或 Recovery 中手动执行：
@@ -130,17 +143,20 @@ echo 1 > /data/adb/nomount/bootcount && rm /data/adb/nomount/disabled
 ## 限制
 
 - **没有回退方案。** 没有引擎时不提供任何内容。此时安装程序最后会显示“INSTALLED BUT INACTIVE”。
-- **一个隐藏列表覆盖全部内容。** 没有可保存的“按模块指定应用”列表。要停止提供某个模块，在管理器中关闭它，然后在 **Status** 中点 **Reload**；它在 `my_*` 上的文件要等重启后才撤下。如果想让模块保持启用（它的脚本照常运行）但不由 Suite 提供，运行 `nomount module skip <id>`，然后 Reload。`nomount module list` 显示该列表，它保存在 `/data/adb/nomount/blocklist`。
+- **一个隐藏列表覆盖全部内容。** 没有可保存的“按模块指定应用”列表。要停止提供某个模块，在管理器中关闭它，然后在 **状态** 中点 **重新加载**（Reload）；它在 `my_*` 上的文件要等重启后才撤下。如果想让模块保持启用（它的脚本照常运行）但不由 Suite 提供，选择 **规则 → 模块 → 更改 → 不提供**，或运行 `nomount module skip <id>`，然后重新加载。如果它会自行挂载文件，还要运行 `nomount module leave <id>` 并重启。`nomount module list` 显示该列表，它保存在 `/data/adb/nomount/blocklist`。
+- **自行挂载文件的模块。** Suite 会接管这类挂载，这可能让需要修改该文件的应用失效，例如使用 hosts 模块的 AdAway。为它选择 **不接管它的挂载**，或运行 `nomount module leave <id>`，然后重启。要让所有模块的挂载都不被接管，关闭 **规则 → 其他模块的挂载 → 接管其他模块的挂载**，或运行 `nomount module takeover off`。钩子框架（Zygisk、LSPosed）始终不接管，因为接管会破坏它们。检测工具可以看到未接管的挂载。
+- **两个模块提供同一文件。** 如果一个模块自带某个文件，另一个模块又在上面挂载自己的副本，则提供自带的文件，并卸载该挂载。要改用挂载的副本，请为自带文件的模块选择 **不提供**，然后重启。
 - **两个模块提供同一个文件。** 由 ID 排序靠后的模块提供；一个模块提供的文件优先于另一个模块对它的删除。`nomount check` 会把每处冲突列为“target claimed twice”，`nomount plan` 中标为 `COLLIDED`。
 - **KernelSU 的开机时间限制。** KernelSU 3.3.1 及以后版本给 post-fs-data 和 post-mount 脚本合计 35 秒，之后继续开机。挂载流程本身无论用多久都会等它完成，但用时计入这 35 秒，所以挂载流程较慢时，接管其他模块脚本挂载的那一步可能在应用启动后才完成。`/data/adb/nomount/boot.log` 每行都带时间戳，可据此查看用时。在 KernelSU 的 late-load 模式下，该流程在开机后才运行，应用会在任何内容提供之前启动。Suite 目前还不能检测这两种情况。
-- **Magisk。** 除非模块带有 `skip_mount` 文件（Suite 同样会跳过这类模块），Magisk 会在应用启动前自行挂载每个模块的文件。这些是真实挂载。开机后 Suite 会接管能接管的部分，剩余的显示在 **Status → Real mounts**。尚未在 Magisk 手机上测试。
+- **Magisk。** 除非模块带有 `skip_mount` 文件（Suite 同样会跳过这类模块），Magisk 会在应用启动前自行挂载每个模块的文件。这些是真实挂载。开机后 Suite 会接管能接管的部分，剩余的显示在 **状态 → 真实挂载**（Status → Real mounts）。尚未在 Magisk 手机上测试。
 
 ## 常用命令
 
 WebUI 可完成全部操作。Shell 中：`nomount check`、`reload`、`uid block <包名>`、`whiteout add <路径>`、`export`，其余见 `nomount --help`。
 
 - `nomount explain <路径> [--as <包名>]` 说明某个路径为何被提供或未被提供，以及该应用看到的内容。
-- `nomount config export <文件>` 把你的设置（隐藏列表、隐藏路径、跳过列表）写入一个文件；在新安装上用 `config import <文件>` 载入。该文件列出了你对其隐藏的应用，请勿公开。
+- WebUI 中的 **检查 → 备份**（Backup）把你的设置（隐藏列表、隐藏路径、跳过列表）保存为一个仅 root 可读的文件。卸载 Suite 会删除它，想保留请先点 **复制到 Download**（Copy to Download）。**恢复备份**（Restore）会先显示将要更改的内容，再写入。
+- 在 Shell 中用 `nomount config export|import <文件>` 也可以。该文件列出了你对其隐藏的应用，请勿公开。
 - `plan`、`uid list` 和 `explain` 支持 `--json`。
 - 退出码：1 出错或检查失败，2 不干净（`check --strict`、`verify` 漂移），3 部分完成，4 报告未保存，5 被守护暂停。
 
@@ -158,7 +174,9 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 
 ## 反馈问题
 
-把 **Checks → Copy report** 复制的内容粘贴到 [bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md) 中。如需更多信息，**Checks → Developer tools → Export** 会生成一个 zip 供附上。各版本的改动见 [CHANGELOG](CHANGELOG.md)（英文）。
+**检查 → 反馈问题**（Checks → Report a problem）会在 Download 中保存一个 zip。把它附到 [bug report](https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md) 中，然后用同一页面上的按钮删除它。不会自动发送任何内容。应用名称、已隐藏应用的 uid、序列号和账户名称会被移除；你没有对其隐藏的系统应用仍可能出现，报告也会显示你使用哪些模块，所以请先查看内容。在 root shell 中：`nomount export --report`。
+
+各版本的改动见 [CHANGELOG](CHANGELOG.md)（英文）。
 
 ## 卸载或更换
 
@@ -170,7 +188,7 @@ nomount vfs add --uid-excluded com.google.android.gms /rom/path /data/adb/...
 cargo test && ANDROID_NDK_HOME=/path/to/ndk scripts/package.sh --build --lite
 ```
 
-这会构建不含引擎模块的 ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 要求 CI `build.yaml` 产出的八个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
+这会构建不含引擎模块的 ZIP（用于内置 NoMount 的内核），版本号标为下一个补丁版本；`Cargo.toml`、`Cargo.lock` 和 `module.prop` 会在之后恢复原样。不加 `--lite` 时，`package.sh` 要求 CI `build.yaml` 产出的九个 `module/lkm/nomount-*.ko` 都在，否则中止；发布构建（`--version vX.Y.Z`）还需要 `module/bin/ko-loader-arm64`。
 
 ## 许可与致谢
 

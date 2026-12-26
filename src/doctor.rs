@@ -1266,6 +1266,52 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
         .collect()
 }
 
+const UNAPPLIED: &str = "hidden apps not applied";
+
+/// Installed apps on the saved hide list that the engine is not hiding. `appids_of`: None when
+/// the lookup failed, empty for an app that is not installed or a pattern with no match.
+fn unapplied_hides(
+    saved: &[String],
+    live: Option<&[u32]>,
+    appids_of: impl Fn(&str) -> Option<Vec<u32>>,
+) -> Option<Finding> {
+    let row = |level, detail| Some(Finding { owner: None, level, check: UNAPPLIED, detail });
+    let Some(live) = live else {
+        return row(
+            Level::Unmeasured,
+            "the engine would not list the apps it hides, so your hide list was not compared \
+             with it."
+                .into(),
+        );
+    };
+    let ids: Vec<Option<Vec<u32>>> = saved.iter().map(|a| appids_of(a)).collect();
+    let missing = ids
+        .iter()
+        .flatten()
+        .flatten()
+        .filter(|id| !live.iter().any(|u| crate::blocklist::appid(*u) == **id))
+        .collect::<HashSet<_>>()
+        .len();
+    if missing > 0 {
+        return row(
+            Level::Warn,
+            format!(
+                "{missing} app(s) on your hide list are not hidden by the engine, so they see the \
+                 modules' files. Run `nomount uid apply`; boot.log says why the last one did not \
+                 take."
+            ),
+        );
+    }
+    let unread = ids.iter().filter(|i| i.is_none()).count();
+    if unread > 0 {
+        return row(
+            Level::Unmeasured,
+            format!("{unread} app(s) on your hide list could not be looked up."),
+        );
+    }
+    None
+}
+
 /// What every app is forked from, or a copy of it.
 const ZYGOTE_NAMES: &[&str] = &["zygote", "zygote64", "zygote_next", "usap32", "usap64"];
 
@@ -1326,6 +1372,13 @@ fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
                 ),
                 args,
                 reload: true,
+            });
+        } else if c.name == UNAPPLIED && c.verdict == Verdict::Warn {
+            c.fixes.push(Fix {
+                label: "Hide them now",
+                args: vec![s("uid"), s("apply")],
+                confirm: String::new(),
+                reload: false,
             });
         } else if c.name == UNSERVED && c.owner.as_ref().is_some_and(|o| marked.contains(o)) {
             let id = c.owner.clone().unwrap_or_default();
@@ -1867,6 +1920,41 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             Vec::new()
         }
     };
+    let paused = crate::blocklist::paused();
+    if !paused.is_empty() {
+        f.push(Finding {
+            owner: None,
+            level: Level::Info,
+            check: "hidden app shown until reboot",
+            detail: format!(
+                "{} hidden app(s) see the modules' files until the next reboot, as you asked. \
+                 `nomount uid resume <pkg>` hides one again now.",
+                paused.len()
+            ),
+        });
+    }
+    // Parked, no pass applies the list, and the guard row says why.
+    if live_ok && !hidden_apps.is_empty() && !crate::mount::guard_tripped() {
+        let installed = crate::blocklist::installed_packages();
+        let done = nm.uid_list_live().ok().map(|l| [l, paused.clone()].concat());
+        f.extend(unapplied_hides(&hidden_apps, done.as_deref(), |a| {
+            if crate::blocklist::is_pattern(a) {
+                // A pattern never hides below the app range.
+                let hits = crate::blocklist::expand(a, installed.as_deref()?).ok()?;
+                return Some(
+                    hits.into_iter()
+                        .map(|(_, u)| crate::blocklist::appid(u))
+                        .filter(|u| *u >= crate::blocklist::FIRST_APP_APPID)
+                        .collect(),
+                );
+            }
+            match crate::blocklist::resolve(a) {
+                Ok(crate::blocklist::Resolved::Uid(u)) => Some(vec![u]),
+                Ok(crate::blocklist::Resolved::NotInstalled) => Some(Vec::new()),
+                Err(_) => None,
+            }
+        }));
+    }
     let mut pm_rules = 0usize;
     let mut pm_rules_no_public: Vec<PathBuf> = Vec::new();
     if !live_ok {
@@ -1926,10 +2014,24 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                         a.extend(t);
                         Some(a)
                     }
-                    _ => None,
+                    (Err(e), _) | (_, Err(e)) => {
+                        f.push(Finding {
+                            owner: None,
+                            level: Level::Warn,
+                            check: "take over record unreadable",
+                            detail: format!(
+                                "a list of what the Suite took over cannot be read ({e}), so \
+                                 taking over module mounts can stay stopped until it can"
+                            ),
+                        });
+                        None
+                    }
                 };
+            // The raw plan keeps the losers, for "target claimed twice". Parked, nothing is
+            // served and the guard row says so.
+            let (served, _) = crate::mount::served_plan(plan.clone());
             f.extend(reconcile_plan_and_live(
-                &plan,
+                if crate::mount::guard_tripped() { &[] } else { &served },
                 &live,
                 durable.as_ref(),
                 absorbed.as_ref(),
@@ -1980,7 +2082,19 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     .unwrap_or_default();
                 if !inherited.is_empty() {
                     // Only an added file can be declared; the engine keeps a replaced one hidden.
+                    let mut old_engine = String::new();
                     if let Some(stock) = nm.stock_rules() {
+                        let n = inherited
+                            .iter()
+                            .filter(|t| crate::pmcache::in_zygote_dir(t) && stock.get(*t) == Some(&true))
+                            .count();
+                        if n > 0 {
+                            old_engine = format!(
+                                " {n} of them replace stock fonts/ or framework/ files, which \
+                                 only engine 1.36.15 or newer keeps visible: this kernel's engine \
+                                 is older."
+                            );
+                        }
                         visible = inherited.iter().filter(|t| stock.get(*t) == Some(&false)).cloned().collect();
                     }
                     let shown: Vec<String> =
@@ -1995,7 +2109,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                              stock or not found by path. If zygote loaded them after the rule, \
                              each app inherits the module's mapping and its maps contradict its \
                              own stat and read. List an added file in public.txt; a replaced file \
-                             outside fonts/ and framework/ cannot be made public. {}{}",
+                             outside fonts/ and framework/ cannot be made public.{old_engine} {}{}",
                             inherited.len(),
                             hidden_apps.len(),
                             shown.join(", "),
@@ -2109,10 +2223,9 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 owner: None,
                 level: Level::Info,
                 check: "existence cloak not in this kernel",
-                detail: "this kernel has no _ghost patches, so an app on the hide list is kept \
-                         from injected paths by the engine alone: syscalls that never reach the \
-                         engine's checks (O_PATH opens, readlink, mkdir, access for write) still \
-                         answer as if those paths exist."
+                detail: "this kernel has no _ghost patches. Injected paths stay hidden from the \
+                         apps on the hide list, but what no rule names does not: root files and \
+                         sockets, mount records (mountinfo, statmount) and TracerPid."
                     .to_string(),
             });
         }
@@ -2246,13 +2359,32 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                 }
                 let who = hidden_uid_label(uid, crate::blocklist::redact_hide_list());
                 f.extend(ghost_sample_findings(&sample, &who, crate::audit::probe_blocked_reason));
+                let listed = crate::ghost::still_listed(
+                    gpaths.iter().map(PathBuf::as_path).filter(|p| !engine_targets.contains(*p)),
+                    crate::ghost::path_mode,
+                );
+                if !listed.is_empty() {
+                    f.push(Finding {
+                        owner: None,
+                        level: Level::Warn,
+                        check: "hidden name still listed in its folder",
+                        detail: format!(
+                            "{} ghostpaths entr{} in a folder apps can list. The cloak answers \
+                             \"does not exist\" for the path, but the name is still in the \
+                             folder's listing, and the two disagree: {}",
+                            listed.len(),
+                            if listed.len() == 1 { "y sits" } else { "ies sit" },
+                            listed.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    });
+                }
             } else if !unclassified {
                 let nothing_hidden = hidden_apps.is_empty() && !hide_list_unreadable;
                 // Live rules count, not just the plan: an injection absorbed from another module
                 // or added by hand is served without ever appearing in the plan, and calling that
                 // "nothing to inject" reported N/A on a device that had plenty to cloak.
                 let nothing_injected =
-                    !plan.iter().any(|e| e.kind == PlanKind::Inject) && gpaths.is_empty();
+                    !plan.iter().any(|e| e.kind == PlanKind::Inject) && live_injects == Some(0) && gpaths.is_empty();
                 // Replacements and public paths are served stock to a hidden app, not absent:
                 // with nothing else injected the cloak has nothing to hide.
                 let nothing_to_cloak = !nothing_hidden
@@ -2373,8 +2505,24 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             ),
         });
     }
+    let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
     for s in surveyed.unwrap_or_default() {
         let (level, check, detail) = match &s.disposition {
+            crate::absorb::Disposition::Absorb
+            | crate::absorb::Disposition::Redundant
+            | crate::absorb::Disposition::Shadowed(_)
+            | crate::absorb::Disposition::Leaking(_)
+                if takeover_off && s.source.starts_with("/data/adb") =>
+            (
+                Level::Info,
+                "module mount left by design",
+                format!(
+                    "{} <- {} stays mounted and apps can see it: taking over other modules' \
+                     mounts is off. `nomount module takeover on` turns it back on",
+                    s.target.display(),
+                    s.source.display()
+                ),
+            ),
             crate::absorb::Disposition::Declined(crate::absorb::Declined::Framework(id)) => (
                 Level::Info,
                 "module mount left by design",
@@ -2430,6 +2578,33 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     "{} <- {} is still a real mount and visible to any app, but its content is already served by live injections, so the mount is redundant; `nomount absorb` just unmounts it. The owning module is bind-mounting content NoMount already injects; dropping that bind from its post-fs-data.sh stops it coming back at boot",
                     s.target.display(),
                     s.source.display()
+                ),
+            ),
+            crate::absorb::Disposition::Shadowed(w)
+                if crate::absorb::on_my_partition(&s.target)
+                    || crate::absorb::on_my_partition(&w.at) =>
+            (
+                Level::Warn,
+                "module mount not absorbed",
+                format!(
+                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
+                     file, and a my_* path cannot be changed on a running system, so remove the \
+                     mount from one of the two modules",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by
+                ),
+            ),
+            crate::absorb::Disposition::Shadowed(w) => (
+                Level::Warn,
+                "module mount not absorbed",
+                format!(
+                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
+                     file, so `nomount absorb` takes the mount down and that module's file is \
+                     served",
+                    s.target.display(),
+                    s.source.display(),
+                    w.by
                 ),
             ),
             crate::absorb::Disposition::Absorb if crate::absorb::is_hiding_bind(&s.source) => (
@@ -2489,7 +2664,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     for e in elsewhere {
         f.push(Finding {
             owner: None,
-            level: Level::Warn,
+            level: if takeover_off && e.mount.source.starts_with("/data/adb") { Level::Info } else { Level::Warn },
             check: "foreign mount in another namespace",
             detail: format!(
                 "{} (from {}) is mounted in {} but not here, so absorb cannot see or unmount \
@@ -2569,6 +2744,8 @@ fn lkm_guard_findings(body: &str, boot_id: &str, injects: usize) -> Vec<Finding>
     };
     let (off, partial): (Vec<&str>, Vec<&str>) =
         lines.map(str::trim).filter(|l| !l.is_empty()).partition(|l| whole(l));
+    let (listed, partial): (Vec<&str>, Vec<&str>) =
+        partial.into_iter().partition(|l| l.contains("staying visible in /proc/modules"));
     let list = |v: &[&str]| {
         let shown: Vec<&str> = v.iter().take(4).copied().collect();
         format!("{}{}", shown.join("; "), if v.len() > shown.len() { "; ..." } else { "" })
@@ -2606,9 +2783,22 @@ fn lkm_guard_findings(body: &str, boot_id: &str, injects: usize) -> Vec<Finding>
             level: Level::Info,
             check: "engine module guards partly reach this kernel",
             detail: format!(
-                "every guard armed, but {} surface(s) are out of reach on this kernel: {}",
+                "{} {} surface(s) are out of reach on this kernel: {}",
+                if off.is_empty() { "every guard armed, but" } else { "besides the guard(s) off," },
                 partial.len(),
                 list(&partial)
+            ),
+        });
+    }
+    if !listed.is_empty() {
+        f.push(Finding {
+            owner: None,
+            level: Level::Info,
+            check: "engine module listed in /proc/modules",
+            detail: format!(
+                "the engine module could not take itself off the module list, so root tools see \
+                 it there: {}",
+                list(&listed)
             ),
         });
     }
@@ -2629,6 +2819,27 @@ mod tests {
             owner: Some("mod_a".into()),
         }]);
         assert_eq!(c[0].owner.as_deref(), Some("mod_a"));
+    }
+
+    #[test]
+    fn a_saved_app_the_engine_does_not_hide_is_reported() {
+        let saved: Vec<String> = ["com.bank", "com.game", "com.gone", "com.x.*"].map(String::from).into();
+        let id = |a: &str| match a {
+            "com.bank" => Some(vec![10123]),
+            "com.game" => Some(vec![10456]),
+            _ => Some(Vec::new()),
+        };
+        let run = |live: Option<&[u32]>| unapplied_hides(&saved, live, id);
+        assert!(run(Some(&[10123, 1010456])).is_none(), "a clone's uid counts");
+        let f = run(Some(&[10123])).unwrap();
+        assert!(matches!(f.level, Level::Warn) && f.detail.starts_with("1 app(s)"), "{}", f.detail);
+        assert!(!f.detail.contains("com."), "the names stay out of the report");
+        assert!(matches!(run(None).unwrap().level, Level::Unmeasured));
+        let glob = ["com.bank*".to_string(), "com.bank".to_string()];
+        let f = unapplied_hides(&glob, Some(&[10123]), |a| Some(if a == "com.bank" { vec![10123] } else { vec![10123, 10124] }));
+        assert!(f.unwrap().detail.starts_with("1 app(s)"), "an app only a pattern names counts, once");
+        let f = unapplied_hides(&saved, Some(&[]), |_| None).unwrap();
+        assert!(matches!(f.level, Level::Unmeasured));
     }
 
     #[test]
@@ -2657,6 +2868,15 @@ mod tests {
             0,
         );
         assert_eq!(f.iter().map(|x| matches!(x.level, Level::Warn)).collect::<Vec<_>>(), [true, false]);
+        assert!(!f[1].detail.contains("every guard armed"), "{}", f[1].detail);
+
+        let f = lkm_guard_findings(
+            "8a1f\nnomount: module_mutex not resolvable - staying visible in /proc/modules\n",
+            id,
+            0,
+        );
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].check, "engine module listed in /proc/modules");
 
         assert!(lkm_guard_findings("8a1f\n", id, 0).is_empty(), "a clean load has only the id");
         assert!(lkm_guard_findings("77aa\nnomount: guard ghost OFF (-2)\n", id, 0).is_empty(), "stale");

@@ -14,6 +14,7 @@
   }
   // The one place the recovery step is named: the guard card lives on the Checks tab.
   const GUARD_HINT = "Re-arm it in Checks \u2192 Bootloop guard, then reboot.";
+  const PAUSE_HINT = "Resume it in Checks \u2192 Bootloop guard.";
   function expandCard(id) {
     const card = $(id);
     if (!card || !card.classList.contains("collapsed")) return;
@@ -24,7 +25,157 @@
   document.getElementById("banner").hidden = !!(KSU && KSU.exec);
 
   const EXEC_TIMEOUT_MS = 120000;
-  function exec(cmd, opts = {}) {
+  // Some managers hand the result back inside a javascript: URL, which decodes %xx: a %22 in
+  // a log or a crash message would end the string it is quoted in and run as script. Ask the
+  // host once, and escape every % for one that does this. No answer counts as one that does.
+  let HOST_DECODES = null;
+  async function hostDecodes() {
+    const r = await execRaw("echo %41", {});
+    const v = r.stdout.trim();
+    if (v !== "%41" && v !== "A") HOST_DECODES = null;
+    return v !== "%41";
+  }
+  function percentSafe(cmd) {
+    const esc = "/system/bin/sed 's/%/%25/g'";
+    return "{ _rc=$( { { { { (\n" + cmd + "\n); echo $? >&3; } | " + esc + " >&4; } 2>&1 | " + esc +
+           " >&5; } 3>&1 4>&6 5>&7; } ); } 6>&1 7>&2; ( exit ${_rc:-1} )";
+  }
+  // KSU.exec holds this page's thread until the command ends on some managers (ReSukiSU,
+  // KernelSU Next). KSU.spawn does not, but a manager may stop it when the page closes, so only
+  // commands marked READ use it, several to a root shell. All commands share one queue: one at a
+  // time, in the order asked. Output comes as base64, as it is handed back inside a script.
+  const READ = { read: true };
+  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write)$/;
+  const SPAWN_MAX = 8;
+  const SPAWN_PROBE_MS = 5000;
+  let SPAWNS = null;
+  let spawnQueue = [], spawnBusy = false;
+  async function hostSpawns() {
+    if (!KSU || typeof KSU.spawn !== "function" || typeof TextDecoder !== "function") return false;
+    const word = "%41%22\"\u00e9";
+    const job = { cmd: "echo '" + word + "'; echo; printf '%70000s' z; echo no >&2; exit 3" };
+    await spawnBatch([job], SPAWN_PROBE_MS);
+    const r = job.result;
+    return r.errno === 3 && r.stdout === word + "\n\n" + "z".padStart(70000) && r.stderr.trim() === "no";
+  }
+  function fromB64(s) {
+    const b = atob(s);
+    const u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return new TextDecoder().decode(u);
+  }
+  // Per command, all in base64: one line of stderr that ends in the exit code, "=" with the
+  // command's number and the length of its stdout, the stdout, "~" with the number again. What
+  // does not add up is an error, not an empty answer or another command's.
+  function spawnScript(cmds) {
+    return "{ " + cmds.map(function (cmd, i) {
+      return "_o=$( { { (\n" + cmd + "\n) 3>&- 4>&- </dev/null; echo \" $?\" >&2; echo .; } 2>&1 >&4 | " +
+             "/system/bin/base64 -w 0 >&3; } 4>&1 | /system/bin/base64 -w 60000 ); " +
+             "echo; echo \"=" + i + " ${#_o}\"; echo \"$_o\"; echo \"~" + i + "\"; ";
+    }).join("") + "} 3>&1";
+  }
+  // Takes what a manager still sends once a batch is done.
+  const SPAWN_DONE = { emit: function () {} };
+  SPAWN_DONE.stdout = SPAWN_DONE.stderr = SPAWN_DONE;
+  function spawnBatch(jobs, ms) {
+    return new Promise(function (resolve) {
+      const name = "__nmcb" + (execId++);
+      let at = 0, rows = [], head = null, timer = 0, gone = false;
+      const settle = function (r) {
+        const j = jobs[at++];
+        rows = [];
+        head = null;
+        j.result = r;
+        if (j.done) j.done(r);
+      };
+      const end = function (why) {
+        clearTimeout(timer);
+        window[name] = SPAWN_DONE;
+        while (at < jobs.length) settle({ errno: -1, stdout: "", stderr: why });
+        resolve();
+      };
+      const arm = function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          end("timed out after " + (ms / 1000) +
+              "s. It may still be running; reopen this pane to see the result");
+        }, ms);
+      };
+      const line = function (l) {
+        l = String(l).trim();
+        if (at >= jobs.length || !l) return;
+        const mark = l.match(/^([=~])(\d+)(?: (\d+))?$/);
+        if (!mark) { rows.push(l); return; }
+        const n = Number(mark[2]);
+        if (n < at || n >= jobs.length) return;
+        const err = rows.pop();
+        while (at < n) settle({ errno: -1, stdout: "", stderr: "its result was lost" });
+        if (mark[1] === "=") { head = { err: err, len: Number(mark[3]) }; rows = []; return; }
+        if (err !== undefined) rows.push(err);
+        let r;
+        try {
+          const out = rows.join("\n");
+          if (!head || head.len !== out.length) throw new Error("cut short");
+          const m = fromB64(head.err).match(/^([^]*) (\d+)\n$/);
+          const o = fromB64(rows.join(""));
+          if (!o.endsWith(".\n")) throw new Error("cut short");
+          r = { errno: Number(m[2]), stdout: o.slice(0, -2).replace(/\n+$/, ""),
+                stderr: m[1].replace(/\n+$/, "") };
+        } catch (e) { r = { errno: -1, stdout: "", stderr: "unreadable result: " + e }; }
+        settle(r);
+        // All answered: done, even if the manager never says the shell has ended.
+        if (at >= jobs.length) end("");
+        else if (!gone) arm();
+      };
+      window[name] = {
+        stdout: { emit: function (ev, d) { String(d).split("\n").forEach(line); } },
+        stderr: { emit: function () {} },
+        emit: function (ev) {
+          if (ev !== "exit" || gone) return;
+          gone = true;
+          const why = "the root manager ran the command but did not return its result";
+          clearTimeout(timer);
+          // Output still on its way gets a moment.
+          timer = setTimeout(function () { end(why); }, 1000);
+        },
+      };
+      arm();
+      try { KSU.spawn(spawnScript(jobs.map(function (j) { return j.cmd; })), "[]", "{}", name); }
+      catch (e) { end(String(e)); }
+    });
+  }
+  async function spawnRun() {
+    if (spawnBusy) return;
+    spawnBusy = true;
+    // What is asked in the same turn shares a shell.
+    await null;
+    while (spawnQueue.length) {
+      if (!spawnQueue[0].read) {
+        const j = spawnQueue.shift();
+        j.done(await execHost(j.cmd));
+        continue;
+      }
+      let n = 1;
+      while (n < SPAWN_MAX && n < spawnQueue.length && spawnQueue[n].read) n++;
+      await spawnBatch(spawnQueue.splice(0, n), EXEC_TIMEOUT_MS);
+    }
+    spawnBusy = false;
+  }
+  async function exec(cmd, opts = {}) {
+    if (!SPAWNS) SPAWNS = hostSpawns();
+    if (!(await SPAWNS)) return execHost(cmd);
+    return new Promise(function (resolve) {
+      spawnQueue.push({ cmd: cmd, read: !!opts.read, done: resolve });
+      spawnRun();
+    });
+  }
+  async function execHost(cmd) {
+    if (!HOST_DECODES) HOST_DECODES = hostDecodes();
+    // A subshell: KernelSU Next runs commands in one lasting shell, where a bare `exit` ends it
+    // and the result is lost.
+    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : "(\n" + cmd + "\n)", {});
+  }
+  function execRaw(cmd, opts) {
     return new Promise((resolve) => {
       if (!KSU || !KSU.exec) { resolve({ errno: -1, stdout: "", stderr: "no webui env" }); return; }
       const name = "__nmcb" + (execId++);
@@ -62,13 +213,13 @@
   let NMBIN = null;
   async function bin() {
     if (NMBIN) return NMBIN;
-    const abi = (await exec("getprop ro.product.cpu.abi")).stdout.trim() || "arm64-v8a";
+    const abi = (await exec("getprop ro.product.cpu.abi", READ)).stdout.trim() || "arm64-v8a";
     NMBIN = `/data/adb/modules/meta-nomount/bin/${abi}/nomount`;
     return NMBIN;
   }
   async function nmc() { return (await bin()).replace(/nomount$/, "nm"); }
   async function engineVersion() {
-    const r = await exec(shq(await nmc()) + " v 2>/dev/null");
+    const r = await exec(shq(await nmc()) + " v 2>/dev/null", READ);
     const t = (r.stdout || "").trim().split(/\s+/);
     return /^\d+$/.test(t[0]) ? { proto: t[0], build: t[1] || "" } : null;
   }
@@ -79,7 +230,7 @@
   function planByModule(force) {
     if (PLAN_BY_MODULE && !force) return PLAN_BY_MODULE;
     PLAN_BY_MODULE = (async function () {
-      const r = await exec(shq(await bin()) + " plan 2>/dev/null");
+      const r = await exec(shq(await bin()) + " plan 2>/dev/null", READ);
       if (r.errno !== 0) { PLAN_BY_MODULE = null; return null; }
       const modules = {};
       let total = 0;
@@ -108,11 +259,13 @@
   async function nm(args) {
     const b = await bin();
     const nmClient = b.replace(/nomount$/, "nm");
+    if (NM_READ.test(args)) return exec(`NM_BIN=${shq(nmClient)} ${shq(b)} ${args}`, READ);
     return exec(`NM_BIN=${shq(nmClient)} ${shq(b)} ${args}`);
   }
 
   function failText(r, fallback) {
     const e = ((r && r.stderr) || "").trim();
+    if (/you paused the Suite/.test(e)) return "Blocked. NoMount is paused. " + PAUSE_HINT;
     if ((r && r.errno === 5) || /bootloop guard has parked the Suite/.test(e)) {
       const why = (e.match(/Why: (.*?)\.(?: Hint: | `nomount guard)/) || [])[1];
       return "Blocked. The bootloop guard disabled the Suite, so nothing is injected. " +
@@ -152,6 +305,21 @@
     t.className = "show " + kind;
     const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length) : 2400;
     clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, ms);
+  }
+  // "Removed X · Undo". `undo` puts back exactly what was removed.
+  function toastUndo(msg, kind, undo) {
+    toast(msg, kind);
+    const t = $("toast"), b = document.createElement("button");
+    b.className = "undo";
+    b.textContent = "Undo";
+    b.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      clearTimeout(t._t); t.className = "";
+      b.disabled = true;
+      undo();
+    });
+    t.append(" \u00b7 ", b);
+    clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, 8000);
   }
   document.getElementById("toast").addEventListener("click", function () {
     const t = $("toast");
@@ -239,11 +407,19 @@
     if (ZIP_VARIANT) return ZIP_VARIANT;
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
                          "[ -d /data/adb/modules/meta-nomount/lkm ]; " +
-                         "case $? in 0) echo lkm ;; 1) echo lite ;; esac");
+                         "case $? in 0) echo lkm ;; 1) echo lite ;; esac", READ);
     if (r.errno === 0 && /^(lkm|lite)$/.test(r.stdout.trim())) ZIP_VARIANT = r.stdout.trim();
     return ZIP_VARIANT;
   }
+  // This boot's id, or null while unknown.
+  let BOOT_ID = null;
   let GUARD_TRIPPED = null;
+  // The marker is the user's own pause, not a guard trip.
+  let GUARD_PAUSED = false;
+  // A pause tapped since the last boot: everything still runs until the reboot.
+  let PAUSE_NEXT = false;
+  // The switch for every module: boot takes over the mounts they make. null until read.
+  let TAKEOVER = null;
   // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.
   let HIDDEN_APPS = null;
   let HERO_CLEAN = null;

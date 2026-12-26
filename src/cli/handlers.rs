@@ -34,6 +34,19 @@ fn unblock_message(target: &str, uid: Option<u32>, existed: bool, unhid: bool) -
     }
 }
 
+fn covered_message(target: &str, uid: u32, existed: bool, other: &str) -> String {
+    let did = if existed { "removed from the hide list" } else { "was not in the hide list" };
+    format!("ok: {target} {did} - uid {uid} stays hidden, because {other} still covers it")
+}
+
+fn glob_absent_message(target: &str) -> String {
+    format!("ok: {target} was not in the hide list")
+}
+
+fn glob_unchecked_message(target: &str) -> String {
+    format!("ok: {target} removed - whether its apps are still hidden could not be checked")
+}
+
 /// What became of the apps a removed glob matched. `cover` names what still hides an appid.
 fn glob_unblock_message(
     target: &str,
@@ -87,7 +100,12 @@ fn still_covered_by(entries: &[String], installed: &[(String, u32)], id: u32) ->
     // Some(reason) means "keep this one hidden". If we cannot tell whether the DenyList is
     // followed, keeping it is the safe answer -- the alternative is un-hiding on a guess.
     if blocklist::follow_ksu_denylist().unwrap_or(true)
-        && blocklist::ksu_umounts_app(id) == Some(true)
+        && blocklist::ksu_umounts_app(id).unwrap_or_else(|| {
+            // No answer: what the DenyList covered when it was last read still counts.
+            blocklist::cache_read()
+                .iter()
+                .any(|(k, v)| appid(*v) == id && blocklist::ksu_pkg(k).is_some())
+        })
     {
         return Some("the KernelSU DenyList".to_string());
     }
@@ -418,7 +436,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     // on the mirror alone missed what it lacks: an exact entry unblocked while a glob still
     // covers it (both share the package's key), or a glob that came in by `config import`.
     let early_pool = if early { blocklist::installed_packages() } else { None };
-    let mut can_retire =
+    let can_retire =
         may_retire(early, installed_known, !conf_unreadable, live_known, cache_known) && list_known;
     if !early && !installed_known {
         rep.failed += 1;
@@ -450,10 +468,11 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     let mut desired: BTreeMap<String, u32> = BTreeMap::new();
     let mut unresolved = 0u32;
 
+    let mut denylist_unread = false;
     // The early pass cannot resolve packages, so it leans on the cache for these too.
     if follows_denylist(follow_ksu, early) {
         if !crate::ksu::available() {
-            can_retire = false;
+            denylist_unread = true;
             eprintln!(
                 "nomount: the hide list is set to follow KernelSU's DenyList, but no KernelSU \
                  driver answered - the apps it covers are left exactly as they are. Turn it off \
@@ -463,7 +482,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             match blocklist::ksu_denylist(&installed) {
                 Some(hits) => desired.extend(hits),
                 None => {
-                    can_retire = false;
+                    denylist_unread = true;
                     rep.failed += 1;
                     eprintln!(
                         "nomount: KernelSU answered for some apps and then stopped - the \
@@ -557,6 +576,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
         }
     }
 
+    let paused = blocklist::paused();
     for (key, uid) in &desired {
         let uid = *uid;
         if can_retire {
@@ -565,6 +585,9 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
                     retire_appid(nm, &mut live, &mut rep, *old);
                 }
             }
+        }
+        if paused.contains(&appid(uid)) {
+            continue;
         }
         if live.iter().any(|u| appid(*u) == uid) {
             rep.hidden += 1;
@@ -596,6 +619,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     }
 
     if can_retire {
+        let mut kept: BTreeMap<String, u32> = BTreeMap::new();
         for (key, old) in &cache {
             if desired.contains_key(key) {
                 continue;
@@ -603,15 +627,33 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             if desired.values().any(|v| *v == *old) {
                 continue;
             }
+            // Unread is not empty: what the DenyList covered stays hidden and stays recorded.
+            if denylist_unread
+                && cache.iter().any(|(k, v)| *v == *old && blocklist::ksu_pkg(k).is_some())
+            {
+                kept.insert(key.clone(), *old);
+                continue;
+            }
             retire_appid(nm, &mut live, &mut rep, *old);
+        }
+        desired.extend(kept);
+        // A pause of an app nothing hides any more is over.
+        for id in paused.iter().filter(|id| !desired.values().any(|v| appid(*v) == **id)) {
+            if let Err(e) = blocklist::set_paused(*id, false) {
+                eprintln!("nomount: {e:#}");
+            }
         }
         if rep.failed == 0 {
             blocklist::cache_replace(&desired);
         } else {
+            // Apps hidden just now still get their row, or no later pass could un-hide them.
+            if let Some(merged) = mirror_merged(&cache, &desired) {
+                blocklist::cache_replace(&merged);
+            }
             eprintln!(
-                "nomount: {} hide-list entr(ies) could not be applied, so the resolved-appid \
-                 mirror is left as it was - rewriting it now would lose the record of an appid \
-                 the kernel is still hiding",
+                "nomount: {} hide-list entr(ies) could not be applied, so nothing is dropped \
+                 from the resolved-appid mirror - that would lose the record of an appid the \
+                 kernel is still hiding",
                 rep.failed
             );
         }
@@ -783,6 +825,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
             let _pass = pass_guard();
             match resolved {
                 Resolved::Uid(uid) => {
+                    blocklist::set_paused(appid(uid), false)?;
                     blocklist::cache_put(&target, uid);
                     let already = nm.uid_list_live().unwrap_or_default().iter().any(|u| appid(*u) == appid(uid));
                     if already {
@@ -823,14 +866,10 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                             }),
                             rep.fail_note()
                         ),
-                        _ => println!(
-                            "ok: {target} removed - whether its apps are still hidden could not \
-                             be checked{}",
-                            rep.fail_note()
-                        ),
+                        _ => println!("{}{}", glob_unchecked_message(&target), rep.fail_note()),
                     }
                 } else {
-                    println!("ok: {target} was not in the hide list");
+                    println!("{}", glob_absent_message(&target));
                 }
                 if rep.failed > 0 {
                     bail!("{} hide-list entr(ies) could not be re-applied", rep.failed);
@@ -868,11 +907,11 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         );
                     };
                     let was_live = live.iter().any(|u| appid(*u) == appid(uid));
-                    let kept = if was_live {
-                        still_covered_by(&survivors, &installed, appid(uid))
-                    } else {
-                        None
-                    };
+                    let covered = still_covered_by(&survivors, &installed, appid(uid));
+                    if covered.is_none() {
+                        blocklist::set_paused(appid(uid), false)?;
+                    }
+                    let kept = covered.filter(|_| was_live);
                     if was_live && kept.is_none() {
                         nm.uid_unblock(uid)?;
                     }
@@ -894,15 +933,9 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         }
                     }
                     match kept {
-                        Some(other) => println!(
-                            "ok: {target} {} - uid {uid} stays hidden, because {other} still \
-                             covers it",
-                            if existed {
-                                "removed from the hide list"
-                            } else {
-                                "was not in the hide list"
-                            }
-                        ),
+                        Some(other) => {
+                            println!("{}", covered_message(&target, uid, existed, &other.to_string()));
+                        }
                         None => {
                             let unhid = was_live || retired_old;
                             println!("{}", unblock_message(&target, Some(uid), existed, unhid));
@@ -953,16 +986,74 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                 }
             }
         }
+        UidAction::Pause { target } => {
+            let target = target.trim();
+            let Resolved::Uid(uid) = blocklist::resolve(target)? else {
+                bail!("{target} is not installed");
+            };
+            let _pass = crate::mount::edit_lock()?;
+            let is_live = |live: Vec<u32>| live.iter().any(|u| appid(*u) == appid(uid));
+            if !is_live(nm.uid_list_live()?) {
+                if blocklist::paused().contains(&appid(uid)) {
+                    println!("ok: {target} is already shown until the next reboot");
+                    return Ok(());
+                }
+                bail!("{target} is not hidden now, so there is nothing to pause");
+            }
+            let installed = blocklist::installed_packages().unwrap_or_default();
+            if still_covered_by(&blocklist::read()?, &installed, appid(uid)).is_none() {
+                bail!(
+                    "{target} is hidden but not on your hide list, so nothing would hide it \
+                     again - save it first with `nomount uid block {target}`"
+                );
+            }
+            blocklist::set_paused(appid(uid), true)?;
+            if let Err(e) = nm.uid_unblock(uid) {
+                blocklist::set_paused(appid(uid), false)?;
+                return Err(e).with_context(|| format!("{target} stays hidden"));
+            }
+            println!("ok: {target} (uid {uid}) shown until the next reboot - the hide list is unchanged");
+            if blocklist::apk_scope().is_ok_and(|v| v.contains(&appid(uid))) {
+                println!("note: {target} is also in apkscope, so app files kept from it there stay hidden");
+            }
+        }
+        UidAction::Resume { target } => {
+            let target = target.trim();
+            let Resolved::Uid(uid) = blocklist::resolve(target)? else {
+                bail!("{target} is not installed");
+            };
+            let _pass = crate::mount::edit_lock()?;
+            let is_live = |live: Vec<u32>| live.iter().any(|u| appid(*u) == appid(uid));
+            let was = blocklist::paused().contains(&appid(uid));
+            if !was && is_live(nm.uid_list_live()?) {
+                println!("ok: {target} is already hidden");
+                return Ok(());
+            }
+            blocklist::set_paused(appid(uid), false)?;
+            reapply_blocklist(&nm, false);
+            if !is_live(nm.uid_list_live()?) {
+                let installed = blocklist::installed_packages().unwrap_or_default();
+                if still_covered_by(&blocklist::read()?, &installed, appid(uid)).is_none() {
+                    bail!("{target} is no longer on your hide list, so it is not hidden");
+                }
+                blocklist::set_paused(appid(uid), was)?;
+                bail!("{target} could not be hidden, so it is still shown - try again");
+            }
+            println!("ok: {target} (uid {uid}) hidden again");
+        }
         UidAction::List { json } => {
             let persisted = blocklist::read()?;
             let live_res = nm.uid_list_live();
             let engine_unknown = live_res.is_err();
             let live = live_res.unwrap_or_default();
+            let paused = blocklist::paused();
             let state_of = |uid: u32| -> &'static str {
                 if engine_unknown {
                     "engine unreadable"
                 } else if live.iter().any(|u| appid(*u) == appid(uid)) {
                     "live"
+                } else if paused.contains(&appid(uid)) {
+                    "shown until reboot"
                 } else {
                     "saved, not applied"
                 }
@@ -1263,8 +1354,8 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                     );
                 }
             }
-            blocklist::set_follow_ksu_denylist(on)?;
             let _pass = pass_guard();
+            blocklist::set_follow_ksu_denylist(on)?;
             let rep = reapply_blocklist(&nm, false);
             println!(
                 "ok: KernelSU DenyList {} · now hiding {}, retired {}{}",
@@ -1386,6 +1477,7 @@ mod tests {
             "if extends_mirror(early, list_known, cache_known) {",
             "let early_pool = if early { blocklist::installed_packages() } else { None };",
             "(true, Some(p)) => p.as_slice(),",
+            "if paused.contains(&appid(uid)) {",
         ] {
             assert!(body.contains(needle), "reapply_blocklist lost: {needle}");
         }
@@ -1509,6 +1601,36 @@ mod tests {
         );
         assert_eq!(still_covered_by(&e(&["com.other*"]), &installed, 10500), None);
         assert_eq!(still_covered_by(&[], &installed, 10500), None);
+    }
+
+    /// The WebUI offers Undo unless `uid unblock` says the entry was not there.
+    #[test]
+    fn every_unblock_line_says_whether_an_entry_was_removed() {
+        const ABSENT: &str = "was not in the hide list";
+        assert!(include_str!("../../module/webroot/js/50-apps.js")
+            .contains(&format!("if (/\\b{ABSENT}\\b/.test(")));
+        let apps = [("com.x.a".to_string(), 10_101), ("com.x.b".to_string(), 10_102)];
+        let by = |_| Some("*.y".to_string());
+        let mut lines = vec![
+            (glob_absent_message("com.x.*"), false),
+            (glob_unchecked_message("com.x.*"), true),
+            (glob_unblock_message("com.x.*", &[], &[], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101], by), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101], |_| None), true),
+            (glob_unblock_message("com.x.*", &apps, &[10_101, 10_102], by), true),
+        ];
+        for existed in [true, false] {
+            lines.push((covered_message("com.a", 10_123, existed, "*.y"), existed));
+            for uid in [Some(10_123), None] {
+                for unhid in [true, false] {
+                    lines.push((unblock_message("com.a", uid, existed, unhid), existed));
+                }
+            }
+        }
+        for (line, removed) in lines {
+            assert_eq!(!line.contains(ABSENT), removed, "{line}");
+        }
     }
 
     #[test]

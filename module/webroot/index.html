@@ -8,7 +8,7 @@
      The CSP is the backstop, and it only works because nothing here is inline:
      no <script>, no style=, no on*= handler. Keep it that way. -->
 
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: ksu:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" />
 <title>NoMount Suite</title>
 <link rel="icon" type="image/png" href="icon.png" />
 <link rel="stylesheet" href="css/app.css" />
@@ -39,6 +39,7 @@
 
   <div class="banner" id="incwarn" hidden></div>
   <div class="banner" id="rebootwarn" hidden></div>
+  <div class="banner" id="enginewarn" hidden></div>
 
   <section class="tab on" id="tab-status" role="tabpanel" aria-labelledby="nb-status">
   <div class="banner" id="banner" hidden>Open this page from the KernelSU / APatch manager's WebUI to control the module.</div>
@@ -82,14 +83,14 @@
 
   <div class="banner" id="ksuGapS" hidden></div>
 
-  <div class="sec"><i></i><b>Posture</b></div>
+  <div class="sec"><i></i><b>What apps can see</b></div>
   <div class="card collapsed" id="cardPosture">
     <div class="stealth-head card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleCard" data-act-key="activateOnEnter">
       <div class="shield" id="shield">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 5-3 7.5-7 9-4-1.5-7-4-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
       </div>
       <div>
-        <div class="t" id="stealthT">What apps can see</div>
+        <div class="t" id="stealthT">Checking</div>
         <div class="d" id="stealthD">Checking what apps can see...</div>
       </div>
       <span class="chev">›</span>
@@ -113,9 +114,9 @@
     </div>
     <div class="uidbar">
       <div class="pkgwrap">
-        <input id="uid" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
-               placeholder="App package, or a pattern like *.duckdetector"
-               data-act-input="pkgFilter" data-act-focus="pkgFilter" data-act-blur="pkgBlur" data-act-key="pkgKey" />
+        <input id="uid" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false"
+               placeholder="App name or package, or *.duckdetector"
+               data-act-input="pkgType" data-act-focus="pkgFilter" data-act-blur="pkgBlur" data-act-key="pkgKey" />
         <div id="pkgdd" class="pkgdd"></div>
       </div>
       <button class="act" data-act="uidOp" data-arg="block">Hide from app</button>
@@ -125,19 +126,20 @@
     <div class="presetrow">
       <button class="act" data-act="uidScan">Scan for candidates</button>
       <button class="act u-hide" id="usShow" data-act="usToggle">Show candidates</button>
-      <button class="act" data-act="addGlobs">Add detector globs</button>
-      <span class="presethint">Scan finds what is installed now; globs keep matching what
+      <button class="act" data-act="addGlobs">Hide from detectors</button>
+      <span class="presethint">Scan finds what is installed now; patterns keep matching what
         installs later.</span>
     </div>
     <div id="usList" class="uslist u-hide"></div>
 
+    <div id="nonames" class="blk-none" hidden>App names and icons have not loaded. Close this page and open it again.</div>
     <div id="blocked" class="blocklist"></div>
 
     <details class="ndet">
       <summary>What hiding covers</summary>
       <p class="note">Shows the app the stock filesystem. Use its <b>package name</b>, e.g. <code>com.bank.app</code>.</p>
       <p class="note"><b>Scan</b> suggests; you pick.</p>
-      <p class="note"><b>Globs</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.</p>
+      <p class="note"><b>Patterns</b>: <code>*.duckdetector</code>. A * may start or end the name; keep 4+ other characters.</p>
     </details>
 
     <div class="subsec">
@@ -157,8 +159,8 @@
     </div>
 
     <div class="subsec">
-      <div class="subsec-h">Isolated processes</div>
-      <div class="seg" id="isoSeg" role="radiogroup" aria-label="Which isolated-process pools hiding covers">
+      <div class="subsec-h">Helper processes without an app name</div>
+      <div class="seg" id="isoSeg" role="radiogroup" aria-label="Which helper processes hiding covers">
         <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="both" data-act="setIsolated" data-arg="both">All</button>
         <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="appzygote" data-act="setIsolated" data-arg="appzygote">App-zygote</button>
         <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="platform" data-act="setIsolated" data-arg="platform">Platform</button>
@@ -167,7 +169,7 @@
       <div class="segstate" id="isoState">Reading...</div>
       <details class="ndet">
         <summary>The trade-off</summary>
-        <p class="note">Isolated UIDs don't name their app, so one hidden app hides all. Unhidden apps can spot that.</p>
+        <p class="note">Android does not say which app they belong to, so hiding one app hides from all of them. Unhidden apps can spot that.</p>
       </details>
     </div>
   </div>
@@ -186,7 +188,7 @@
         <p class="note"><b>Scan</b> finds root leftovers in the ROM. Mountless finds none, correct.</p>
       </details>
       <div class="uidbar">
-        <input id="woPath" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
+        <input id="woPath" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false"
                placeholder="/system/bin/install-recovery.sh" />
         <button class="act" data-act="woAdd">Hide this file</button>
         <button class="act" data-act="woScan">Scan this device</button>
@@ -207,10 +209,10 @@
       <details class="ndet">
         <summary>How this works</summary>
         <p class="note">Saved in <code>/data/adb/nomount/public.txt</code>. Changes reload the rules; apps already running keep their view until they restart.</p>
-        <p class="note">For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which are visible already.</p>
+        <p class="note">For a file a module adds. A file that replaces a stock one stays hidden, except under <code>fonts/</code> and <code>framework/</code>, which engine 1.36.15 or newer keeps visible already.</p>
       </details>
       <div class="uidbar">
-        <input id="pubPath" type="text" autocapitalize="off" autocomplete="off" spellcheck="false"
+        <input id="pubPath" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false"
                placeholder="/system/lib64/libexample.so" />
         <button class="act" data-act="pubAdd">Keep visible</button>
       </div>
@@ -256,19 +258,25 @@
   <div class="card collapsed" id="cardAbsorb">
     <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleCard" data-act-key="activateOnEnter">
       <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v4"/><path d="M2 12h20v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/><path d="M12 3v6"/><path d="M9 6l3 3 3-3"/></svg>
-      <h2>Absorbable mounts</h2><span class="chip" id="abchip"> - </span><span class="chev">›</span>
+      <h2>Other modules' mounts</h2><span class="chip" id="abchip"> - </span><span class="chev">›</span>
     </div>
     <div id="abbody">
-      <p class="note u-mt0">A module that <b>bind-mounts its own content</b> leaves a mount any scanner can read. Absorbing re-serves it as a Prism injection and unmounts the original: same content, no mount.</p>
-      <p class="note">Automatic; the chip is the result. Buttons handle late mounts.</p>
+      <p class="note u-mt0">A module that <b>bind-mounts its own content</b> leaves a mount any scanner can read. NoMount can take it over: apps get the same files, without the mount.</p>
+      <p class="note">The buttons do it by hand, until the next reboot if the switch is off.</p>
       <details class="ndet">
         <summary>When it runs</summary>
         <p class="note">After each boot script, again at 45s; pre-zygote with <code>my_hookless</code>.</p>
         <p class="note">Hook-framework binds are never taken over.</p>
       </details>
-      <div class="uidbar">
+      <div class="subsec-h">Take over other modules' mounts</div>
+      <div class="seg" id="takeSeg" role="radiogroup" aria-label="Take over other modules' mounts">
+        <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="on" data-act="setTakeover" data-arg="on">On</button>
+        <button type="button" class="seg-b" role="radio" aria-checked="false" data-v="off" data-act="setTakeover" data-arg="off">Off</button>
+      </div>
+      <div class="segstate" id="takeState">Reading...</div>
+      <div class="uidbar u-mt9">
         <button class="act u-flex1" data-act="abScan">Scan</button>
-        <button class="act danger u-flex1" data-act="abAbsorb">Absorb</button>
+        <button class="act danger u-flex1" data-act="abAbsorb">Take over</button>
       </div>
       <div class="list" id="abDone"></div>
       <div class="list u-hide" id="abFound"></div>
@@ -296,22 +304,24 @@
     <p class="note" id="fsub">What your module set will do at the next boot, and what apps can see on this device right now.</p>
     <div class="btns u-wrap">
       <button class="act" data-act="runCheck">Re-run</button>
-      <button class="act" id="auCopy" data-act="copyReport">Copy report</button>
+      <button class="act" data-act="reportProblem">Report a problem</button>
     </div>
+    <div class="blocklist u-hide" id="reportbox"></div>
     <div class="auage u-hide" id="auage"></div>
     <div class="list" id="findlist"></div>
 
     <details class="ndet" id="devtools">
       <summary>Developer tools</summary>
-      <p class="note u-mt0"><b>Snapshot</b> freezes today’s fingerprint as the baseline. <b>Verify</b> diffs the live system against it. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.</p>
+      <p class="note u-mt0"><b>Save a baseline</b> records how this device looks now. <b>Compare</b> shows what changed since. <b>Export</b> writes a bug-report zip to <code>/sdcard/Download</code>.</p>
       <details class="ndet">
         <summary>What Export writes</summary>
-        <p class="note">Report, fingerprint, rules, mount table, as one zip to attach to an issue. For most reports, <b>Copy report</b> above and paste it is enough.</p>
+        <p class="note">Report, fingerprint, rules, mount table, as one zip to attach to an issue. To report a problem, <b>Report a problem</b> above is enough.</p>
         <p class="note">Hidden app names are omitted when sharing.</p>
       </details>
       <div class="btns u-wrap">
-        <button class="act" data-act="runSnapshot">Snapshot</button>
-        <button class="act" data-act="runVerify">Verify</button>
+        <button class="act" data-act="runSnapshot">Save a baseline</button>
+        <button class="act" data-act="runVerify">Compare</button>
+        <button class="act" id="auCopy" data-act="copyReport">Copy report</button>
         <button class="act" data-act="runExport">Export</button>
         <button class="act" data-act="showBootLog">Boot log</button>
       </div>
@@ -353,9 +363,12 @@
     </div>
     <div class="btns">
       <button class="act danger u-hide" id="rearm" data-act="rearm">Re-arm</button>
+      <button class="act u-hide" id="gresume" data-act="resumeSuite">Resume</button>
+      <button class="act u-hide" id="gpause" data-act="pauseSuite">Pause</button>
       <button class="act u-hide" id="greboot" data-act="rebootDevice">Reboot</button>
       <button class="act u-hide" id="gbootlog" data-act="showBootLog">Boot log</button>
     </div>
+    <div class="blocklist u-hide" id="gfix"></div>
   </div>
 
   <div class="card collapsed u-hide" id="incidentcard">
@@ -366,6 +379,20 @@
     <p class="note" id="incnote">Saved when the bootloop guard fired. Not live state.</p>
     <pre class="rules" id="incidentout">...</pre>
     <div class="btns"><button class="act" data-act="copyIncident">Copy incident</button><button class="act danger" data-act="clearIncident">Clear incident</button></div>
+  </div>
+
+  <div class="card" id="cardBackup">
+    <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleCard" data-act-key="activateOnEnter">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
+      <h2>Backup</h2><span class="chev">›</span>
+    </div>
+    <p class="note">Your settings in one file, readable by root only. Uninstalling the Suite deletes it.</p>
+    <div class="btns">
+      <button class="act" data-act="backupSettings">Back up</button>
+      <button class="act" data-act="restoreList">Restore</button>
+      <button class="act" data-act="copyBackup">Copy to Download</button>
+    </div>
+    <div class="blocklist u-hide" id="restorebox"></div>
   </div>
 
   <details class="ndet u-m8x" id="appearance">

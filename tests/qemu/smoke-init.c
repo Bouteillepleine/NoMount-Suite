@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,7 @@
 #define HIDDEN_UID 10123
 #define CONCEALED_UID 10777
 #define IDLE_UID 10778 /* no task ever runs as it */
+#define OTHER_UID 10555 /* an app nothing conceals */
 
 static char mode[32] = "builtin";
 static char xfails[256];
@@ -407,11 +409,12 @@ static int getflags_errno(const char *p, unsigned long cmd)
 	return e;
 }
 
-/* The dev:ino /proc/self/maps shows for the mapping that starts at `at`; 0 when found. */
-static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned long *ino)
+/* The dev:ino `from` (maps or smaps) shows for the mapping that starts at `at`; 0 when found. */
+static int maps_devino_in(const char *from, void *at, unsigned int *mjr, unsigned int *mnr,
+			  unsigned long *ino)
 {
 	char line[512];
-	FILE *f = fopen("/proc/self/maps", "re");
+	FILE *f = fopen(from, "re");
 	int rc = -1;
 
 	if (!f)
@@ -429,9 +432,14 @@ static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned 
 	return rc;
 }
 
+static int maps_devino(void *at, unsigned int *mjr, unsigned int *mnr, unsigned long *ino)
+{
+	return maps_devino_in("/proc/self/maps", at, mjr, mnr, ino);
+}
+
 /* Mapped, each path shows in maps the dev:ino stat gives it: the task_mmu.c hunk, or the
  * LKM's maps probes or line rewrite. Apps read their own maps, so a mismatch is a tell. */
-static void maps_check(const char *name, const char *const *paths, int n)
+static void maps_check(const char *name, const char *from, const char *const *paths, int n)
 {
 	char why[512] = "";
 	size_t o = 0;
@@ -448,7 +456,7 @@ static void maps_check(const char *name, const char *const *paths, int n)
 			e = errno;
 		else if ((at = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0)) == MAP_FAILED)
 			e = errno;
-		if (e || maps_devino(at, &mjr, &mnr, &ino)) {
+		if (e || maps_devino_in(from, at, &mjr, &mnr, &ino)) {
 			ok = 0;
 			o += snprintf(why + o, sizeof(why) - o, "%s: not mapped (errno %d); ", paths[i], e);
 		} else {
@@ -473,11 +481,11 @@ static void maps_check(const char *name, const char *const *paths, int n)
  * sibling's and its ino the one stat gives. From 6.8 maps shows the overlay for both. */
 static void ovl_maps_check(void)
 {
-	unsigned int sm = 0, sn = 0, im = 0, in = 0, rel_a = 0, rel_b = 0;
-	unsigned long sino = 0, iino = 0;
+	unsigned int sm = 0, sn = 0, im = 0, in = 0, jm = 0, jn = 0, rel_a = 0, rel_b = 0;
+	unsigned long sino = 0, iino = 0, jino = 0;
 	void *sa = MAP_FAILED, *ia = MAP_FAILED;
 	struct stat st, od;
-	int sfd, ifd, rc, e = 0, live, pre68;
+	int sfd, ifd, rc, e = 0, live, pre68, smaps;
 	char uts[64];
 	long got = slurp("/proc/sys/kernel/osrelease", uts, sizeof(uts));
 
@@ -497,16 +505,20 @@ static void ovl_maps_check(void)
 	if (sfd < 0 || ifd < 0 || sa == MAP_FAILED || ia == MAP_FAILED || stat("/o/inj.bin", &st) ||
 	    stat("/o", &od))
 		e = errno;
-	if (rc || e || maps_devino(sa, &sm, &sn, &sino) || maps_devino(ia, &im, &in, &iino)) {
+	if (rc || e || maps_devino(sa, &sm, &sn, &sino) || maps_devino(ia, &im, &in, &iino) ||
+	    maps_devino_in("/proc/self/smaps", ia, &jm, &jn, &jino)) {
 		check("maps_devino_ovl", 0, "nm add rc %d, stock fd %d, injected fd %d, errno %d", rc, sfd,
 		      ifd, e);
 	} else {
 		/* Before 6.8 the stock line must name another dev than the overlay's, or the
 		 * spoof had nothing to change and a pass would prove nothing. */
 		live = sm != major(od.st_dev) || sn != minor(od.st_dev);
-		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino && (live || !pre68),
-		      "injected maps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
-		      im, in, iino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
+		/* The rewrite forced on show_map() alone leaves smaps to the kernel. */
+		smaps = !pre68 || strcmp(maps_rw, "maps_rw_map=1");
+		check("maps_devino_ovl", im == sm && in == sn && iino == st.st_ino &&
+		      (!smaps || (jm == im && jn == in && jino == iino)) && (live || !pre68),
+		      "injected maps %x:%x %lu, smaps %x:%x %lu, stat ino %lu; stock sibling maps %x:%x %lu; overlay %x:%x%s",
+		      im, in, iino, jm, jn, jino, (unsigned long)st.st_ino, sm, sn, sino, major(od.st_dev),
 		      minor(od.st_dev), live ? "" : pre68 ? " (nothing to change: no proof)" : " (6.8+)");
 	}
 	if (sa != MAP_FAILED)
@@ -564,7 +576,9 @@ static void victim_checks(const char *root, const char *fs, int stock_entries)
 		const char *const mapped[] = { vh, vi };
 
 		snprintf(name, sizeof(name), "maps_devino_%s", fs);
-		maps_check(name, mapped, 2);
+		maps_check(name, "/proc/self/maps", mapped, 2);
+		snprintf(name, sizeof(name), "smaps_devino_%s", fs);
+		maps_check(name, "/proc/self/smaps", mapped, 2);
 	}
 
 	/* Past EOF at an odd offset ext4 answers 0 before it checks alignment; erofs refuses. */
@@ -618,6 +632,126 @@ static void seek_end_check(const char *dir, const char *name)
 	check(name, end == st.st_size, "st_size %lld, lseek(SEEK_END) %lld", (long long)st.st_size,
 	      (long long)end);
 	close(fd);
+}
+
+/* A listing read from `at` with this buffer, as text: name, type and d_off of each entry, then
+ * where the read ended. -errno if it fails. */
+static long list_text(const char *dir, size_t bufsz, off_t at, char *out, size_t outsz)
+{
+	static char buf[32768];
+	struct stat st;
+	size_t n = 0;
+	int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	long r = -errno, o;
+
+	if (fd < 0)
+		return r;
+	if (fstat(fd, &st) || lseek(fd, at, SEEK_SET) != at) {
+		r = -errno;
+		close(fd);
+		return r;
+	}
+	while ((r = syscall(SYS_getdents64, fd, buf, bufsz)) > 0) {
+		for (o = 0; o < r && n < outsz;) {
+			struct d64 *d = (struct d64 *)(buf + o);
+
+			n += snprintf(out + n, outsz - n, "%s %d %lld\n", d->name, d->type, (long long)d->off);
+			o += d->reclen;
+		}
+		if (n < outsz)
+			n += snprintf(out + n, outsz - n, "--\n");
+	}
+	if (r < 0)
+		r = -errno;
+	else if (n < outsz)
+		r = snprintf(out + n, outsz - n, "end %lld size %lld blocks %lld\n",
+			     (long long)lseek(fd, 0, SEEK_CUR), (long long)st.st_size, (long long)st.st_blocks);
+	close(fd);
+	return r;
+}
+
+/* What the engine lists must be what erofs lists for a folder that has the same names. */
+static void list_twin_check(const char *name, const char *made, const char *stock)
+{
+	static const size_t bufs[] = { 120, 1000, 32768 };
+	static const off_t at[] = { 0, 1, 12, 30, 56, 4000, 4096, 4100, 5000, 1 << 20 };
+	static char a[65536], b[65536];
+	size_t i, j, k, l;
+
+	for (i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++)
+		for (j = 0; j < sizeof(at) / sizeof(at[0]); j++) {
+			long ra, rb;
+
+			ra = list_text(made, bufs[i], at[j], a, sizeof(a));
+			rb = list_text(stock, bufs[i], at[j], b, sizeof(b));
+			if (ra > 0 && rb > 0 && !strcmp(a, b))
+				continue;
+			for (k = l = 0; ra > 0 && rb > 0 && a[k] && a[k] == b[k]; k++)
+				if (a[k] == '\n')
+					l = k + 1;
+			if (ra > 0)
+				a[l + strcspn(a + l, "\n")] = 0;
+			if (rb > 0)
+				b[l + strcspn(b + l, "\n")] = 0;
+			check(name, 0, "buffer %zu from %lld: rc %ld \"%.60s\", stock rc %ld \"%.60s\"", bufs[i],
+			      (long long)at[j], ra, ra > 0 ? a + l : "", rb, rb > 0 ? b + l : "");
+			return;
+		}
+	check(name, 1, "-");
+}
+
+static void list_shape_checks(void)
+{
+	static const char *const slabs[] = { "vfs_dnode", "vfs_ninfo", "vfs_iops", "vfs_fops" };
+	char p[64], seen[64] = "", buf[16];
+	struct stat st = {0};
+	int rc, hits = 0;
+	long got;
+	size_t i;
+
+	nm("add", "/v/grow/file120x.apk", "/m/v/inner.txt");
+	list_twin_check("list_shape_erofs", "/v/grow", "/v/twin");
+	nm("add", "/v/made/in1", "/m/v/moved/in1");
+	nm("add", "/v/made/in2", "/m/v/moved/in2");
+	list_twin_check("list_shape_made", "/v/made", "/v/pair");
+	nm("add", "/v/moved", "/m/v/moved");
+	list_twin_check("list_shape_moved", "/v/moved", "/v/pair");
+
+	/* The folder's inode is made before the folder's rule has anything below it. */
+	rc = nm("add", "/v/nest", "/m/v/nest");
+	count_entries("/v/nest", "orig.txt", &hits);
+	rc |= nm("add", "/v/nest/inner.txt", "/m/v/inner.txt");
+	count_entries("/v/nest", "inner.txt", &hits);
+	got = slurp("/v/nest/inner.txt", buf, sizeof(buf));
+	check("nested_rule", !rc && hits == 1 && got == 2, "rc %d, listed %d times, read %ld", rc, hits, got);
+
+	/* An added name that was a file and becomes a folder does not keep the file's mode. */
+	rc = nm("add", "/v/etc/retype", "/m/v/inner.txt");
+	rc |= stat("/v/etc/retype", &st);
+	rc |= nm("add", "/v/etc/retype", "/m/v/nest");
+	rc |= stat("/v/etc/retype", &st);
+	check("retyped_mode", !rc && S_ISDIR(st.st_mode) && (st.st_mode & 0111) == 0111, "rc %d, mode %o",
+	      rc, (unsigned int)st.st_mode);
+	nm("del", "/v/etc/retype", NULL);
+
+	/* A stock file that was served as a folder gets stock's mode back as a file. */
+	close(open("/m/v/retype.txt", O_CREAT | O_WRONLY | O_CLOEXEC, 0600));
+	rc = nm("add", "/v/pair/in1", "/m/v/retype.txt");
+	rc |= stat("/v/pair/in1", &st);
+	rc |= nm("add", "/v/pair/in1", "/m/v/nest");
+	rc |= stat("/v/pair/in1", &st);
+	rc |= nm("add", "/v/pair/in1", "/m/v/retype.txt");
+	rc |= stat("/v/pair/in1", &st);
+	check("retyped_back_mode", !rc && S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0644, "rc %d, mode %o",
+	      rc, (unsigned int)st.st_mode);
+	nm("del", "/v/pair/in1", NULL);
+
+	for (i = 0; i < sizeof(slabs) / sizeof(slabs[0]); i++) {
+		snprintf(p, sizeof(p), "/sys/kernel/slab/%s", slabs[i]);
+		if (!access(p, F_OK))
+			snprintf(seen, sizeof(seen), "%s", p);
+	}
+	check("slab_names", !seen[0], "%s names the engine", seen);
 }
 
 /* The size a SEEK_END lock measures from: the largest k for which l_start = -k still lands at
@@ -933,6 +1067,136 @@ static void ghost_rows_check(void)
 	    sizeof(row) / sizeof(row[0]) + 4, bad, got);
 }
 
+static int g_creat(const char *x) { return g_open(x, O_WRONLY | O_CREAT); }
+static int g_opath(const char *x) { return g_open(x, O_PATH); }
+static int g_rdonly(const char *x) { return g_open(x, O_RDONLY); }
+
+static int g_stat(const char *x)
+{
+	struct stat s;
+
+	return stat(x, &s);
+}
+
+static int g_status(const char *x)
+{
+	char b[64];
+
+	snprintf(b, sizeof(b), "%s/status", x);
+	return g_open(b, O_RDONLY);
+}
+
+static int g_creat_slash(const char *x)
+{
+	char b[64];
+
+	snprintf(b, sizeof(b), "%s/", x);
+	return g_open(b, O_RDONLY | O_CREAT);
+}
+
+struct g_row {
+	const char *what;
+	int (*fn)(const char *);
+};
+
+/* How many rows answer a and b differently; which ones is appended to got. */
+static int rows_differ(const struct g_row *row, size_t n, const char *a, const char *b, char *got,
+		       size_t len)
+{
+	size_t i, o = strlen(got);
+	int bad = 0;
+
+	for (i = 0; i < n; i++) {
+		int x = row[i].fn(a) ? errno : 0;
+		int y = row[i].fn(b) ? errno : 0;
+
+		if (x == y)
+			continue;
+		bad++;
+		if (o < len)
+			o += snprintf(got + o, len - o, " %s(%s) %d/%d", row[i].what, a, x, y);
+	}
+	return bad;
+}
+
+static pid_t concealed_pid = -1, other_pid = -1;
+
+/* /tmp/p is a /proc with hidepid=2, as Android mounts it: a concealed uid's pid there answers
+ * what any other app's does. "<pid>/" under O_CREAT is EISDIR before anything is looked up. */
+static void proc_pid_check(void)
+{
+	static const struct g_row row[] = {
+		{ "stat", g_stat }, { "access", g_access }, { "open", g_rdonly },
+		{ "O_PATH", g_opath }, { "O_CREAT", g_creat }, { "O_EXCL", g_excl },
+		{ "O_CREAT/", g_creat_slash }, { "mkdir", g_mkdir }, { "rmdir", g_rmdir },
+		{ "unlink", g_unlink }, { "rename", g_rename }, { "link", g_link },
+		{ "readlink", g_readlink }, { "status", g_status },
+	};
+	static const struct g_row slash[] = { { "O_CREAT/", g_creat_slash } };
+	char a[64], b[64], got[512] = "";
+	int bad;
+
+	if (concealed_pid <= 0 || other_pid <= 0) {
+		say("bad proc_pid_hidden no sleepers: %d %d", concealed_pid, other_pid);
+		return;
+	}
+	snprintf(a, sizeof(a), "/tmp/p/%d", concealed_pid);
+	snprintf(b, sizeof(b), "/tmp/p/%d", other_pid);
+	if (g_stat("/tmp/p/self") || !g_stat(b)) {
+		say("bad proc_pid_hidden /tmp/p is not a hidepid=2 /proc");
+		return;
+	}
+	bad = rows_differ(row, sizeof(row) / sizeof(row[0]), a, b, got, sizeof(got));
+	snprintf(a, sizeof(a), "/proc/%d", concealed_pid);
+	bad += rows_differ(slash, 1, a, "/proc/4000000", got, sizeof(got));
+	bad += rows_differ(slash, 1, "/tmp/own", "/tmp/never", got, sizeof(got));
+	bad += rows_differ(slash, 1, "/tmp/g/x", "/tmp/g/n", got, sizeof(got));
+	say("%s proc_pid_hidden %d differ (concealed/other or absent errno):%s", bad ? "bad" : "ok",
+	    bad, got);
+}
+
+static int g_rename_onto(const char *from, const char *to, unsigned int flags)
+{
+	return (int)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, flags);
+}
+
+static int g_noreplace(const char *x) { return g_rename_onto("/tmp/g/src", x, 1); }
+static int g_exchange(const char *x) { return g_rename_onto("/tmp/g/src", x, 2); }
+static int g_noreplace_dir(const char *x) { return g_rename_onto("/tmp/g/sd", x, 1); }
+static int g_exchange_dir(const char *x) { return g_rename_onto("/tmp/g/sd", x, 2); }
+static int g_noreplace_none(const char *x) { return g_rename_onto("/tmp/g/n2", x, 1); }
+static int g_exchange_none(const char *x) { return g_rename_onto("/tmp/g/n2", x, 2); }
+static int g_noreplace_ro(const char *x) { return g_rename_onto("/x/etc/hosts", x, 1); }
+
+/* renameat2() onto a hidden name, and removing one spelled with a trailing slash. */
+static void rename_onto_check(void)
+{
+	static const struct g_row onto[] = {
+		{ "noreplace", g_noreplace }, { "exchange", g_exchange },
+		{ "noreplace-dir", g_noreplace_dir }, { "exchange-dir", g_exchange_dir },
+		{ "noreplace-none", g_noreplace_none }, { "exchange-none", g_exchange_none },
+	};
+	static const struct g_row ro[] = { { "noreplace-ro", g_noreplace_ro } };
+	static const struct g_row gone[] = {
+		{ "unlink", g_unlink }, { "rmdir", g_rmdir }, { "rename", g_rename },
+	};
+	char got[512] = "";
+	int bad;
+
+	bad = rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/g/x", "/tmp/g/n", got, sizeof(got));
+	bad += rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/g/x/", "/tmp/g/n/", got, sizeof(got));
+	bad += rows_differ(onto, sizeof(onto) / sizeof(onto[0]), "/tmp/own", "/tmp/never", got, sizeof(got));
+	bad += rows_differ(ro, 1, "/x/etc/fstab.stub", "/x/etc/zz_never", got, sizeof(got));
+	say("%s rename_onto_hidden %d differ (hidden/never errno):%s", bad ? "bad" : "ok", bad, got);
+
+	got[0] = 0;
+	bad = rows_differ(gone, 3, "/x/etc/fstab.stub/", "/x/etc/zz_never/", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/x/etc/fstab.stub", "/x/etc/zz_never", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/tmp/g/x/", "/tmp/g/n/", got, sizeof(got));
+	bad += rows_differ(gone, 3, "/tmp/own/", "/tmp/never/", got, sizeof(got));
+	say("%s remove_slash_hidden %d differ (hidden/never errno):%s", bad ? "bad" : "ok", bad, got);
+}
+
 /* access() of a hidden path while more threads than a kretprobe pool holds walk paths. */
 #define FLOOD_THREADS 600
 static volatile int flood_stop;
@@ -1090,7 +1354,7 @@ static void statmount_root_scan(void)
 		return;
 	}
 	for (i = 0; i < sm_nroot && sm_nbind < MI_BINDS; i++)
-		if (sm_stat(sm_root_ids[i], &b) >= 0 && b.mnt_point &&
+		if (sm_stat(sm_root_ids[i], &b) >= 0 && (b.mask & SM_MNT_POINT) &&
 		    !strncmp(b.str + b.mnt_point, "/tmp/bm/", 8))
 			sm_bind_ids[sm_nbind++] = sm_root_ids[i];
 }
@@ -1322,6 +1586,8 @@ static void hidden_ghost_checks(void)
 	say("%s ghost_unsearchable_hidden hidden name errno %d, sibling errno %d (stock EACCES both)",
 	    e == EACCES && eo == EACCES ? "ok" : "bad", e, eo);
 	ghost_rows_check();
+	proc_pid_check();
+	rename_onto_check();
 	flood_check();
 	mountinfo_check();
 	statmount_check();
@@ -1414,7 +1680,7 @@ static void inotify_added_check(void)
 
 /* Two names this caller sees, both stat()ed first: openat2(RESOLVE_CACHED) answers them
  * alike, an fd for O_RDONLY. EINVAL or ENOSYS for both where the kernel has no RESOLVE_CACHED. */
-static void cached_open_same(const char *check_name, const char *a, const char *b)
+static int cached_open_same(const char *check_name, const char *a, const char *b)
 {
 	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
 	char got[64];
@@ -1431,6 +1697,245 @@ static void cached_open_same(const char *check_name, const char *a, const char *
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", x, y);
 	}
 	say("%s %s errno whited-out/stock for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
+	return ok;
+}
+
+static int add_public(const char *v, const char *r)
+{
+	char *argv[] = { "/bin/nm", "add", "--public", (char *)v, (char *)r, NULL };
+	char out[512];
+	int rc = run(argv, out, sizeof(out));
+
+	if (rc)
+		say("NMSMOKE INFO nm add --public %s -> rc %d: %s", v, rc, out);
+	return rc;
+}
+
+/* fn() in a child running as uid; its return value (0..255), or -1. */
+static int as_uid(uid_t uid, int (*fn)(void))
+{
+	pid_t pid = fork();
+	int st;
+
+	if (pid == 0) {
+		if (setgid(uid) || setuid(uid))
+			_exit(255);
+		_exit(fn());
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) < 0 || !WIFEXITED(st))
+		return -1;
+	return WEXITSTATUS(st);
+}
+
+/* A public file a module adds, and the folder made for it, answer getxattr() as their stock
+ * siblings do. The module file carries a user.smoke of its own (f2fs has system.advise). */
+static int xattr_public_differs(void)
+{
+	static const char *const names[] = { "system.advise", "user.smoke", "user.fadvise", "x.y",
+					     "system.posix_acl_access", "security.capability" };
+	static const char *const pairs[][2] = {
+		{ "/o/app/Mod/Mod.apk", "/o/app/Stock/Stock.apk" }, { "/o/app/Mod", "/o/app/Stock" },
+		{ "/o/repl.bin", "/o/stock.bin" },
+		{ "/v/app/Mod/Mod.apk", "/v/app/Stock/Stock.apk" }, { "/v/app/Mod", "/v/app/Stock" },
+	};
+	char b[64];
+	size_t i, k;
+	int bad = 0;
+
+	for (i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++)
+		for (k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+			long m = getxattr(pairs[i][0], names[k], b, sizeof(b));
+			int me = m < 0 ? errno : 0;
+			long s = getxattr(pairs[i][1], names[k], b, sizeof(b));
+			int se = s < 0 ? errno : 0;
+
+			if (m != s || me != se) {
+				bad++;
+				say("bad xattr_public uid %d %s %s: %ld/%d, stock %ld/%d", (int)getuid(),
+				    pairs[i][0], names[k], m, me, s, se);
+			}
+		}
+	return bad;
+}
+
+/* An open, read and close of a public added file raises what a stock sibling's does. */
+static void inotify_public_check(void)
+{
+	static const char *const names[] = { "Extra.apk", "Stock.apk" };
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event)))), p[64];
+	int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC), w, i, seen[2] = { 0, 0 };
+	ssize_t n;
+
+	w = inotify_add_watch(in, "/v/app/Stock", IN_OPEN | IN_ACCESS | IN_CLOSE);
+	for (i = 0; i < 2; i++) {
+		int fd;
+
+		snprintf(p, sizeof(p), "/v/app/Stock/%s", names[i]);
+		fd = open(p, O_RDONLY | O_CLOEXEC);
+		if (fd < 0 || read(fd, buf, 1) != 1)
+			say("NMSMOKE INFO read %s: %s", p, strerror(errno));
+		if (fd >= 0)
+			close(fd);
+	}
+	while (w >= 0 && (n = read(in, buf, sizeof(buf))) > 0) {
+		char *q = buf;
+
+		while (q < buf + n) {
+			struct inotify_event *ev = (struct inotify_event *)q;
+
+			for (i = 0; i < 2; i++)
+				seen[i] += ev->len && !strcmp(ev->name, names[i]);
+			q += sizeof(*ev) + ev->len;
+		}
+	}
+	check("inotify_public_added", seen[1] > 0 && seen[0] == seen[1], "events: added public %d, stock %d",
+	      seen[0], seen[1]);
+	close(in);
+}
+
+/* The hidden caller first, so its stock dentries are what the next callers find. */
+static int ovl_hidden_child(void)
+{
+	struct stat r, i, w;
+	int re = stat("/o/repl.bin", &r) ? errno : 0, ie = stat("/o/inj2.bin", &i) ? errno : 0;
+	int we = stat("/o/wo.bin", &w) ? errno : 0, bad = 0;
+
+	if (re || r.st_size != 6000 || ie != ENOENT || we || w.st_size != 6000) {
+		say("bad ovl_hidden repl %d, added %d, whited-out %d", re, ie, we);
+		bad |= 1;
+	}
+	if (!cached_open_same("cached_ovl_hidden", "/o/wo.bin", "/o/stock.bin"))
+		bad |= 2;
+	if (!cached_open_check("cached_ovl_hidden", "/o/inj2.bin", "/o/never.bin"))
+		bad |= 2;
+	if (!cached_open_check("cached_gone_hidden", "/v/etc/gone.conf", "/v/etc/never-gone.conf") ||
+	    !cached_open_check("cached_gone_hidden", "/o/gone.bin", "/o/never.bin"))
+		bad |= 4;
+	if (!cached_open_check("cached_moddir_hidden", "/v/app/Mod/nope", "/v/app/Stock/nope") ||
+	    !cached_open_check("cached_moddir_hidden", "/o/app/Mod/nope", "/o/app/Stock/nope"))
+		bad |= 8;
+	stat("/v/etc/b.conf", &w);
+	stat("/v/etc/wo/d.conf", &w);
+	return bad;
+}
+
+static int ovl_served_bad(void)
+{
+	struct stat r, i, w;
+	int re = stat("/o/repl.bin", &r) ? errno : 0, ie = stat("/o/inj2.bin", &i) ? errno : 0;
+	int we = stat("/o/wo.bin", &w) ? errno : 0;
+
+	if (!re && r.st_size == 7000 && !ie && i.st_size == 5000 && we == ENOENT)
+		return 0;
+	say("bad ovl_served uid %d: replaced %d/%lld, added %d, whited-out %d", (int)getuid(), re,
+	    re ? -1LL : (long long)r.st_size, ie, we);
+	return 1;
+}
+
+static int cleared_cached_bad(void)
+{
+	return !cached_open_same("cached_after_clear", "/v/etc/b.conf", "/v/etc/a.conf") |
+	       !cached_open_same("cached_after_clear", "/v/etc/wo/d.conf", "/v/etc/a.conf");
+}
+
+static void overlay_checks(int builtin)
+{
+	int rc, h, s1, s2, x1, x2;
+
+	if (mount("overlay", "/o", "overlay", MS_RDONLY, "lowerdir=/v/ovl:/v/ovl2")) {
+		check("ovl_hidden_first", 0, "mount overlay on /o: %s", strerror(errno));
+		return;
+	}
+	if (setxattr("/m/o/Mod.apk", "user.smoke", "1", 1, 0) || setxattr("/m/o/repl.bin", "user.smoke", "1", 1, 0))
+		say("NMSMOKE INFO setxattr user.smoke: %s", strerror(errno));
+	rc = nm("block", "10123", NULL);
+	rc |= add_public("/o/app/Mod/Mod.apk", "/m/o/Mod.apk") | add_public("/v/app/Mod/Mod.apk", "/m/o/Mod.apk");
+	rc |= add_public("/v/app/Stock/Extra.apk", "/m/o/Mod.apk");
+	rc |= nm("add", "/o/repl.bin", "/m/o/repl.bin") | nm("add", "/o/inj2.bin", "/m/o/inj.bin");
+	rc |= nm("w", "/o/wo.bin", NULL) | nm("w", "/o/gone.bin", NULL) | nm("w", "/v/etc/gone.conf", NULL);
+	rc |= nm("w", "/v/etc/b.conf", NULL) | nm("w", "/v/etc/wo", NULL);
+	/* As `nomount ghost sync` does: without the open gate the ghost guard answers a warm name. */
+	if (!builtin)
+		nm("k", "g", "p+/o/inj2.bin");
+	h = as_uid(HIDDEN_UID, ovl_hidden_child);
+	s1 = as_uid(10200, ovl_served_bad);
+	s2 = ovl_served_bad();
+	check("ovl_hidden_first", !rc && h >= 0 && !(h & 1) && !s1 && !s2,
+	      "rules rc %d, hidden %d, then an app %d, then root %d", rc, h, s1, s2);
+	check("cached_ovl_hidden", h >= 0 && !(h & 2), "see the bad line above");
+	check("cached_gone_hidden", h >= 0 && !(h & 4), "see the bad line above");
+	check("cached_moddir_hidden", h >= 0 && !(h & 8), "see the bad line above");
+	/* Served first, then hidden, then served. */
+	h = as_uid(HIDDEN_UID, ovl_hidden_child);
+	s1 = as_uid(10200, ovl_served_bad);
+	check("ovl_served_after_hidden", !h && !s1, "hidden %d, app %d", h, s1);
+	x1 = as_uid(HIDDEN_UID, xattr_public_differs);
+	x2 = as_uid(10200, xattr_public_differs);
+	check("xattr_public", !x1 && !x2, "answers unlike stock: hidden %d, app %d", x1, x2);
+	inotify_public_check();
+	nm("clear", NULL, NULL);
+	if (!builtin)
+		nm("k", "g", "p-");
+	h = as_uid(10200, cleared_cached_bad);
+	check("cached_after_clear", !h, "see the bad line above");
+	nm("unblock", "10123", NULL);
+	umount("/o");
+}
+
+/* setxattr() on a rule whose source shares the filesystem, while that is frozen and thawed:
+ * a second write count under the VFS's own never gets past the freeze. */
+static void setxattr_freeze_check(void)
+{
+	pid_t set, frz;
+	time_t end;
+	int fd, st, done = 0, i;
+
+	mkdir("/m/frz", 0755);
+	for (i = 0; i < 2; i++) {
+		fd = open(i ? "/m/frz/src" : "/m/frz/victim", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
+	}
+	if (nm("add", "/m/frz/victim", "/m/frz/src")) {
+		check("setxattr_freeze", 0, "nm add failed");
+		return;
+	}
+	end = time(NULL) + 6;
+	set = fork();
+	if (!set) {
+		for (i = 0; time(NULL) < end; i++)
+			if (setxattr("/m/frz/victim", "user.t", i & 1 ? "1" : "2", 1, 0))
+				_exit(255);
+		_exit(i > 200 ? 200 : i);
+	}
+	frz = fork();
+	if (!frz) {
+		fd = open("/m", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		for (i = 0; time(NULL) < end; i++) {
+			if (ioctl(fd, _IOWR('X', 119, int), 0))		/* FIFREEZE */
+				_exit(255);
+			ioctl(fd, _IOWR('X', 120, int), 0);		/* FITHAW */
+			usleep(2000);
+		}
+		_exit(i > 200 ? 200 : i);
+	}
+	for (i = 0; i < 400 && done < 2; i++) {
+		pid_t p = waitpid(-1, &st, WNOHANG);
+
+		if (p == set || p == frz) {
+			done++;
+			if (!WIFEXITED(st) || WEXITSTATUS(st) == 255 || WEXITSTATUS(st) == 0)
+				done = 10;
+		} else {
+			usleep(100000);
+		}
+	}
+	check("setxattr_freeze", done == 2, done < 2 ? "hung after %d s" : "a child failed (%d s)", i / 10);
+	if (done < 2) {
+		say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);
+		reboot(RB_POWER_OFF);
+	}
+	nm("del", "/m/frz/victim", NULL);
 }
 
 #define SMOKE_IOPRIO_WHO_USER	3
@@ -1444,7 +1949,7 @@ static long sysret(long r)
 }
 
 /* A task of CONCEALED_UID's for the priority syscalls to find; returns once it runs as that uid. */
-static pid_t conceal_sleeper(void)
+static pid_t sleeper_as(uid_t uid)
 {
 	pid_t pid;
 	int p[2];
@@ -1455,8 +1960,7 @@ static pid_t conceal_sleeper(void)
 	pid = fork();
 	if (pid == 0) {
 		close(p[0]);
-		if (!setresgid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) &&
-		    !setresuid(CONCEALED_UID, CONCEALED_UID, CONCEALED_UID) && write(p[1], "s", 1) == 1)
+		if (!setresgid(uid, uid, uid) && !setresuid(uid, uid, uid) && write(p[1], "s", 1) == 1)
 			for (;;)
 				pause();
 		_exit(1);
@@ -1592,6 +2096,13 @@ static void hidden_checks(int builtin)
 		mkdir("/tmp/gl", 0755);
 		if (symlink("/tmp/g/x", "/tmp/gl/lh") || symlink("/tmp/g/n", "/tmp/gl/ln"))
 			say("NMSMOKE INFO symlink in /tmp/gl: %s", strerror(errno));
+		fd = open("/tmp/g/src", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			close(fd);
+		mkdir("/tmp/g/sd", 0755);
+		mkdir("/tmp/p", 0755);
+		if (mount("proc", "/tmp/p", "proc", 0, "hidepid=2"))
+			say("NMSMOKE INFO mount /tmp/p: %s", strerror(errno));
 		mkdir("/tmp/own", 0755);
 		if (chown("/tmp/own", CONCEALED_UID, CONCEALED_UID))
 			say("NMSMOKE INFO chown /tmp/own: %s", strerror(errno));
@@ -1622,7 +2133,8 @@ static void hidden_checks(int builtin)
 		if (sock_g < 0 || sock_c < 0)
 			say("NMSMOKE INFO abstract listen: ghost %d, control %d: %s", sock_g, sock_c,
 			    strerror(errno));
-		sleeper = conceal_sleeper();
+		concealed_pid = sleeper = sleeper_as(CONCEALED_UID);
+		other_pid = sleeper_as(OTHER_UID);
 		root_prio = sysret(syscall(SYS_getpriority, PRIO_USER, CONCEALED_UID));
 		root_ioprio = sysret(syscall(SYS_ioprio_get, SMOKE_IOPRIO_WHO_USER, CONCEALED_UID));
 	}
@@ -1632,6 +2144,10 @@ static void hidden_checks(int builtin)
 		if (sleeper > 0) {
 			kill(sleeper, SIGKILL);
 			waitpid(sleeper, NULL, 0);
+		}
+		if (other_pid > 0) {
+			kill(other_pid, SIGKILL);
+			waitpid(other_pid, NULL, 0);
 		}
 		return;
 	}
@@ -1698,6 +2214,25 @@ static void hidden_checks(int builtin)
 			avail = -errno;
 		if (fd >= 0)
 			close(fd);
+		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
+		{
+			/* Only read so far, so the page is the shared zero page until this write. */
+			int *cow = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+			if (cow == MAP_FAILED || fd < 0) {
+				say("bad fionread_cow_hidden setup: %s", strerror(errno));
+			} else {
+				int was = *(volatile int *)cow;
+
+				e = ioctl(fd, FIONREAD, cow) ? errno : 0;
+				say("%s fionread_cow_hidden errno %d, %d then %d, stock %zu",
+				    !e && *(volatile int *)cow == (int)strlen(stock_hosts) ? "ok" : "bad", e, was,
+				    *(volatile int *)cow, strlen(stock_hosts));
+				munmap(cow, 4096);
+			}
+			if (fd >= 0)
+				close(fd);
+		}
 		say("%s fionread_hidden %d, stock %zu", avail == (int)strlen(stock_hosts) ? "ok" : "bad", avail,
 		    strlen(stock_hosts));
 		fd = open("/v/etc/hosts", O_RDONLY | O_CLOEXEC);
@@ -1784,13 +2319,17 @@ static void hidden_checks(int builtin)
 		kill(sleeper, SIGKILL);
 		waitpid(sleeper, NULL, 0);
 	}
+	if (other_pid > 0) {
+		kill(other_pid, SIGKILL);
+		waitpid(other_pid, NULL, 0);
+	}
 	if (sock_g >= 0)
 		close(sock_g);
 	if (sock_c >= 0)
 		close(sock_c);
 	{
 		const char *names[] = { "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden",
-					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden",
+					"lock_eof_hidden", "fioqsize_hidden", "fionread_hidden", "fionread_cow_hidden",
 					"lock_dir_hidden", "lock_overflow_hidden", "fionread_spin_hidden",
 					"setlkw_pool_hidden", "cached_cold_hidden", "cached_warm_hidden",
 					"cached_wo_hidden", "cached_wodir_hidden",
@@ -1802,6 +2341,9 @@ static void hidden_checks(int builtin)
 					builtin ? NULL : "owner_errno_hidden",
 					builtin ? NULL : "ghost_unsearchable_hidden",
 					builtin ? NULL : "ghost_rows_hidden",
+					builtin ? NULL : "proc_pid_hidden",
+					builtin ? NULL : "rename_onto_hidden",
+					builtin ? NULL : "remove_slash_hidden",
 					builtin ? NULL : "flood_hidden",
 					builtin ? NULL : "mountinfo_hidden",
 					builtin ? NULL : "statmount_hidden",
@@ -2018,6 +2560,7 @@ int main(void)
 	victim_checks("/v", "erofs", n);
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
+	list_shape_checks();
 	inotify_added_check();
 	hidden_checks(builtin);
 	if (!builtin)
@@ -2031,6 +2574,8 @@ int main(void)
 	count_entries("/v/etc", "injected.conf", &hits);
 	check("clear_restores_listing", rc == 0 && hits == 0, "nm clear rc %d, injected.conf listed %d times", rc,
 	      hits);
+	overlay_checks(builtin);
+	setxattr_freeze_check();
 out:
 	say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);
 	sync();

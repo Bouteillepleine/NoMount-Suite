@@ -1,5 +1,5 @@
 Built by the `kmi-modules` job in .github/workflows/build.yaml; one
-nomount-<kmi>.ko per GKI KMI, in digest-pinned ghcr.io/ylarod/ddk containers.
+nomount-<kmi>.ko per GKI KMI (6.18: one per KMI generation, nomount-<kmi>-<gen>.ko), in digest-pinned ghcr.io/ylarod/ddk containers.
 The release zip bundles them; a --lite build ships none.
 
 The old note here named `.github/workflows/build-lkm-kmi.yml`, which has never

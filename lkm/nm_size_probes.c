@@ -28,6 +28,7 @@
 #include <linux/errno.h>
 #include <linux/file.h>
 #include <linux/uaccess.h>
+#include <asm/futex.h>
 #include <asm/ioctls.h>
 
 #include "nm_hide.h"
@@ -148,19 +149,33 @@ static int nm_sp_bytes_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
  *
  * Rewriting after the kernel's put_user() left the module copy's size in user memory for
  * the length of the return path, where a thread spinning on the int could read it. So the
- * served value is decided here, and if the caller's int is present (a probe read with
+ * served value is decided here, and if the caller's int is present and writable (probed with
  * faults off; a handler cannot fault a page in) the syscall's argument is nulled: the
  * kernel's put_user() then fails without writing, and the return handler puts the argument
- * back and writes the one value stock would. An int that is not present falls back to the
- * rewrite after the fact, where the kernel's own write has faulted it in.
+ * back and writes the one value stock would. An int that is not present, or whose page is
+ * still copy-on-write, falls back to the rewrite after the fact, where the kernel's own write
+ * has faulted it in.
  */
+/* Swapping the int for itself faults where a write would and changes nothing. */
+static int nm_sp_int_writable(int __user *p)
+{
+	u32 was, now;
+	int err;
+
+	pagefault_disable();
+	err = get_user(was, (u32 __user *)p);
+	if (!err && IS_ALIGNED((unsigned long)p, sizeof(u32)))
+		err = futex_atomic_cmpxchg_inatomic(&now, (u32 __user *)p, was, was);
+	pagefault_enable();
+	return err;
+}
+
 static int nm_sp_ioctl_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct nm_sp_fionread_ctx *ctx = (struct nm_sp_fionread_ctx *)ri->data;
 	struct pt_regs *u = (struct pt_regs *)regs->regs[0];
 	struct file *f;
 	loff_t eof;
-	int probe, err;
 	bool ours;
 
 	if (!u || (unsigned int)u->regs[1] != FIONREAD)
@@ -177,10 +192,7 @@ static int nm_sp_ioctl_entry(struct kretprobe_instance *ri, struct pt_regs *regs
 	fput(f);
 	if (!ours)
 		return 1;
-	pagefault_disable();
-	err = get_user(probe, ctx->uptr);
-	pagefault_enable();
-	if (!err) {
+	if (!nm_sp_int_writable(ctx->uptr)) {
 		ctx->u = u;
 		u->regs[2] = 0;
 	}

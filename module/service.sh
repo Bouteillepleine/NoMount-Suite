@@ -6,6 +6,7 @@ NMLOG_TAG=service
     echo "nomount: lib.sh missing or unreadable at $MODDIR - the post-boot pass did not run; re-flash the zip" > /dev/kmsg 2>/dev/null
     exit 1
 }
+nm_service_claim || exit 0
 nm_set_bin
 rm -f "$NMDIR/.card.done" 2>/dev/null
 
@@ -40,6 +41,38 @@ if [ -n "$_bootid" ]; then
 fi
 _armed=1
 nm_guard_armed || _armed=0
+
+# Before boot_completed, where Morphe's own script starts looking for nm.
+# Integrators that drive NoMount do not look here. Morphe, for one, probes
+# exactly /data/adb/modules/nomount/bin/nm, /data/adb/ksu/bin/nm and
+# /data/adb/ap/bin/nm, and gives up if none is executable -- which is why
+# "NoMount only" reported NoMount unavailable on a device that was running it.
+#
+# A symlink refreshed at every boot rather than a copy dropped at install: those
+# directories belong to the root manager and are rewritten when it updates, so a
+# copy goes quiet the first time the manager is upgraded. Never create the
+# directory (its absence means that manager is not installed) and never replace
+# a real file, which would be somebody else's nm.
+# nomount goes alongside, because the WebUI and README tell people to run it from su.
+# A link that points somewhere other than this module is another tool's and stays.
+for _nmd in /data/adb/ksu/bin /data/adb/ap/bin; do
+    [ -d "$_nmd" ] || continue
+    for _nml in "nm:$NM_BIN" "nomount:$BIN"; do
+        _nmn=${_nml%%:*}; _nmt=${_nml#*:}
+        [ -e "$_nmd/$_nmn" ] && [ ! -L "$_nmd/$_nmn" ] && continue
+        _nmcur=$(readlink "$_nmd/$_nmn" 2>/dev/null)
+        [ "$_nmcur" = "$_nmt" ] && continue
+        case "$_nmcur" in
+            ""|/data/adb/modules/meta-nomount/*|/data/adb/modules_update/meta-nomount/*) ;;
+            *) [ -e "$_nmd/$_nmn" ] && continue ;;
+        esac
+        rm -f "$_nmd/$_nmn" 2>/dev/null
+        if ln -s "$_nmt" "$_nmd/$_nmn" 2>/dev/null; then
+            nmlog "linked $_nmd/$_nmn -> $_nmt"
+        fi
+    done
+done
+unset _nmd _nml _nmn _nmt _nmcur
 
 # Only a boot that injected under an armed guard can own a crash loop before boot_completed.
 _soft=0
@@ -87,37 +120,6 @@ if [ ! -e "$NMDIR/disabled" ]; then
     nm_delink_ksud service
 fi
 
-# Integrators that drive NoMount do not look here. Morphe, for one, probes
-# exactly /data/adb/modules/nomount/bin/nm, /data/adb/ksu/bin/nm and
-# /data/adb/ap/bin/nm, and gives up if none is executable -- which is why
-# "NoMount only" reported NoMount unavailable on a device that was running it.
-#
-# A symlink refreshed at every boot rather than a copy dropped at install: those
-# directories belong to the root manager and are rewritten when it updates, so a
-# copy goes quiet the first time the manager is upgraded. Never create the
-# directory (its absence means that manager is not installed) and never replace
-# a real file, which would be somebody else's nm.
-# nomount goes alongside, because the WebUI and README tell people to run it from su.
-# A link that points somewhere other than this module is another tool's and stays.
-for _nmd in /data/adb/ksu/bin /data/adb/ap/bin; do
-    [ -d "$_nmd" ] || continue
-    for _nml in "nm:$NM_BIN" "nomount:$BIN"; do
-        _nmn=${_nml%%:*}; _nmt=${_nml#*:}
-        [ -e "$_nmd/$_nmn" ] && [ ! -L "$_nmd/$_nmn" ] && continue
-        _nmcur=$(readlink "$_nmd/$_nmn" 2>/dev/null)
-        [ "$_nmcur" = "$_nmt" ] && continue
-        case "$_nmcur" in
-            ""|/data/adb/modules/meta-nomount/*|/data/adb/modules_update/meta-nomount/*) ;;
-            *) [ -e "$_nmd/$_nmn" ] && continue ;;
-        esac
-        rm -f "$_nmd/$_nmn" 2>/dev/null
-        if ln -s "$_nmt" "$_nmd/$_nmn" 2>/dev/null; then
-            nmlog "linked $_nmd/$_nmn -> $_nmt"
-        fi
-    done
-done
-unset _nmd _nml _nmn _nmt _nmcur
-
 _bh_dir=/data/adb/bindhosts
 _bh_ovr="$_bh_dir/mode_override.sh"
 if [ -d "$_bh_dir" ] && [ -d /data/adb/modules/bindhosts ] &&
@@ -154,7 +156,7 @@ fi
 # "late module content may not be served" up for the whole boot. $1 labels the log line.
 nm_svc_card() {
     if [ -e "$NMDIR/disabled" ]; then
-        nm_card "⛔ disabled - bootloop guard tripped, see the WebUI" \
+        nm_card "$(nm_parked_card)" \
             || nmlog "⚠ could not write the module description card (manager slow or refused)"
     elif [ -x "$BIN" ]; then
         nm_rule_counts
@@ -209,7 +211,7 @@ nm_svc_card() {
             _health="ℹ️ per-UID inconsistency - see the WebUI"
         elif [ "${_err:-0}" -gt 0 ]; then
             _health="ℹ️ $_err finding(s) - see the WebUI"
-        elif [ -n "$_hv" ] && [ "$_hv" != "clean" ]; then
+        elif [ -n "$_hv" ] && [ "${_hv%%,*}" != "clean" ]; then
             _health="ℹ️ $_hv - see the WebUI"
         elif [ "${_wrn:-0}" -gt 0 ]; then
             _health="ℹ️ $_wrn finding(s) - see the WebUI"
@@ -218,7 +220,7 @@ nm_svc_card() {
         elif [ "${_nmlrc:-0}" -ne 0 ]; then
             _health="serving, rule count unreadable"
         elif [ "${_docok:-0}" = 1 ] && [ "${_hfresh:-0}" = 1 ]; then
-            _health="healthy"
+            _health="healthy${_hv#clean}"
         elif [ "${_docok:-0}" = 1 ]; then
             _health="health unknown (no record)"
         else
@@ -294,7 +296,7 @@ fi
 
 if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hookran" = 1 ]; then
     nm_stage absorb
-    _ab_all=$(nmto 90 "$BIN" absorb 2>&1)
+    _ab_all=$(nmto 90 "$BIN" absorb --auto 2>&1)
     _ab_rc=$?
     nmlog_absorb_notes "$_ab_all"
     _ab=$(printf '%s\n' "$_ab_all" | tail -1)
@@ -307,9 +309,45 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
     fi
     _guard_count=$(cat "$NMDIR/bootcount" 2>/dev/null)
     rm -f "$NMDIR/.guard_fg"
+    # rvb-style modules bind once shared storage is up, which waits for the first unlock.
+    _unlocked=0
+    [ -d /sdcard/Android ] && _unlocked=1
+    _late_absorb() {
+        _abw=$1; shift
+        _ab2_all=$(nmto 90 "$BIN" absorb --auto "$@" 2>&1)
+        _ab2_rc=$?
+        nmlog_absorb_notes "$_ab2_all"
+        _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)
+        if [ "$_ab2_rc" -eq 124 ]; then
+            nmlog "$_abw absorb pass timed out after 90s"
+        elif [ "$_ab2_rc" -ne 0 ]; then
+            nmlog "⚠ $_abw absorb pass FAILED (exit $_ab2_rc): $_ab2"
+        else
+            nmlog "$_abw absorb pass: $_ab2"
+        fi
+        # By line start: a LEAK line can quote "nothing to absorb".
+        if printf '%s\n' "$_ab2_all" | grep -q -e '^released ' -e '^dropped ' -e '^re-served ' \
+            -e '^nomount absorb: [0-9]* ROM director' ||
+            ! printf '%s\n' "$_ab2_all" | grep -q -e '^nomount absorb: nothing ' -e '^nomount absorb: off '; then
+            _recheck=1
+        fi
+    }
+    # The saved check ran before the late passes, so it can name what they have changed.
+    _late_check() {
+        for _lc_try in 1 2; do
+            [ "$_recheck" = 1 ] && [ ! -e "$NMDIR/disabled" ] || return 0
+            [ "$_lc_try" = 1 ] || sleep 20
+            nmto 60 "$BIN" check --write >/dev/null 2>&1
+            _lc_rc=$?
+            nmlog "check run again after the $1 (exit $_lc_rc)"
+            case $_lc_rc in 4|124) ;; *) _recheck=0 ;; esac
+        done
+    }
+    _recheck=0
     (
         sleep 45
         nm_guard_late_hold "$_guard_count" "$$"
+        _guard_count=$(cat "$NMDIR/bootcount" 2>/dev/null)
         nm_stage late
         # This subshell owns the counter reset, because it outlives the foreground script
         # by ~40s and installs rules the whole way: resetting downstream of boot_completed
@@ -334,17 +372,8 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         else
             nmlog "late reload pass: $(_rl_summary "$_rl2_all")"
         fi
-        _ab2_all=$(nmto 90 "$BIN" absorb --late 2>&1)
-        _ab2_rc=$?
-        nmlog_absorb_notes "$_ab2_all"
-        _ab2=$(printf '%s\n' "$_ab2_all" | tail -1)
-        if [ "$_ab2_rc" -eq 124 ]; then
-            nmlog "late absorb pass timed out after 90s"
-        elif [ "$_ab2_rc" -ne 0 ]; then
-            nmlog "⚠ late absorb pass FAILED (exit $_ab2_rc): $_ab2"
-        else
-            nmlog "late absorb pass: $_ab2"
-        fi
+        # --late counts a bind it does not see as gone, so not before the unlock.
+        if [ "$_unlocked" = 1 ]; then _late_absorb late --late; else _late_absorb late; fi
         _late_reset
         # After the foreground's card, so this one, from the late reload's answer, is the one
         # left standing.
@@ -354,7 +383,20 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
             _cw=$((_cw + 1))
         done
         _rl_rc=$_rl2_rc
+        case $(_rl_summary "$_rl2_all") in *"+0 ~0 -0 rules"*) ;; *) _recheck=1 ;; esac
+        _late_check "late passes"
         nm_svc_card "after the late passes"
+        [ "$_unlocked" = 1 ] && exit 0
+        # Never completed: the late hold stays, so this boot still counts.
+        [ "$booted" = 1 ] || _guard_count=
+        while [ ! -d /sdcard/Android ]; do sleep 10; done
+        for _uw in 15 45; do
+            sleep "$_uw"
+            [ -e "$NMDIR/disabled" ] && exit 0
+            if [ "$_uw" = 45 ]; then nm_guard_pass "$_guard_count" _late_absorb after-unlock --late
+            else nm_guard_pass "$_guard_count" _late_absorb after-unlock; fi
+            _late_check "after-unlock pass"
+        done
     ) &
     _late_owns_reset=1
 fi
@@ -557,8 +599,14 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ]; then
         # rc 0 covers a WARN and a run that was not fully measured, so quote the verdict.
         nmlog "check cached - ${_hv:-verdict unknown}"
     elif [ "$_arc" -eq 124 ]; then
-        rm -f "$NMDIR/audit.json"
-        nmlog "⚠ check timed out after 60s - dropped the stale cache; the WebUI will show no verdict"
+        # By boot id, not file time: the clock can read 1970 this early.
+        _arb=$(sed -n 's/.*"boot":"\([^"]*\)".*/\1/p' "$NMDIR/audit.json" 2>/dev/null)
+        if [ -n "$_bootid" ] && [ "$_arb" = "$_bootid" ]; then
+            nmlog "⚠ check timed out after 60s - the WebUI shows the one saved since this boot"
+        else
+            rm -f "$NMDIR/audit.json"
+            nmlog "⚠ check timed out after 60s - dropped the stale cache; the WebUI will show no verdict"
+        fi
     elif [ "$_arc" -eq 4 ]; then
         nmlog "⚠ check ran but could not save its report (is /data full?) - the WebUI shows the last saved one"
     elif [ -s "$NMDIR/audit.json" ]; then
@@ -567,7 +615,7 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ]; then
         rm -f "$NMDIR/audit.json"
         nmlog "⚠ check did not complete - the WebUI will show no cached verdict"
     fi
-    unset _arc
+    unset _arc _arb
 fi
 
 nm_svc_card

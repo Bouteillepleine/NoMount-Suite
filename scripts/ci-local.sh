@@ -28,7 +28,7 @@ need "clippy" cargo cargo clippy --locked --all-targets --all-features -- -D war
 if has shellcheck; then
 	step "shellcheck module" sh -c 'shellcheck -x -s sh -S info -f gcc module/*.sh'
 	step "shellcheck scripts" shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh'
+	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh'
 else
 	skip "shellcheck" "no shellcheck"
 fi
@@ -40,6 +40,9 @@ fi
 for t in lkm-load guard-reset ovl-layout-check tail-gap-check maps-line-check checkwatch package-gates; do
 	step "tests/$t.sh" sh "tests/$t.sh"
 done
+need "tests/report.sh" cargo bash tests/report.sh
+need "tests/same-file.sh" cargo bash tests/same-file.sh
+need "tests/bootloop.sh" cargo bash tests/bootloop.sh
 if [ -n "$BB" ]; then
 	step "busybox pass" sh tests/busybox-pass.sh "$BB"
 else
@@ -62,6 +65,7 @@ else
 	skip "nm parse check" "no zig"
 fi
 need "webui load order" node node scripts/webui-loadorder.js
+need "webui translations" node node scripts/webui-i18n.js
 step "contract quoting" python3 scripts/contract-sweep.py quoting
 step "contract links" python3 scripts/contract-sweep.py links
 if git rev-parse --verify -q origin/main >/dev/null; then

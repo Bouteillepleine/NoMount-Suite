@@ -80,9 +80,12 @@ CODE_EXT, CODE_NAMES, is_comment = _cs.CODE_EXT, _cs.CODE_NAMES, _cs.is_comment
 
 
 def git(*args):
-    return subprocess.run(["git", "-C", ROOT, *args],
-                          capture_output=True, text=True,
-                          errors="replace").stdout
+    p = subprocess.run(["git", "-C", ROOT, *args],
+                       capture_output=True, text=True, errors="replace")
+    if p.returncode != 0:
+        sys.exit("contract-sweep: `git %s` exited %d: %s"
+                 % (" ".join(args), p.returncode, p.stderr.strip()))
+    return p.stdout
 
 
 
@@ -171,7 +174,7 @@ PRODUCER_FILES = files("src/*.rs", "src/**/*.rs", "module/*.sh",
                        "scripts/*.sh", "hookless/*.sh",
                        "module/webroot/*.html", "module/webroot/js/*.js",
                        "userspace/src/*.c",
-                       "hookless/src/*.c", "module/*.prop")
+                       "hookless/src/*.c", "lkm/*.c", "lkm/*.h", "module/*.prop")
 
 JS_CALL = re.compile(
     r"\.\s*(?:indexOf|includes|startsWith|endsWith|split)\s*\(\s*"
@@ -374,16 +377,42 @@ LITERAL_ARG = re.compile(r"^[A-Za-z0-9._-]+$")
 CONST_LIT = r"\bconst\s+%s\s*=\s*\"[^\"$]*\"\s*;"
 
 
+def _skip_string(src, i):
+    """The index after the string or template literal opening at i, a template's ${} nested."""
+    quote, i = src[i], i + 1
+    while i < len(src):
+        if src[i] == "\\":
+            i += 2
+        elif src[i] == quote:
+            return i + 1
+        elif quote == "`" and src.startswith("${", i):
+            depth, i = 1, i + 2
+            while i < len(src) and depth:
+                if src[i] in "'\"`":
+                    i = _skip_string(src, i)
+                    continue
+                depth += {"{": 1, "}": -1}.get(src[i], 0)
+                i += 1
+        else:
+            i += 1
+    return i
+
+
 def _call_args(src, open_paren):
-    """Text between a call's parens, following newlines until they balance."""
-    depth = 0
-    for i in range(open_paren, len(src)):
+    """Text between a call's parens, following newlines until they balance. A paren inside
+    a string is text: counting it ended the argument early and hid what came after."""
+    depth, i = 0, open_paren
+    while i < len(src):
+        if src[i] in "'\"`":
+            i = _skip_string(src, i)
+            continue
         if src[i] == "(":
             depth += 1
         elif src[i] == ")":
             depth -= 1
             if depth == 0:
                 return src[open_paren + 1:i]
+        i += 1
     return src[open_paren + 1:]
 
 
@@ -512,6 +541,8 @@ def _quoting_findings():
             if re.search(r"\bfunction\s+$", src[:m.start(1)]):
                 continue
             arg = _call_args(src, m.end() - 1)
+            # exec(cmd, READ): the mark is an option, not part of the command.
+            arg = re.sub(r",\s*READ\s*$", "", arg)
             line = src.count("\n", 0, m.start()) + 1
             checked += 1
             for expr in [e for part in _template_parts(arg) for e in INTERP.findall(part)]:
@@ -569,6 +600,7 @@ QUOTING_PLANTS = [
     ("js", "function p(a, v){ nm(`uid block ${a ? `x ${v}` : \"y\"}`); }"),
     ("js", "function p(v){ exec([\"rm\", v].join(\" \")); }"),
     ("js", "function p(v){ exec(`rm ${(v)}`); }"),
+    ("js", "function p(v){ exec(\"echo a) ; rm \" + v); }"),
     ("html", lambda s: s.replace("</body>", '<button data-act="uidOp" data-arg="$(id)"></button></body>', 1)),
     ("const", lambda s: re.sub(r"(\bconst\s+CHECK_REQ\s*=\s*)\"[^\"]*\"", r'\1"/x/" + location.hash', s, count=1)),
 ]

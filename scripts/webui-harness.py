@@ -18,6 +18,7 @@ css/ and js/ parts are inlined verbatim, so the output is one file.
     python3 scripts/webui-harness.py shoot     # writes target/shots/*.png, every tab x theme
     ... build|shoot --fixtures scripts/webui-fixtures/clean.json   # synthetic, no device
     ... build|shoot --lang zh                                     # the page in Chinese
+    ... shoot --tab diag --parked 2                               # by the guard, 2 modules changed
     ... shoot --tab hiding --scan                                 # with Scan's candidates
     python3 scripts/webui-harness.py readme    # docs/screenshots from the synthetic set
 
@@ -71,7 +72,7 @@ COMMANDS = {
         'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); '
         '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; '
         '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; '
-        'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; '
+        'st=on; [ -f "$d/skip_mount" ] && st=nomnt; { [ -f "$d/disable" ] || [ -f "$d/remove" ]; } && st=off; '
         'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
     ),
     "dev": 'echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|'
@@ -82,8 +83,9 @@ COMMANDS = {
     # command is a fixture the page itself could never have produced.
     "stealth": 'export PATH=/system/bin:/system/xbin:/vendor/bin; '
                'q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; '
-               'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat '
-               '| grep -q ENABLED && echo 1 || echo 0)"; '
+               'fl=$(/data/adb/ksud feature list 2>/dev/null) || fl=; '
+               'case "$fl" in "") sc="?";; *) sc=$(echo "$fl" | grep su_compat '
+               '| grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; '
                'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; '
                'q fp "getprop ro.build.fingerprint"; '
                'q se "getenforce"; '
@@ -93,6 +95,7 @@ COMMANDS = {
     "incident": ("N=/data/adb/nomount; if [ -s $N/incident.log ]; then echo log; "
                  "/system/bin/cat $N/incident.log; elif [ -s $N/incident.prev ]; then echo prev; "
                  "/system/bin/cat $N/incident.prev; fi 2>/dev/null"),
+    "suspects": "NM_BIN=%s/nm %s/nomount guard suspects" % (BIN, BIN),
     "snapshot": "[ -f /data/adb/nomount/snapshot.txt ] && echo 1 || echo 0",
     "uidlist": "NM_BIN=%s/nm %s/nomount uid list" % (BIN, BIN),
     "check": "NM_BIN=%s/nm %s/nomount check --json" % (BIN, BIN),
@@ -107,6 +110,7 @@ COMMANDS = {
     ),
     "whiteoutlist": "NM_BIN=%s/nm %s/nomount whiteout list" % (BIN, BIN),
     "publist": "NM_BIN=%s/nm %s/nomount public list" % (BIN, BIN),
+    "modlist": "NM_BIN=%s/nm %s/nomount module list" % (BIN, BIN),
     "rebootwhy": "N=/data/adb/nomount; echo apk $(/system/bin/grep -c . $N/pm-reboot.list 2>/dev/null); "
                  "n=0; for u in /data/adb/modules_update/*/; do [ -d \"$u\" ] && n=$((n+1)); done; echo upd $n",
     "uidksu": "NM_BIN=%s/nm %s/nomount uid ksu" % (BIN, BIN),
@@ -137,6 +141,7 @@ window.__FX = __FIXTURES__;
 window.__UNMATCHED = [];
 window.ksu = {
   exec: function (cmd, optsJson, cbName) {
+    if (cmd.slice(0, 2) === '(\\n') cmd = cmd.slice(2, -2);
     var f = window.__FX, key = null, has = function (s) { return cmd.indexOf(s) >= 0; };
     // A live checkwatch.sh consumes the request and rewrites audit.json: the write
     // succeeds, the request is gone when polled, and the next audit read is newer.
@@ -148,14 +153,26 @@ window.ksu = {
       }, 0);
       return;
     }
+    // Answered here: what 00-core.js asks the host, and the boot the fixtures are from.
+    var own = cmd === 'echo %41' ? '%41'
+      : cmd === '/system/bin/cat /proc/sys/kernel/random/boot_id'
+        ? ((f.stealth && /^bootid=(.*)$/m.exec(f.stealth.out)) || [])[1] || ''
+      : cmd.indexOf('for f in /sdcard/Download/nm-report-') === 0 ? 'nm-report-20260101-000000.zip'
+      : /\\| md5sum$/.test(cmd) ? '00000000000000000000000000000000  -' : null;
+    if (own !== null) {
+      setTimeout(function () { window[cbName](own ? 0 : 1, own, ''); }, 0);
+      return;
+    }
     if (has('ro.product.cpu.abi')) key = 'abi';
     else if (has('pm-reboot.list')) key = 'rebootwhy';
     else if (has('public list')) key = 'publist';
+    else if (has('module list')) key = 'modlist';
+    else if (has('guard suspects')) key = 'suspects';
     else if (has('uid ksu')) key = 'uidksu';
     else if (has('meta-nomount/lkm ]')) key = 'variant';
     else if (has('.checkwatch.pid')) key = 'watchpid';
     else if (has('vfs list')) key = 'vfslist';
-    else if (has('audit.json')) key = 'audit';
+    else if (has('audit.json') && !has('audit.json*|')) key = 'audit';
     else if (has('for d in /data/adb/modules')) key = 'modules';
     else if (has('ro.product.marketname') && has('ro.build.version.sdk')) key = 'dev';
     else if (has('sucompat=')) key = 'stealth';
@@ -270,7 +287,7 @@ SRC_RE = re.compile(r'[ \t]*<script[^>]*\ssrc="([^"]+)"[^>]*>\s*</script>[ \t]*\
 # in src/mount.rs, which runs under `cargo test` in CI. Change that test, not this string,
 # if the policy ever moves.
 HARNESS_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-               "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+               "img-src 'self' data: ksu:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 CSP_RE = re.compile(r'(<meta http-equiv="Content-Security-Policy" content=")([^"]*)(")')
 
 TAG_RE = re.compile(r'^[ \t]*<script\b', re.M)
@@ -297,7 +314,19 @@ def assemble():
     return page
 
 
-def build(no_driver=False, fx_path=None, lang=None):
+def park(fx, suspects):
+    """A phone the guard parked, with this many modules changed since the last good boot."""
+    ids = ("fonts", "sounds")[:suspects]
+    fx["disabled"] = {"out": "1", "rc": 0}
+    fx["bootcount"] = {"out": "3", "rc": 0}
+    fx["incident"] = {"rc": 0, "out": "log\nreason=the last 2 boots did not finish (boot counter 3, parks at 3)\n"
+                      "since_last_good=" + ("; ".join("module.example-%s new" % i for i in ids) or "none")}
+    fx["suspects"] = {"rc": 0, "out": "\n".join(
+        "suspect\texample-%s\t%s\t%d\tExample %s" % (i, "1 -> 2" if n else "new", n, i.capitalize())
+        for n, i in enumerate(ids)) or "none\tnothing\tno module is new or updated since the last good boot"}
+
+
+def build(no_driver=False, fx_path=None, lang=None, parked=None):
     fx_path = fx_path or FIXTURES
     # Say what is missing. An absent fixtures file used to surface as a bare
     # FileNotFoundError traceback, which reads as a broken script rather than as "run
@@ -335,6 +364,8 @@ def build(no_driver=False, fx_path=None, lang=None):
         for k in ("vfslist", "engver", "plan", "uidlist", "whiteoutlist", "isolated", "uidksu"):
             fx[k] = {"out": "", "rc": 1,
                      "err": "nm: no NoMount engine in this kernel (errno 93)"}
+    if parked is not None:
+        park(fx, parked)
     page = assemble()
     anchor = 'const SUITE_VERSION = "dev";'
     if page.count(anchor) != 1:
@@ -420,7 +451,8 @@ def shoot(argv):
     scan = "--scan" in argv
     no_driver = "--no-driver" in argv
 
-    build(no_driver, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None)
+    build(no_driver, fixtures, argv[argv.index("--lang") + 1] if "--lang" in argv else None,
+          int(argv[argv.index("--parked") + 1]) if "--parked" in argv else None)
     with open(os.path.join(OUT, "webui-nodriver.html" if no_driver else "webui-harness.html"),
               encoding="utf-8") as f:
         page = f.read()

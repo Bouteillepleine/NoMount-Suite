@@ -94,7 +94,9 @@
       if (!CHECK_RUNNING) renderCheck(CHECK);
       refreshStealth();
     }
-    if (!d.ok) {
+    // A paused or parked boot loads no engine module, so its absence is not the news.
+    const offNow = GUARD_TRIPPED === true && /no NoMount engine/.test(d.err || "");
+    if (!d.ok && !offNow) {
       // nm already tells the three cases apart on stderr. Reading only errno asserted the
       // worst one -- "no kernel driver" -- over an SELinux denial on the netlink socket,
       // where the engine is usually live and injecting.
@@ -183,8 +185,15 @@
       $("mOv").textContent = " - ";
       return 0;
     }
-    $("mRules").textContent = d.injects.length;
-    $("mOv").textContent = d.rro.length;
+    $("mRules").textContent = d.ok ? d.injects.length : " - ";
+    $("mOv").textContent = d.ok ? d.rro.length : " - ";
+    if (GUARD_TRIPPED === true && GUARD_PAUSED) {
+      $("state").textContent = "Paused";
+      $("substate").textContent = "nothing is served or hidden";
+      addAction($("substate"), "resumeSuite", "Resume");
+      heroDot("down");
+      return d.rules;
+    }
     if (GUARD_TRIPPED === true) {
       $("state").textContent = "Disabled";
       $("substate").textContent =
@@ -227,6 +236,7 @@
       if (attn > 0) {
         bits.push(`${attn} finding${attn > 1 ? "s" : ""} · see Checks`);
       }
+      if (PAUSE_NEXT) bits.push("pauses at the next reboot");
       $("substate").textContent = bits.length ? "modules injected · " + bits.join(" · ")
                                               : "modules injected";
       if (pendingMy > 0) addAction($("substate"), "rebootDevice", "Reboot");
@@ -235,23 +245,35 @@
       paintHeroDot();
       return d.rules;
     }
-    let ships = -1, planned = -1;
+    let ships = -1, planned = -1, my = 0;
     try {
       const p = await planByModule();
-      if (p) { ships = p.expectLive; planned = p.total; }
+      if (p) {
+        ships = p.expectLive; planned = p.total;
+        my = [...p.planned].filter(function (t) { return MY_PART_RE.test(t); }).length;
+      }
     } catch (e) {  }
     if (gen !== STATUS_GEN) return d.rules;
     if (ships === 0) {
+      PENDING_MY = 0;
       $("substate").textContent = planned > 0
         ? "nothing to inject: this device's module content is served by real binds"
         : "nothing to inject: no module provides files";
-      heroDot("ok");
+      HERO_CLEAN = checkAttention() === 0;
+      paintHeroDot();
     } else if (ships > 0) {
       // The plan ships files and the engine holds nothing: measured, and NOT healthy. This
       // painted green while the `ships === -1` case below - where the plan could not even be
       // read - correctly painted amber, i.e. a known-bad device looked better than an
       // unknown one. Reachable from this page's own Clear rules button.
-      $("substate").textContent = "no rules: " + ships + " planned file(s) unserved, press Reload";
+      // Reload skips my_* targets, so only a reboot serves these.
+      const now = Math.max(0, ships - my);
+      PENDING_MY = Math.min(my, ships);
+      $("substate").textContent = "no rules" +
+        (now > 0 ? " · " + now + " planned file" + (now > 1 ? "s" : "") + " not served yet. Press Reload" : "") +
+        (PENDING_MY > 0 ? " · " + PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") +
+          " not served until the next boot. Reboot" : "");
+      if (PENDING_MY > 0) addAction($("substate"), "rebootDevice", "Reboot");
       heroDot("info");
     } else {
       $("substate").textContent = "no rules";
@@ -261,7 +283,7 @@
   }
 
   async function refreshDevice() {
-    const r = await exec('echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|$(getprop ro.product.model)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(uname -r)"');
+    const r = await exec('echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|$(getprop ro.product.model)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(uname -r)"', READ);
     const p = (r.stdout || "").trim().split("|");
     const name = (p[0] && p[0].trim()) ? p[0] : (((p[1] ? p[1] + " " : "")) + (p[2] || " - "));
     $("dModel").textContent = name || " - ";
@@ -286,12 +308,13 @@
       const r = await exec(
         'export PATH=/system/bin:/system/xbin:/vendor/bin; ' +
         'q() { v=$(eval "$2" 2>/dev/null); case "$v" in "") v="?";; esac; echo "$1=$v"; }; ' +
-        'echo "sucompat=$(/data/adb/ksud feature list 2>/dev/null | grep su_compat | grep -q ENABLED && echo 1 || echo 0)"; ' +
+        'fl=$(/data/adb/ksud feature list 2>/dev/null) || fl=; ' +
+        'case "$fl" in "") sc="?";; *) sc=$(echo "$fl" | grep su_compat | grep -q ENABLED && echo 1 || echo 0);; esac; echo "sucompat=$sc"; ' +
         'echo "ksud=$([ -x /data/adb/ksud ] && echo 1 || echo 0)"; ' +
         'q fp "getprop ro.build.fingerprint"; ' +
         'q se "getenforce"; ' +
         'q bootid "cat /proc/sys/kernel/random/boot_id"; ' +
-        'echo "done=1";'
+        'echo "done=1";', READ
       );
       const kv = {};
       r.stdout.split("\n").forEach((l) => { const i = l.indexOf("="); if (i > 0) kv[l.slice(0, i)] = l.slice(i + 1).trim(); });
@@ -313,6 +336,7 @@
       const d = c.evidence.match(/(\d+)\s+left by design/);
       return d ? parseInt(d[1], 10) : 0;
     })();
+    const byChoice = !!(mrows[0] && /left by design or by your choice/.test(mrows[0].evidence || ""));
     const ourBinds = (function () {
       const c = mrows[0];
       if (!c || !c.evidence) return 0;
@@ -353,12 +377,13 @@
     // A half-width tile fits about 10 characters of the phone's monospace.
     $("mSu").innerHTML = kv.done !== "1" ? 'unknown <small>probe did not run</small>'
       : noKsud ? 'unknown <small>no KernelSU-family manager here</small>'
+      : kv.sucompat === "?" ? 'unknown <small>probe did not run</small>'
       : sucompat ? 'in kernel <small>no su file to find</small>'
       : 'off <small>KernelSU sucompat is off</small>';
 
     const rows = [
       sucompat ? { k: "su", v: "built into kernel", t: "vfs" }
-        : noKsud ? { k: "su", v: "not measured", t: "off" }
+        : noKsud || kv.sucompat === "?" ? { k: "su", v: "not measured", t: "off" }
         : { k: "su", v: "not from the kernel", t: "off" },
     ];
     rows.push(fmnt > 0 ? { k: "Real mounts", v: fmnt + " finding" + (fmnt > 1 ? "s" : "") + " · open Checks", t: "info" }
@@ -367,7 +392,7 @@
               ? { k: "Real mounts", v: ourBinds + " of ours · my_* bind" + (ourBinds > 1 ? "s" : ""),
                   t: "info" }
             : byDesign > 0
-              ? { k: "Real mounts", v: "none of ours · " + byDesign + " left by design", t: "vfs" }
+              ? { k: "Real mounts", v: "none of ours · " + byDesign + (byChoice ? " left alone" : " left by design"), t: byChoice ? "info" : "vfs" }
               : { k: "Real mounts", v: "none", t: "vfs" });
     rows.push({ k: "Build keys",
                 v: fp === "" ? "n/a" : keyMatch ? keyMatch[0].replace(/^:|\/$/g, "") + " · tell" : "release-keys",
@@ -404,6 +429,8 @@
         "There are no mounts because there is nothing being served. This card cannot say " +
         "anything about how you look to an app until the engine answers. Open " +
         "<b>Checks</b>.");
+    } else if (guardTripped(CHECK) && GUARD_PAUSED) {
+      say("info", "Paused by you", "until you resume", esc(PAUSE_HINT));
     } else if (guardTripped(CHECK)) {
       say("info", "Paused by the bootloop guard", "nothing is being injected",
         "The guard parked the Suite, so there is nothing being served to look at. " +
@@ -411,7 +438,7 @@
     } else if (!probe.ok) {
       // Ahead of every "clean" arm on purpose: without this, a probe that read nothing
       // fell through to "Fully mountless".
-      say("info", "Posture not measured", "the probe could not read this device",
+      say("info", "Could not check what apps can see", "the probe could not read this device",
         "None of the readings on this card ran here, so this says nothing either way - " +
         "it is not a clean result. This is usually a shell with no <code>PATH</code>. The " +
         "check in Checks runs outside this page and measures the same thing.");
@@ -428,7 +455,7 @@
         esc(redactUids((mrows[0] && (mrows[0].meaning || mrows[0].evidence)) || "")) +
         " Open <b>Checks</b>.");
     } else if (fmnt < 0) {
-      say("info", "Mount posture not measured", "no check has read the mount table yet",
+      say("info", "Mounts not checked yet", "no check has read the mount table yet",
         "Nothing has read the mount table here yet, so this says nothing either " +
         "way. Open <b>Checks</b>.");
     } else if (tells.length) {
@@ -449,10 +476,14 @@
           how + " The exception is <code>my_*</code>: served by a real bind unless the " +
           "<code>my_hookless</code> trial is on, so apps reading <code>mountinfo</code> see " +
           them + ". Default here, nothing broken.");
+      } else if (byDesign > 0 && byChoice) {
+        say("info", byDesign + " module mount" + (byDesign > 1 ? "s" : "") + " left alone",
+          "apps and detectors can see " + (byDesign > 1 ? "them" : "it"),
+          "Your settings leave these in place. Change that in Rules, under Mounts and modules.");
       } else if (byDesign > 0) {
         say("clean", "Mountless · " + byDesign + " mount" + (byDesign > 1 ? "s" : "") + " by design",
           "the Suite adds none it can avoid; " + byDesign + " left in place on purpose",
-          how + " What is left is a hook framework's own bind, which <code>absorb</code> never " +
+          how + " What is left is a hook framework's own bind, which NoMount never " +
           "takes over: a broken hook fails at the next app install, not at boot. Apps can see " +
           (byDesign > 1 ? "them" : "it") + ".");
       } else {
@@ -463,23 +494,27 @@
 
   async function refreshGuard() {
     const cr = await exec(
-      "if [ -e /data/adb/nomount/bootcount ]; then cat /data/adb/nomount/bootcount; else echo 0; fi"
+      "if [ -e /data/adb/nomount/bootcount ]; then cat /data/adb/nomount/bootcount; else echo 0; fi", READ
     );
-    const dr = await exec("[ -e /data/adb/nomount/disabled ] && echo 1 || echo 0");
+    const dr = await exec("D=/data/adb/nomount/disabled; [ -e $D ] || { [ -e /data/adb/nomount/pause-next ] && echo next || echo 0; exit 0; }; " +
+      "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1", READ);
     // Armed is lib.sh's nm_guard_armed: guard.ts names this boot. No `disabled` alone also
     // reads that way on a boot whose counter could not be written, which injected nothing.
     const ar = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       '[ -z "$b" ] || [ "$(/system/bin/cat /data/adb/nomount/guard.ts 2>/dev/null)" = "$b" ] ' +
-      "&& echo 1 || echo 0");
+      "&& echo 1 || echo 0", READ);
     // probation holds the boot_id of the boot that re-armed it.
     const pr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); " +
       'echo "$([ -e $N/probation ] && echo 1 || echo 0)' +
-      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"');
+      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"', READ);
     const pf = pr.errno === 0 ? pr.stdout.trim() : "00";
     const onProbation = pf[0] === "1", rearmedNow = pf[1] === "1";
     $("greboot").classList.add("u-hide");
     $("gbootlog").classList.add("u-hide");
+    $("gpause").classList.add("u-hide");
+    $("gresume").classList.add("u-hide");
+    $("gfix").classList.add("u-hide");
     if (dr.errno !== 0) {
       $("gchip").textContent = "?";
       $("gstate").textContent = "Unknown · could not read the guard";
@@ -488,20 +523,33 @@
       return;
     }
     const c = cr.errno === 0 ? cr.stdout.trim() : "";
-    const disabled = dr.stdout.trim() === "1";
-    const wasTripped = GUARD_TRIPPED;
+    const paused = dr.stdout.trim() === "paused";
+    const disabled = paused || dr.stdout.trim() === "1";
+    const wasTripped = GUARD_TRIPPED, wasPaused = GUARD_PAUSED, wasNext = PAUSE_NEXT;
+    PAUSE_NEXT = dr.stdout.trim() === "next";
+    GUARD_PAUSED = paused;
     GUARD_TRIPPED = disabled;
     paintHideLine();
-    if (wasTripped !== disabled) {
+    if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT) {
       refreshStatus();
+      paintModuleMetric();
       if (!CHECK_RUNNING) renderCheck(CHECK); else paintHealthLine(CHECK);
       refreshStealth();
     }
     $("gchip").textContent = "boot " + (cr.errno !== 0 ? "?" : c === "" ? "0" : c) + "/3";
-    if (disabled) {
+    if (paused) {
+      $("gstate").textContent = "Paused by you"; $("gdot").className = "dot info";
+      $("rearm").classList.add("u-hide"); $("gresume").classList.remove("u-hide");
+      expandCard("cardGuard");
+    } else if (disabled) {
       $("gstate").textContent = "Tripped · disabled"; $("gdot").className = "dot info"; $("rearm").classList.remove("u-hide");
       expandCard("cardGuard");
       expandCard("incidentcard");
+      refreshSuspects();
+    } else if (PAUSE_NEXT) {
+      $("gstate").textContent = "Pauses at the next reboot"; $("gdot").className = "dot info";
+      $("rearm").classList.add("u-hide"); $("gresume").classList.remove("u-hide"); $("greboot").classList.remove("u-hide");
+      expandCard("cardGuard");
     } else if (rearmedNow) {
       $("gstate").textContent = "Re-armed · reboot to finish"; $("gdot").className = "dot info";
       $("rearm").classList.add("u-hide"); $("greboot").classList.remove("u-hide");
@@ -513,8 +561,9 @@
       $("rearm").classList.add("u-hide"); $("gbootlog").classList.remove("u-hide");
     } else if (onProbation) {
       $("gstate").textContent = "Armed · on probation, one failed boot parks it";
-      $("gdot").className = "dot ok"; $("rearm").classList.add("u-hide");
+      $("gdot").className = "dot ok"; $("rearm").classList.add("u-hide"); $("gpause").classList.remove("u-hide");
     } else {
       $("gstate").textContent = "Armed"; $("gdot").className = "dot ok"; $("rearm").classList.add("u-hide");
+      $("gpause").classList.remove("u-hide");
     }
   }

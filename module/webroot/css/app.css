@@ -73,14 +73,19 @@
   body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     color: var(--on);
+    min-height: 100vh;
+    padding: 0 16px calc(46px + env(safe-area-inset-bottom));
+    -webkit-font-smoothing: antialiased;
+  }
+  html { background: var(--surf); }
+  /* A layer of its own: a fixed background on the page is painted again on every scroll. */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    will-change: transform;
     background:
       radial-gradient(900px 480px at 10% -10%, rgba(124,156,255,0.11), transparent 60%),
       radial-gradient(760px 420px at 112% 2%, rgba(87,230,195,0.075), transparent 56%),
       var(--surf);
-    background-attachment: fixed;
-    min-height: 100vh;
-    padding: 0 16px calc(46px + env(safe-area-inset-bottom));
-    -webkit-font-smoothing: antialiased;
   }
   .wrap { max-width: 660px; margin: 0 auto; padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
 
@@ -335,7 +340,7 @@
     border: 0; background: var(--sc-hi);
   }
   .card.out .frow { background: var(--sc); }
-  .frow button.act, .mrow button.act { background: var(--sc-max); }
+  .frow button.act, .mrow button.act, .blk button.act { background: var(--sc-max); }
   .frow .fname {
     font-size: 14px; font-weight: 530; color: var(--on); line-height: 1.35;
     overflow-wrap: anywhere;
@@ -473,7 +478,15 @@
   .pkgdd .opt:first-child { border-top: none; }
   .pkgdd .opt.sel, .pkgdd .opt:hover { background: rgba(255,255,255,0.08); }
   .pkgdd .opt .pn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ai { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 8px; background: rgba(127,140,170,0.18); overflow: hidden; }
+  .ai img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .cfgd {
+    display: block; margin-top: 4px; max-height: 180px; overflow-y: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--onv);
+  }
+  .apk { display: block; font-family: var(--mono); font-size: 11px; color: var(--onv); overflow: hidden; text-overflow: ellipsis; }
   .pkgdd .opt .pu { flex: 0 0 auto; font-size: 11px; color: var(--onv); font-variant-numeric: tabular-nums; font-family: var(--mono); }
+  .pnew { flex: 0 0 auto; font-size: 11px; font-weight: 700; color: var(--pri); }
   .pkgdd .none { padding: 11px 14px; font-size: 12.5px; color: var(--onv); }
   .pkgdd .pkghead {
     position: sticky; top: 0; z-index: 1; padding: 9px 14px; font-size: 11px; font-weight: 700;
@@ -591,16 +604,18 @@
     font-variant-numeric: tabular-nums; font-family: var(--mono);
   }
   .blk .bcov { font-size: 11px; line-height: 1.4; color: var(--onv); }
+  .blk button.act { align-self: flex-start; margin-top: 6px; }
   .blk.live    .bs { color: var(--sec); }
   html[data-theme="light"] .blk.live .bs, html[data-theme="light"] .rch.r-qr,
   html[data-theme="light"] .rch.r-su { color: var(--on-sec-c); }
   html[data-theme="light"] .rch.r-det,
-  html[data-theme="light"] .blk.pending .bs, html[data-theme="light"] .blk.drift .bs { color: var(--on-pri-c); }
+  html[data-theme="light"] .blk.pending .bs, html[data-theme="light"] .blk.drift .bs,
+  html[data-theme="light"] .blk.paused .bs, html[data-theme="light"] .pnew { color: var(--on-pri-c); }
   .bks { flex: 0 0 auto; font-size: 11px; color: var(--onv); padding: 4px 8px; border-radius: 10px;
          background: var(--sc-hi); white-space: nowrap; }
   .blk.live    .dot { background: var(--sec); }
-  .blk.pending .dot, .blk.drift .dot { background: var(--pri); }
-  .blk.pending .bs,  .blk.drift .bs  { color: var(--pri); }
+  .blk.pending .dot, .blk.drift .dot, .blk.paused .dot { background: var(--pri); }
+  .blk.pending .bs,  .blk.drift .bs, .blk.paused .bs { color: var(--pri); }
   .blk.gone .dot,
   .blk.unknown .dot { background: var(--outl); }
   .bx {
@@ -611,7 +626,8 @@
   /* 48 px to the finger, 38 px to the eye. */
   .bx::after { content: ""; position: absolute; inset: -5px; }
   .bx:hover { background: rgba(248,113,122,0.18); color: #ff8f8f; }
-  .bx.save:hover { background: rgba(87,230,195,0.18); color: var(--sec); }
+  .bx svg { width: 18px; height: 18px; vertical-align: middle; }
+  .bx.eye:hover, .bx.save:hover { background: rgba(87,230,195,0.18); color: var(--sec); }
   .bx:disabled { opacity: 0.4; }
   .bx:focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
 
@@ -652,9 +668,14 @@
     background: var(--sc-max); border: 1px solid var(--outlv); color: var(--on);
     padding: 13px 19px; border-radius: 16px; font-size: 13px; font-weight: 600;
     box-shadow: var(--shadow);
-    transition: .28s cubic-bezier(.2,.8,.2,1); max-width: 90vw; z-index: 80; text-align: center;
+    transition: .28s cubic-bezier(.2,.8,.2,1); width: max-content; max-width: 90vw; z-index: 80; text-align: center;
   }
   #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
+  #toast .undo {
+    border: 0; background: none; color: var(--pri); font: inherit; font-weight: 700; cursor: pointer;
+    padding: 6px 8px; margin: -6px -8px -6px 0;
+  }
+  #toast:not(.show) .undo { visibility: hidden; }
   #toast.ok  { border-color: rgba(87,230,195,0.45); }
   #toast.bad { border-color: var(--infobd); }
 
@@ -817,7 +838,7 @@
     --infobd:  rgba(63,99,224,0.40);
     --shadow:  0 10px 28px rgba(20,32,64,0.14);
   }
-  html[data-theme="light"] body {
+  html[data-theme="light"] body::before {
     background:
       radial-gradient(900px 480px at 10% -10%, rgba(63,99,224,0.10), transparent 60%),
       radial-gradient(760px 420px at 112% 2%, rgba(15,158,132,0.08), transparent 56%),
@@ -876,6 +897,7 @@
   html[data-theme="light"] .card.out .frow { background: #ffffff; }
   /* a row's button stands off its row, as in dark: light's button.act is the row's own grey */
   html[data-theme="light"] .frow button.act,
+  html[data-theme="light"] .blk button.act,
   html[data-theme="light"] .mrow button.act { background: var(--sc-max); box-shadow: inset 0 0 0 1px var(--outlv); }
   html[data-theme="light"] .card.out .frow button.act { background: var(--sc-hi); }
   html[data-theme="light"] button.act:hover { background: #dfe5f3; }

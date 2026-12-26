@@ -22,7 +22,7 @@ Exit codes:
   0  done                                3  partial: mount/reload left rules unserved
   1  error, or a check FAIL/REBOOT row   4  check could not save its report
   2  not clean (check --strict, verify drift)
-  5  parked by the bootloop guard: a serving verb refused to run"
+  5  parked by the bootloop guard, or paused: a serving verb refused to run"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -59,6 +59,9 @@ pub enum Commands {
         /// The boot's last pass: drops a recorded bind its module has stopped making
         #[arg(long, hide = true, conflicts_with = "early")]
         late: bool,
+        /// Run by the boot scripts: does nothing new while `module takeover` is off
+        #[arg(long, hide = true)]
+        auto: bool,
     },
     /// The durable hide-a-path list, re-applied on every boot
     Whiteout {
@@ -116,7 +119,12 @@ Export to a private path (e.g. /data/adb/nomount/report) to include them; that b
 root-only.")]
     Export {
         /// Where to write the bundle (default: a timestamped folder in /sdcard/Download)
+        #[arg(conflicts_with = "report")]
         dir: Option<String>,
+        /// One zip in /sdcard/Download for a public bug report, with the boot log and without
+        /// app names or device identifiers
+        #[arg(long)]
+        report: bool,
     },
     /// The existence cloak: make injected-only paths look absent, not merely unreadable
     #[command(hide = true)]
@@ -176,7 +184,17 @@ pub enum GuardAction {
     /// Armed or parked, the boot counter, and the incident's reason and hint
     Status,
     /// Clear the park and the counter (the record is kept as incident.prev); reboot after
-    Rearm,
+    Rearm {
+        /// Turn this module off first. Only one that `guard suspects` lists
+        #[arg(long, value_name = "MODULE")]
+        turn_off: Option<String>,
+    },
+    /// Modules that are new or updated since the last good boot, when one may be the cause
+    Suspects,
+    /// Serve and hide nothing from the next reboot on; no incident is recorded
+    Pause,
+    /// Undo a pause; reboot after, unless no reboot came in between
+    Resume,
 }
 
 #[derive(Subcommand)]
@@ -197,14 +215,25 @@ pub enum ConfigAction {
 
 #[derive(Subcommand)]
 pub enum ModuleAction {
-    /// The skip list, built-in entries included
+    /// The skip list, built-in entries included, and modules whose own mounts are taken over
+    /// or left alone
     List,
     /// Serve nothing from this module from the next Reload or boot; its scripts still run
     Skip { id: String },
     /// Take a module off the skip list
     Unskip { id: String },
+    /// Leave the module's own mounts alone from the next boot (absorb-skip.txt). Apps can see them
+    Leave { id: String },
+    /// Take a module off absorb-skip.txt, so its own mounts are taken over again
+    Unleave { id: String },
     /// Delete the module's own skip_mount marker, so the Suite serves it from the next Reload
     Serve { id: String },
+    /// Take over other modules' own mounts at boot: on (default) or off. Off leaves them
+    /// mounted from the next boot, and apps can see them. No value shows the setting
+    Takeover {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -307,6 +336,19 @@ and its sandbox.
     /// Stop hiding from an app
     #[command(alias = "unhide")]
     Unblock {
+        /// A package name or numeric uid
+        target: String,
+    },
+    /// Show the modules' files to a hidden app until the next reboot
+    #[command(after_help = "\
+The hide list does not change, and a reboot hides the app again. Every app that shares
+its app ID is shown too. The app can remember what it saw, so not for a banking app.")]
+    Pause {
+        /// A package name or numeric uid
+        target: String,
+    },
+    /// Hide a paused app again now
+    Resume {
         /// A package name or numeric uid
         target: String,
     },
@@ -430,7 +472,11 @@ pub fn serves_injections(cmd: &Commands) -> bool {
 pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
     match cmd {
         Commands::Uid { action } => match action {
-            UidAction::Block { .. } | UidAction::Unblock { .. } | UidAction::Apply { .. } => true,
+            UidAction::Block { .. }
+            | UidAction::Unblock { .. }
+            | UidAction::Pause { .. }
+            | UidAction::Resume { .. }
+            | UidAction::Apply { .. } => true,
             UidAction::Ksu { state, .. } => state.is_some(),
             UidAction::Preset { name, dry_run, .. } => name.is_some() && !dry_run,
             UidAction::List { .. } | UidAction::Isolated { .. } => false,
@@ -483,7 +529,7 @@ mod tests {
         for c in [
             Commands::Mount,
             Commands::Reload,
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false, auto: false },
             Commands::Vfs {
                 action: VfsAction::Add {
                     virtual_path: "/a".into(),
@@ -504,8 +550,8 @@ mod tests {
         for c in [
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Plan { json: false },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
-            Commands::Export { dir: None },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false, auto: false },
+            Commands::Export { dir: None, report: false },
             Commands::Snapshot,
             Commands::Verify,
             Commands::Vfs { action: VfsAction::Del { virtual_path: "/a".into() } },
@@ -530,6 +576,9 @@ mod tests {
             Commands::Module { action: ModuleAction::List },
             Commands::Module { action: ModuleAction::Skip { id: "m".into() } },
             Commands::Module { action: ModuleAction::Serve { id: "m".into() } },
+            Commands::Module { action: ModuleAction::Leave { id: "m".into() } },
+            Commands::Guard { action: GuardAction::Pause },
+            Commands::Guard { action: GuardAction::Resume },
             Commands::Public { action: PublicAction::Add { paths: vec!["/x".into()] } },
             Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
             Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false, force: false } },
@@ -547,6 +596,8 @@ mod tests {
         for c in [
             Commands::Uid { action: UidAction::Block { target: "com.a".into(), force: false } },
             Commands::Uid { action: UidAction::Unblock { target: "com.a".into() } },
+            Commands::Uid { action: UidAction::Pause { target: "com.a".into() } },
+            Commands::Uid { action: UidAction::Resume { target: "com.a".into() } },
             Commands::Uid { action: UidAction::Apply { early: false } },
             Commands::Uid { action: UidAction::Apply { early: true } },
             Commands::Uid { action: UidAction::Ksu { state: Some("on".into()), force: false } },
@@ -570,7 +621,7 @@ mod tests {
             Commands::Whiteout { action: WhiteoutAction::Add { path: "/a".into(), force: false } },
             Commands::Whiteout { action: WhiteoutAction::Remove { path: "/a".into() } },
             Commands::Whiteout { action: WhiteoutAction::Apply { early: false } },
-            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: false, include_dirs: false, early: false, late: false, auto: false },
         ] {
             assert!(changes_ghost_inputs(&c), "a mutating verb must re-derive the _ghost tables");
         }
@@ -597,14 +648,14 @@ mod tests {
             Commands::Vfs { action: VfsAction::List },
             Commands::Whiteout { action: WhiteoutAction::List },
             Commands::Whiteout { action: WhiteoutAction::Suggest },
-            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false },
+            Commands::Absorb { dry_run: true, include_dirs: false, early: false, late: false, auto: false },
             Commands::Mount,
             Commands::Reload,
             Commands::Plan { json: false },
             Commands::Check { plan: false, device: false, json: false, write: false, strict: false },
             Commands::Snapshot,
             Commands::Verify,
-            Commands::Export { dir: None },
+            Commands::Export { dir: None, report: false },
             Commands::Ghost { action: GhostAction::List },
             Commands::Pathhide { action: PathhideAction::Sync },
             Commands::Pathhide { action: PathhideAction::List },

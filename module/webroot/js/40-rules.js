@@ -16,8 +16,8 @@
       'nm=$(sed -n \'s/^name=//p\' "$d/module.prop" 2>/dev/null | head -n 1 | tr -d \'\\r|\'); ' +
       '[ "$id" = meta-nomount ] && { echo "$id|suite|$mnt|$nm"; continue; }; ' +
       '[ "$id" = kernelnosu ] && { echo "$id|su|$mnt|$nm"; continue; }; ' +
-      'st=on; { [ -f "$d/disable" ] || [ -f "$d/remove" ] || [ -f "$d/skip_mount" ]; } && st=off; ' +
-      'echo "$id|$st|$mnt|$nm"; done; echo "done=1"'
+      'st=on; [ -f "$d/skip_mount" ] && st=nomnt; { [ -f "$d/disable" ] || [ -f "$d/remove" ]; } && st=off; ' +
+      'echo "$id|$st|$mnt|$nm"; done; echo "done=1"', READ
     ));
     const probed = /(^|\n)done=1$/.test((r.stdout || "").trim());
     if (r.errno !== 0 || !probed) {
@@ -32,6 +32,19 @@
       .join("\n");
     if (!out) { box.innerHTML = '<div class="empty">No modules installed.</div>'; $("modcount").textContent = "0"; $("mMod").textContent = "0"; return; }
     const byModule = await planByModule();
+    // Ids on the module skip list: "yours" can be taken off it, "built in" cannot.
+    // leftBy: its own mounts are left alone. ownBy: they are taken over.
+    const skipBy = Object.create(null), leftBy = Object.create(null), ownBy = Object.create(null);
+    TAKEOVER = null;
+    ((await nm("module list")).stdout || "").split("\n").forEach(function (l) {
+      const t = /^take over other modules' mounts: (on|off)$/.exec(l);
+      if (t) TAKEOVER = t[1] === "on";
+      const m = /^([A-Za-z0-9._-]+)\t(yours|built in)\b/.exec(l);
+      if (m) skipBy[m[1]] = m[2];
+      const o = /^([A-Za-z0-9._-]+)\t(own mounts taken over|mounts left alone(?: by a path)?|mounts always left alone)\b/.exec(l);
+      if (o) (o[2] === "own mounts taken over" ? ownBy : leftBy)[o[1]] = o[2];
+    });
+    paintTakeover();
     // Served means the engine holds a live rule from the module, not that the plan lists
     // files: with the engine down or the Suite parked the plan still has them.
     const dump = await ruleDump();
@@ -42,8 +55,8 @@
     const isLive = function (id) { return dump.ok && (liveBy[id] || 0) > 0; };
     // The check already works out which modules ship files nobody serves
     // and names the owner. Say it on the row, not only in the count.
-    const unservedBy = {};
-    ((CHECK && CHECK.checks) || []).forEach(function (c) {
+    const unservedBy = Object.create(null);
+    ((CHECK && !otherBoot(CHECK) && CHECK.checks) || []).forEach(function (c) {
       if (c.name === "module content not served" && c.owner) unservedBy[c.owner] = c;
     });
     const rows = out.split("\n").filter(Boolean);
@@ -61,7 +74,13 @@
       let label, cls, showCnt = false, tip = "";
       if (p[1] === "suite") { label = "suite"; cls = "suite"; tip = "The NoMount Suite metamodule itself."; }
       else if (p[1] === "su") { label = "su backend"; cls = "su"; served++; planned++; tip = "Provides su; not injected by the Suite."; }
-      else if (p[1] === "off") { label = "skipped"; cls = "off"; tip = "Has a disable / remove / skip_mount marker, so the Suite leaves it alone."; }
+      else if (p[1] === "off" || (p[1] === "nomnt" && !leftBy[id] && !ownBy[id])) { label = "skipped"; cls = "off"; tip = "Has a disable / remove / skip_mount marker, so the Suite leaves it alone."; }
+      else if (skipBy[id]) {
+        label = skipBy[id] === "yours" ? "skipped by you" : "skipped"; cls = "off";
+        tip = skipBy[id] === "yours" ? (ownBy[id] ? "The files it mounts itself are served until the next reboot."
+                                                 : "On your module skip list, so the Suite serves none of its files.")
+                                     : "The Suite never serves this module.";
+      }
       else if (!plan) { label = "?"; cls = "off"; tip = "The plan could not be read, so what this module contributes is unknown."; }
       else if ((plan.overlay || plan.vfs) && !isLive(id)) {
         label = "not live"; cls = "info"; showCnt = true; planned++;
@@ -77,11 +96,24 @@
       else if (plan.vfs) { label = "vfs"; cls = "vfs"; served++; planned++; showCnt = true; }
       else if (plan.bind) { label = "bind"; cls = "off"; served++; planned++; showCnt = true;
                             tip = "Served by a real bind mount, not an injection: a my_* target is bound unless the my_hookless trial is on."; }
+      else if (leftBy[id] && leftBy[id] !== "mounts always left alone") {
+        label = "left alone"; cls = "off";
+        tip = ownBy[id] ? "From the next reboot this module mounts its files itself, and apps can see that."
+                        : "This module mounts its files itself, and apps can see that.";
+      }
+      else if (ownBy[id] && !isLive(id)) {
+        label = "not live"; cls = "info"; planned++;
+        tip = !dump.ok ? "The engine's rule list could not be read, so whether it is served is unknown."
+          : "NoMount took over its mounts, but the engine holds no rule from it. Reboot to serve them again.";
+      }
+      else if (ownBy[id]) { label = "mounts taken over"; cls = "vfs"; served++; planned++; tip = "This module mounts files itself. NoMount serves them instead, without a mount."; }
       else { label = "nothing to inject"; cls = "off"; tip = "This module ships no files the Suite can serve: scripts, zygisk, binaries, or an empty partition directory."; }
+      // A new choice takes its taken-over files away only at the reboot.
+      if (ownBy[id] && isLive(id) && (label === "left alone" || label === "skipped by you")) { served++; planned++; }
       // A module that contributes nothing says so in the left slot, where a file
       // count would be. As a chip it sat where `mountless` sits on every other
       // row, and the column stopped being a column.
-      const quiet = label === "skipped" || label === "nothing to inject";
+      const quiet = label === "skipped" || label === "skipped by you" || label === "left alone" || label === "nothing to inject";
       const files = (showCnt && cnt > 0)
         ? `<span class="files">${cnt} file${cnt > 1 ? "s" : ""}</span>`
         : quiet
@@ -110,11 +142,128 @@
         ? `<div class="mname">${esc(title)}</div><div class="mid">${esc(id)}</div>`
         : `<div class="mname">${esc(id)}</div>`;
       return `<div class="mrow${uns ? " unserved" : ""}">${head}${why}` +
-             `<div class="mmeta">${files}${kind}${vis}</div></div>`;
+             `<div class="mmeta">${files}${kind}${vis}` +
+             `</div>` +
+             moduleChoice(id, p[1], skipBy[id], leftBy[id], mnt > 0 || !!ownBy[id]) +
+             `</div>`;
     }).join("");
-    MOD_SERVED = dump.ok ? served : -1;
+    MOD_SERVED = dump.ok && byModule ? served : -1;
     MOD_PLANNED = planned;
     paintModuleMetric();
+  }
+
+  // Serve, leave its own mounts alone, or don't serve, worked out from both lists.
+  function moduleChoice(id, st, skip, left, own) {
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || (st !== "on" && st !== "nomnt") || skip === "built in") return "";
+    const always = left === "mounts always left alone", byPath = left === "mounts left alone by a path";
+    const listed = left === "mounts left alone";
+    const cur = skip ? "skip" : listed ? "leave" : "serve";
+    const opts = [["serve", "Serve"]];
+    if (!always) opts.push(["leave", "Leave its mounts alone"]);
+    opts.push(["skip", "Don't serve"]);
+    const notes = [];
+    if (always) notes.push("Its own mounts are always left alone: taking them over breaks its hooks.");
+    else if (byPath) notes.push("A path in absorb-skip.txt already leaves its mounts alone. Only editing that file changes it.");
+    else if (!own) notes.push("It has no mounts of its own now.");
+    else if (cur === "skip" && !listed) {
+      notes.push("Its own mounts are still taken over. Tap Don't serve again to leave them alone.");
+    }
+    if (TAKEOVER === false && !always) {
+      notes.push("Taking over mounts is off for all modules, so its mounts are left alone whatever you pick.");
+    }
+    return `<details class="ndet"><summary>Change</summary><div class="seg u-mt9" role="radiogroup" aria-label="What NoMount does with this module">` +
+      opts.map((o) => `<button type="button" class="seg-b${o[0] === cur ? " on" : ""}" role="radio" ` +
+        `aria-checked="${o[0] === cur}" data-act="setModule" data-arg="${o[0]}" data-cur="${cur}" ` +
+        `data-left="${listed ? 1 : 0}" data-own="${own && !always && !byPath ? 1 : 0}" data-nmm="${esc(id)}">${o[1]}</button>`).join("") +
+      `</div>` + notes.map((n) => `<p class="note">${n}</p>`).join("") + `</details>`;
+  }
+
+  function paintTakeover() {
+    const seg = $("takeSeg");
+    seg.classList.toggle("unknown", TAKEOVER === null);
+    seg.querySelectorAll(".seg-b").forEach(function (b) {
+      const on = TAKEOVER !== null && (b.dataset.v === "on") === TAKEOVER;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    $("takeState").textContent = TAKEOVER === null ? "Could not read the saved setting."
+      : TAKEOVER ? "Done at every boot. Change a single module under Modules."
+      : "Every module's own mounts are left alone. Apps and detectors can see them.";
+  }
+  async function setTakeover(btn, to) {
+    if ((to !== "on" && to !== "off") || (TAKEOVER !== null && (to === "on") === TAKEOVER)) return;
+    if (to === "off" && !(await confirmAction("Stop taking over mounts?",
+      "After a reboot, modules that mount their own files do it themselves again. Apps and " +
+      "detectors can see those mounts. The choice you made for each module is kept.",
+      "Turn off"))) return;
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("module takeover " + shq(to));
+    done();
+    toast(r.errno === 0 ? "Saved · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    await refreshModules();
+    if (r.errno === 0) rebootDevice(null, "Your choice is saved.");
+  }
+
+  async function setModule(btn, to) {
+    const id = btn.getAttribute("data-nmm") || "", cur = btn.getAttribute("data-cur");
+    const left = btn.getAttribute("data-left") === "1", own = btn.getAttribute("data-own") === "1";
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || (to === cur && (to !== "skip" || left))) return;
+    if (to === "leave" && !(await confirmAction("Leave its mounts alone?",
+      own ? "The module mounts its files itself again, as it does without NoMount. Apps and " +
+            "detectors can see those mounts. This needs a reboot."
+          : "It has no mounts of its own now. If it makes some later, they stay, and apps and " +
+            "detectors can see them.", "Leave alone"))) return;
+    if (to === "skip" && !(await confirmAction("Stop serving this module?",
+      own ? "NoMount serves none of its files. The module stays on and its scripts still run, " +
+            "so it mounts its own files again after a reboot, and detectors can see those mounts."
+          : "NoMount serves none of its files. The module stays on and its scripts still run. " +
+            "If it mounts files later, they stay, and detectors can see them.",
+      "Don't serve"))) return;
+    const done = busy(btn);
+    markDirty();
+    // `skip` last: until it is saved the page still offers Don't serve, so a failure can be
+    // tried again.
+    // Mounts already taken over stay served until a reboot, also when an earlier tap saved `leave`.
+    let r = { errno: 0 }, reboot = own && to !== "serve";
+    if (cur === "skip" && to !== "skip") r = await nm("module unskip " + shq(id));
+    if (r.errno === 0 && !left && to !== "serve") {
+      r = await nm("module leave " + shq(id));
+    } else if (r.errno === 0 && left && to === "serve") {
+      r = await nm("module unleave " + shq(id)); reboot = own;
+    }
+    if (r.errno === 0 && to === "skip") r = await nm("module skip " + shq(id));
+    let ok = r.errno === 0, msg = ok ? "Saved · reboot to finish" : failText(r);
+    // Not before a reboot that is needed anyway: a Reload would drop its files until then.
+    if (ok && !reboot) {
+      const rl = await nm("reload");
+      ok = rl.errno === 0;
+      msg = ok ? "Saved. Files on my_* partitions change at the next reboot"
+               : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
+    }
+    // Back to Serve takes it off a list, so that one gets an Undo, and no popup over it.
+    const undo = r.errno === 0 && to === "serve";
+    if (undo) {
+      toastUndo(!ok ? msg : "Removed " + id + " from the list" + (reboot ? " · reboot to finish" : ""), ok ? "ok" : "bad",
+        function () { moduleBack(id, cur === "skip", left, own); });
+    } else toast(msg, ok ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
+    done();
+    await refreshAll();
+    if (ok && reboot && !undo) rebootDevice(null, "Your choice is saved.");
+  }
+  // Undo of Serve: back on the lists it was on.
+  async function moduleBack(id, skip, left, own) {
+    markDirty();
+    let r = skip ? await nm("module skip " + shq(id)) : { errno: 0 };
+    if (r.errno === 0 && left) r = await nm("module leave " + shq(id));
+    if (r.errno === 0 && skip && !own) r = await nm("reload");
+    toast(r.errno !== 0 ? "Could not undo. " + failText(r)
+          : own ? "Put back · reboot to finish" : "Put back", r.errno === 0 ? "ok" : "bad");
+    RULES = null;
+    PLAN_BY_MODULE = null;
+    await refreshAll();
   }
 
   async function refreshRuleSummary() {
@@ -315,9 +464,13 @@
     const r = await nm(`whiteout remove ${shq(path)}`);
     const txt = ((r.stdout || "") + (r.stderr || "")).trim();
     const said = woSaid(r);
-    toast(r.errno !== 0 ? "Failed: " + (txt || "error")
-          : !said || / no longer hidden$/.test(said) ? "No longer hidden" : said,
-          r.errno === 0 ? "ok" : "bad");
+    if (r.errno !== 0) toast("Failed: " + (txt || "error"), "bad");
+    else toastUndo(!said || / no longer hidden$/.test(said) ? "Removed " + path : said, "ok", async function () {
+      await woApply(path);
+      RULES = null;
+      PLAN_BY_MODULE = null;
+      refreshWhiteouts(); refreshStatus();
+    });
     RULES = null;
     PLAN_BY_MODULE = null;
     done(); refreshWhiteouts(); refreshStatus();
@@ -345,13 +498,16 @@
     if (!rows) { box.innerHTML = '<div class="empty">Unknown: the list could not be read.</div>'; return; }
     if (!rows.length) { box.innerHTML = '<div class="empty">Nothing kept visible.</div>'; return; }
     box.innerHTML = rows.map(function (e) {
-      const pending = /^not applied/.test(e.state);
-      const tag = pending ? "not applied" : e.state === "applied" ? "applied" : "saved";
+      const pending = /^not applied/.test(e.state), atBoot = /reboot$/.test(e.state);
+      const stuck = /^stays hidden/.test(e.state);
+      const tag = stuck ? "stays hidden" : pending ? "not applied" : e.state === "applied" ? "applied" : "saved";
       return `<div class="row abrow"><span class="ab-main">` +
              `<div class="ab-path">${esc(e.path)}</div>` +
-             (pending ? `<div class="ab-why">saved, not live yet</div>` : "") + `</span>` +
-             `<span class="tag ${pending ? "info" : "vfs"}">${esc(tag)}</span>` +
-             (pending ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
+             (stuck ? `<div class="ab-why">it replaces a stock file, so hidden apps get the stock one</div>`
+               : atBoot ? `<div class="ab-why">applies at the next boot</div>`
+               : pending ? `<div class="ab-why">saved, not live yet</div>` : "") + `</span>` +
+             `<span class="tag ${pending || stuck ? "info" : "vfs"}">${esc(tag)}</span>` +
+             (pending && !atBoot ? `<button class="act u-btn-tight" data-act="reloadRules">Reload</button>` : "") +
              `<button class="bx" title="Stop keeping it visible" aria-label="Stop keeping it visible" ` +
              `data-act="pubDel" data-nmp="${esc(e.path)}">✕</button></div>`;
     }).join("");
@@ -366,11 +522,16 @@
     else {
       const rl = await nm("reload");
       ok = rl.errno === 0;
-      msg = ok ? (verb === "add" ? "Kept visible" : "No longer kept visible") +
+      const row = ok && verb === "add" ? (await publicRows() || []).find(function (e) { return e.path === path; }) : null;
+      msg = ok && row && /^stays hidden/.test(row.state) ? "Saved, but it stays hidden: it replaces a stock file"
+               : ok && row && /reboot$/.test(row.state) ? "Saved. It applies at the next boot"
+               : ok ? (verb === "add" ? "Kept visible" : "Removed " + path) +
                  ". Apps already running keep their view until they restart."
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
-    toast(msg, ok ? "ok" : "bad");
+    if (r.errno === 0 && verb === "remove") {
+      toastUndo(msg, ok ? "ok" : "bad", function () { pubEdit("add", path, null); });
+    } else toast(msg, ok ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
     done(); refreshPublic(); refreshStatus();
@@ -413,7 +574,7 @@
       "t=${l%%\t*}; s=${l#*\t}; " +
       "[ \"$t\" = \"$s\" ] && continue; " +
       "printf '%s\\t%s\\t%s\\n' \"$t\" \"$s\" \"$([ -e \"$s\" ] && echo live || echo gone)\"; " +
-      "done < /data/adb/nomount/absorbed.list 2>/dev/null"
+      "done < /data/adb/nomount/absorbed.list 2>/dev/null", READ
     );
     const rows = (r.stdout || "").split("\n").map(x => x.trim()).filter(Boolean);
     // errno, not the row count. A read that failed outright yields zero rows too, and
@@ -422,7 +583,7 @@
     ABSORBED_N = r.errno === 0 ? rows.length : -1;
     paintModuleMetric();
     if (r.errno !== 0) {
-      box.innerHTML = '<div class="empty">Unknown: the absorbed list could not be read.</div>';
+      box.innerHTML = '<div class="empty">Unknown: the list of mounts taken over could not be read.</div>';
       return;
     }
     if (!rows.length) { box.innerHTML = ""; return; }
@@ -430,7 +591,7 @@
       const m = s.match(/\/data\/adb\/modules(?:_update)?\/([^/]+)/);
       return m ? m[1] : s;
     };
-    box.innerHTML = `<div class="blk-head">Already absorbed · ${rows.length}</div>` +
+    box.innerHTML = `<div class="blk-head">Taken over · ${rows.length}</div>` +
       rows.map(function (l) {
         const p = l.split("\t"), tgt = p[0] || "", src = p[1] || "", live = p[2] === "live";
         return `<div class="row abrow"><span class="ab-main">` +
@@ -438,7 +599,7 @@
                `<div class="ab-why">from ${esc(owner(src))}` +
                (live ? "" : " · module no longer installed") + `</div>` +
                `</span><span class="tag ${live ? "vfs" : "off"}">` +
-               (live ? "absorbed" : "stale entry") + `</span></div>`;
+               (live ? "taken over" : "stale entry") + `</span></div>`;
       }).join("");
   }
 
@@ -458,13 +619,13 @@
       $("mMod").textContent = "?";
       return;
     }
+    if (GUARD_TRIPPED === true) {
+      $("mMod").innerHTML = "0<small>paused · " + MOD_PLANNED + " planned</small>";
+      return;
+    }
     // Planned is not served: with the engine down or the Suite parked, nothing is.
     if (ENGINE_STATE && ENGINE_STATE !== "live") {
       $("mMod").innerHTML = "0<small>engine down · " + MOD_PLANNED + " planned</small>";
-      return;
-    }
-    if (GUARD_TRIPPED === true) {
-      $("mMod").innerHTML = "0<small>paused · " + MOD_PLANNED + " planned</small>";
       return;
     }
     // "0 unserved" is the strongest claim this page makes: the module set is
@@ -479,14 +640,14 @@
     // "plan" entirely. Keying on that rendered "coverage unchecked" on exactly
     // the fully-covered device the metric exists to praise -- the inverse of
     // this bug. See check.rs's `ran()`, which cannot tell clean from absent.
-    const measured = !!(CHECK && Array.isArray(CHECK.checks));
+    const measured = !!(CHECK && Array.isArray(CHECK.checks) && !otherBoot(CHECK));
     const unserved = measured
       ? CHECK.checks.filter(function (c) { return c.name === "module content not served"; }).length
       : -1;
     // the bare number needs its word, or "4 0 unserved" reads as two figures
     const rest = [];
-    if (ABSORBED_N > 0) rest.push(ABSORBED_N + " absorbed");
-    else if (ABSORBED_N < 0) rest.push("absorbed unknown");
+    if (ABSORBED_N > 0) rest.push(ABSORBED_N + " taken over");
+    else if (ABSORBED_N < 0) rest.push("taken over unknown");
     rest.push(unserved < 0 ? "coverage unchecked" : unserved + " unserved");
     $("mMod").innerHTML = MOD_SERVED +
       "<small>of " + MOD_PLANNED + " live · " + rest.join(" · ") + "</small>";
@@ -516,7 +677,7 @@
     const scanned = ABSORB_SCAN_N !== null;
     const n = scanned ? ABSORB_SCAN_N : absorbable(CHECK);
     if (n < 0) { chip.textContent = " - "; chip.className = "chip"; return; }
-    chip.textContent = n === 0 ? (ABSORBED_N > 0 ? "none left" : "none") : String(n);
+    chip.textContent = n === 0 ? "none" : String(n);
     chip.className = n > 0 ? "chip info" : scanned ? "chip ok" : "chip";
   }
 
@@ -529,7 +690,7 @@
     box.dataset.from = "scan";
     const lines = out.split("\n").map(x => x.trim()).filter(Boolean);
     if (!lines.length) {
-      box.innerHTML = '<div class="empty">No answer from absorb.</div>';
+      box.innerHTML = '<div class="empty">No answer from the scan.</div>';
     } else {
       if (r.errno === 0) {
         // Everything a real absorb would change. The "redundant" survey line names a mount
@@ -546,9 +707,10 @@
         [/^would drop redundant mount /, "info", "would unmount"],
         [/^would release the hide on /, "info", "would unhide"],
         [/^redundant /,               "vfs",  "already served"],
-        [/^would absorb /,            "info", "would absorb"],
+        [/^unused /,                  "off",  "not used"],
+        [/^would absorb /,            "info", "would take over"],
         [/^would empty /,             "info", "would empty"],
-        [/^nomount: LEAK /,           "info", "absorb cannot fix"],
+        [/^nomount: LEAK /,           "info", "cannot be taken over"],
         [/^nomount absorb: \d+ my_\* mount\(s\) deferred/, "info", "deferred to next boot"],
       ];
       const owner = (s) => {
@@ -563,7 +725,7 @@
             return `<div class="empty">${esc(l.replace(/^nomount absorb:\s*/, ""))}</div>`;
           return `<div class="empty">${esc(l)}</div>`;
         }
-        if (kind[2] === "absorb cannot fix" || kind[2] === "deferred to next boot")
+        if (kind[2] === "cannot be taken over" || kind[2] === "deferred to next boot")
           return `<div class="row abrow"><span class="ab-main">` +
                  `<div class="ab-why">` +
                  esc(l.replace(/^nomount: LEAK /, "").replace(/^nomount absorb: /, "")) +
@@ -588,14 +750,15 @@
 
   async function abAbsorb(btn) {
     // Only a Scan's zero is a reason to refuse; the cached report's is not.
-    if (ABSORB_SCAN_N === 0) { toast("Nothing to absorb (per the last Scan)", "ok"); return; }
+    if (ABSORB_SCAN_N === 0) { toast("Nothing to take over (per the last Scan)", "ok"); return; }
     if (!(await confirmAction(
-      "Absorb other modules' mounts?",
+      "Take over other modules' mounts?",
       "Each bind another module made is re-served as a Prism injection and then unmounted. " +
       "The files still reach apps; the mounts stop existing. Hook-framework binds are left alone. " +
-      "If something depended on the mount itself rather than its contents, reboot to restore it.",
-      "Absorb"))) return;
-    const done = busy(btn, "Absorbing...");
+      "If another module ships the same file, that module's file is used instead. " +
+      "To keep a module's mounts, choose Leave alone for it, then reboot.",
+      "Take over"))) return;
+    const done = busy(btn, "Taking over...");
     markDirty();
     const r = await nm("absorb");
     const out = ((r.stdout || "") + (r.stderr || "")).trim();
@@ -612,9 +775,9 @@
     toast(r.errno !== 0 ? failText(r)
           : deferred
             ? (absorbedNone
-                ? "Deferred: my_* mounts cannot be absorbed while Android is running"
-                : "Absorbed, with my_* mounts deferred")
-            : "Absorb complete",
+                ? "Deferred: my_* mounts cannot be taken over while Android is running"
+                : "Taken over, with my_* mounts deferred")
+            : absorbedNone ? "Nothing taken over · see output" : "Mounts taken over",
           r.errno === 0 ? "ok" : "bad");
     forgetAbsorbScan();
     forgetStealthProbe();
@@ -779,8 +942,8 @@
       "Every file your modules add outside my_* partitions disappears straight away and apps " +
       "see the stock ROM there; anything relying on an injected file may misbehave until you " +
       "put them back. my_* rules stay until the next boot, because those paths change only at " +
-      "boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at " +
-      "the next Absorb, and a reboot restores all of it." +
+      "boot. Nothing is uninstalled: Reload brings the rest back, mounts taken over come back at " +
+      "the next Take over, and a reboot restores all of it." +
       (n > 0 ? "\n\nThe " + n + " path" + (n === 1 ? "" : "s") + " you hid in Hiding → Hidden paths " +
                (n === 1 ? "becomes" : "become") + " visible to every app until you tap Reload."
        : n < 0 ? "\n\nAny path you hid in Hiding → Hidden paths becomes visible to every app " +
@@ -800,6 +963,104 @@
     done();
     refreshAll().catch(refreshFailed);
   }
+  async function pauseSuite(btn) {
+    if (!(await confirmAction("Pause NoMount?",
+      "After the next reboot NoMount serves nothing and hides nothing, so your hidden apps lose " +
+      "their protection. Until then everything works as usual. " +
+      "You can resume here at any time.", "Pause"))) return;
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("guard pause");
+    done();
+    toast(r.errno === 0 ? "Pauses at the next reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
+    await refreshGuard(); refreshIncident();
+    if (r.errno === 0) rebootDevice(null, "NoMount pauses at the next reboot.");
+  }
+  async function resumeSuite(btn) {
+    const done = busy(btn);
+    markDirty();
+    const r = await nm("guard resume");
+    const now = /no reboot needed/.test(r.stdout || "");
+    done();
+    toast(r.errno !== 0 ? failText(r) : now ? "Resumed. Nothing had stopped yet" : "Resumed · reboot to finish",
+          r.errno === 0 ? "ok" : "bad");
+    await refreshGuard(); refreshIncident();
+    if (r.errno === 0 && !now) rebootDevice(null, "NoMount is resumed. It comes back on at the next boot.");
+  }
+  // Why no module is offered, by the word `guard suspects` prints.
+  const NO_SUSPECT = {
+    "engine": "The phone stopped while the installer loaded the engine module, so no other module is named here.",
+    "crash": "The kernel crashed in the Suite's own engine, so no other module is named here.",
+    "no-good-boot": "No good boot is on record to compare with, so no module can be named.",
+    "suite": "The Suite itself changed since the last good boot, so no other module is named here.",
+    "kernel": "The kernel changed since the last good boot, so no module is named here.",
+    "nothing": "No module is new or updated since the last good boot.",
+    "off": "The modules that changed since the last good boot are already off or removed.",
+    "no-record": "There is no record of the failed boots, so no module can be named.",
+  };
+  let SUSPECTS = [];
+  // The modules that changed since the last good boot, each with a button to turn it off.
+  async function refreshSuspects() {
+    const r = await nm("guard suspects");
+    const box = $("gfix");
+    if (GUARD_TRIPPED !== true || GUARD_PAUSED === true) return;
+    const rows = (r.stdout || "").split("\n").map(function (l) { return l.split("\t"); });
+    SUSPECTS = rows.filter(function (f) { return f[0] === "suspect" && f.length >= 5; }).map(function (f) {
+      return { id: f[1], isNew: f[2] === "new", waiting: f[3] === "1", name: f.slice(4).join(" ") };
+    });
+    const none = (rows.filter(function (f) { return f[0] === "none"; })[0] || [])[1];
+    const note = function (t) { return '<p class="note">' + esc(t) + "</p>"; };
+    let h = "";
+    if (SUSPECTS.length) {
+      h = '<div class="blk-head">Changed since the last good boot</div>' +
+        note(SUSPECTS.length > 1
+          ? "One of these may be the cause. Which one cannot be told, so turn off one per try."
+          : "This may be the cause, but that is not certain.") +
+        (rows.some(function (f) { return f[0] === "android"; })
+          ? note("Android changed too, so it may also be the update.") : "") +
+        SUSPECTS.map(function (s, i) {
+          return '<div class="blk"><span class="bmid"><span class="bn">' + esc(s.name) + "</span>" +
+            '<span class="bs">' + (s.isNew ? "New" : "Updated") + (s.waiting ? " · another update is waiting" : "") +
+            '</span></span><button class="act u-btn-tight" data-act="turnOff" data-arg="' + i + '">Turn off</button></div>';
+        }).join("");
+    } else if (r.errno === 0 && NO_SUSPECT[none]) {
+      h = note(NO_SUSPECT[none]);
+    }
+    box.innerHTML = h;
+    box.classList.toggle("u-hide", !h);
+  }
+  // The next boot starts from a full count when the one-boot probation could not be written.
+  function backOn(what, r) {
+    return what + " The Suite comes back on at the next boot." +
+      (/Could not start the one-boot probation/.test(r.stdout || "")
+        ? " It then takes two failed boots, not one, to park it again." : "");
+  }
+  let TURNING = false;
+  async function turnOff(btn, i) {
+    const s = SUSPECTS[Number(i)];
+    if (!s || TURNING) return;
+    if (!(await confirmAction("Turn off " + s.name + "?",
+      "It may be the cause, but that is not certain. The module is turned off and the Suite comes back " +
+      "at the next boot. If that boot fails, the Suite parks again. To turn the module on again, use " +
+      "the module list in your root manager." +
+      (s.waiting ? " Its waiting update is installed too, but stays off." : ""),
+      "Turn off"))) return;
+    const done = busy(btn, "Turning off...");
+    TURNING = true;
+    markDirty();
+    const r = await nm("guard rearm --turn-off " + shq(s.id));
+    TURNING = false;
+    done();
+    if (r.errno !== 0) {
+      toast("Could not turn the module off. " +
+            ((r.stderr || "").trim().split("\n")[0].replace(/^Error: /, "") || "the change was refused"), "bad");
+    } else {
+      toast("Module turned off · reboot to finish", "ok");
+    }
+    RULES = null;
+    refreshGuard(); refreshIncident();
+    if (r.errno === 0) rebootDevice(null, backOn("The module is off.", r));
+  }
   async function rearm(btn) {
     if (!(await confirmAction(
       "Re-arm the bootloop guard?",
@@ -817,7 +1078,7 @@
     if (r.errno === 0) {
       toast("Guard re-armed · reboot to finish", "ok");
       btn.disabled = false; refreshGuard(); refreshIncident();
-      rebootDevice(null, "The guard is re-armed. The Suite comes back on at the next boot.");
+      rebootDevice(null, backOn("The guard is re-armed.", r));
       return;
     } else {
       toast("Could not re-arm the guard; it is still parked. " +

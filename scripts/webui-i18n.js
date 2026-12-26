@@ -239,10 +239,14 @@ for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWit
 
 // ---- 3. templated strings, one instance each --------------------------------------------------
 const SAMPLES = [
+  'Turn off Example Fonts?',
+  'New · another update is waiting',
+  'Could not turn the module off. x',
   '3 apps match · type to filter',
   '12 apps · type to filter',
   'Hidden apps · 2 of 3 · 1 to apply',
   'Hidden apps · 3',
+  'Left out: boot.log, dmesg-nomount.txt',
   'active · via *.duckdetector · uid 10213',
   'saved · tap Apply · uid 10388',
   'active · not saved · uid 10402',
@@ -255,16 +259,26 @@ const SAMPLES = [
   'Hide from com.example.bank?',
   'Hide all 3',
   'com.example.bank is hidden',
+  'Shown until reboot · 1',
+  'com.example.bank is shown until reboot',
+  'Show your modules to com.example.bank until reboot?',
+  'Use this to test whether hiding is what breaks the app. It sees everything the Suite serves until the phone restarts or you tap Hide again. Not for a banking app: it can remember what it saw. KernelSU still unmounts modules for this app. These share its app ID and are shown too: com.a, com.b',
+  'Use this to test whether hiding is what breaks the app. It sees everything the Suite serves until the phone restarts or you tap Hide again. Not for a banking app: it can remember what it saw. Which other apps share its app ID could not be checked. They are shown too.',
+  'shown until reboot · uid 10388',
   '3 apps are hidden',
   "Each one is added to your hide list, the same as Hide from app. They see the stock ROM, so your module changes don't apply inside them. com.a com.b",
   "They now see the stock ROM, so your module changes don't apply inside them. Any that are open keep what they already saw until they restart. com.a com.b",
-  'Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, absorbed rules come back at the next Absorb, and a reboot restores all of it. The 2 paths you hid in Hiding → Hidden paths become visible to every app until you tap Reload.',
+  'Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, mounts taken over come back at the next Take over, and a reboot restores all of it.',
+  'Every file your modules add outside my_* partitions disappears straight away and apps see the stock ROM there; anything relying on an injected file may misbehave until you put them back. my_* rules stay until the next boot, because those paths change only at boot. Nothing is uninstalled: Reload brings the rest back, mounts taken over come back at the next Take over, and a reboot restores all of it. The 2 paths you hid in Hiding → Hidden paths become visible to every app until you tap Reload.',
   '2 findings · open Checks',
   'no rules: 4 planned file(s) unserved, press Reload',
   'Needs action · FAIL',
   'Check this · WARN',
   '2 hidden, 1 failed',
   '3 app(s) hidden',
+  'The hide run did not finish: 2 hidden, 1 not',
+  'engine 1.36.14, this Suite has 1.36.15',
+  'engine v36 · 1.36.14 · in kernel',
 ];
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 
