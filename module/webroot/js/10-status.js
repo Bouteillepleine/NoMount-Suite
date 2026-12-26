@@ -283,7 +283,7 @@
   }
 
   async function refreshDevice() {
-    const r = await exec('echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|$(getprop ro.product.model)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(uname -r)"');
+    const r = await exec('echo "$(getprop ro.product.marketname)|$(getprop ro.product.manufacturer)|$(getprop ro.product.model)|$(getprop ro.build.version.release)|$(getprop ro.build.version.sdk)|$(uname -r)"', READ);
     const p = (r.stdout || "").trim().split("|");
     const name = (p[0] && p[0].trim()) ? p[0] : (((p[1] ? p[1] + " " : "")) + (p[2] || " - "));
     $("dModel").textContent = name || " - ";
@@ -314,7 +314,7 @@
         'q fp "getprop ro.build.fingerprint"; ' +
         'q se "getenforce"; ' +
         'q bootid "cat /proc/sys/kernel/random/boot_id"; ' +
-        'echo "done=1";'
+        'echo "done=1";', READ
       );
       const kv = {};
       r.stdout.split("\n").forEach((l) => { const i = l.indexOf("="); if (i > 0) kv[l.slice(0, i)] = l.slice(i + 1).trim(); });
@@ -494,20 +494,20 @@
 
   async function refreshGuard() {
     const cr = await exec(
-      "if [ -e /data/adb/nomount/bootcount ]; then cat /data/adb/nomount/bootcount; else echo 0; fi"
+      "if [ -e /data/adb/nomount/bootcount ]; then cat /data/adb/nomount/bootcount; else echo 0; fi", READ
     );
     const dr = await exec("D=/data/adb/nomount/disabled; [ -e $D ] || { [ -e /data/adb/nomount/pause-next ] && echo next || echo 0; exit 0; }; " +
-      "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1");
+      "/system/bin/grep -q '^paused' $D 2>/dev/null && echo paused || echo 1", READ);
     // Armed is lib.sh's nm_guard_armed: guard.ts names this boot. No `disabled` alone also
     // reads that way on a boot whose counter could not be written, which injected nothing.
     const ar = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       '[ -z "$b" ] || [ "$(/system/bin/cat /data/adb/nomount/guard.ts 2>/dev/null)" = "$b" ] ' +
-      "&& echo 1 || echo 0");
+      "&& echo 1 || echo 0", READ);
     // probation holds the boot_id of the boot that re-armed it.
     const pr = await exec('b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); ' +
       "N=/data/adb/nomount; p=$(/system/bin/cat $N/probation 2>/dev/null); " +
       'echo "$([ -e $N/probation ] && echo 1 || echo 0)' +
-      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"');
+      '$([ -n "$b" ] && [ "$p" = "$b" ] && echo 1 || echo 0)"', READ);
     const pf = pr.errno === 0 ? pr.stdout.trim() : "00";
     const onProbation = pf[0] === "1", rearmedNow = pf[1] === "1";
     $("greboot").classList.add("u-hide");

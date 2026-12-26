@@ -65,7 +65,10 @@
   }
   window.addEventListener("resize", function () { movePill(false); });
 
+  const TAB_Y = {};
   function showTab(name, btn) {
+    const was = document.querySelector(".tab.on");
+    if (was) TAB_Y[was.id] = window.scrollY;
     document.querySelectorAll(".tab").forEach(function (t) { t.classList.remove("on"); });
     var pane = document.getElementById("tab-" + name);
     if (pane) pane.classList.add("on");
@@ -85,7 +88,9 @@
     try {
       if (document.getElementById("nb-" + name)) sessionStorage.setItem("nm_tab", name);
     } catch (e) {}
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // The tab in view again goes to its top; another opens where it was left.
+    const same = !!was && was === pane;
+    window.scrollTo({ top: same || !pane ? 0 : TAB_Y[pane.id] || 0, behavior: same ? "smooth" : "instant" });
   }
 
   // Arrow keys move between tabs, as a tablist does; Home and End jump to the ends.
@@ -105,13 +110,11 @@
   function openDetail(el) {
     showTab("diag", document.getElementById("nb-diag"));
     // From the incident banner: open the record it is about, not just the tab.
-    if (el && el.closest && el.closest("#incwarn")) {
-      expandCard("incidentcard");
-      const card = $("incidentcard");
-      if (card) setTimeout(function () { card.scrollIntoView({ behavior: "smooth" }); }, 150);
-      return;
-    }
-    expandCard("cardChecks");
+    const inc = !!(el && el.closest && el.closest("#incwarn"));
+    const card = $(inc ? "incidentcard" : "cardChecks");
+    expandCard(card.id);
+    setTimeout(function () { card.scrollIntoView({ behavior: "smooth" }); }, 150);
+    if (inc) return;
     if (!CHECK && !CHECK_RUNNING) runCheck(null);
   }
 

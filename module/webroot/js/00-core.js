@@ -40,11 +40,140 @@
     return "{ _rc=$( { { { { (\n" + cmd + "\n); echo $? >&3; } | " + esc + " >&4; } 2>&1 | " + esc +
            " >&5; } 3>&1 4>&6 5>&7; } ); } 6>&1 7>&2; ( exit ${_rc:-1} )";
   }
+  // KSU.exec holds this page's thread until the command ends on some managers (ReSukiSU,
+  // KernelSU Next). KSU.spawn does not, but a manager may stop it when the page closes, so only
+  // commands marked READ use it, several to a root shell. All commands share one queue: one at a
+  // time, in the order asked. Output comes as base64, as it is handed back inside a script.
+  const READ = { read: true };
+  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write)$/;
+  const SPAWN_MAX = 8;
+  const SPAWN_PROBE_MS = 5000;
+  let SPAWNS = null;
+  let spawnQueue = [], spawnBusy = false;
+  async function hostSpawns() {
+    if (!KSU || typeof KSU.spawn !== "function" || typeof TextDecoder !== "function") return false;
+    const word = "%41%22\"\u00e9";
+    const job = { cmd: "echo '" + word + "'; echo; printf '%70000s' z; echo no >&2; exit 3" };
+    await spawnBatch([job], SPAWN_PROBE_MS);
+    const r = job.result;
+    return r.errno === 3 && r.stdout === word + "\n\n" + "z".padStart(70000) && r.stderr.trim() === "no";
+  }
+  function fromB64(s) {
+    const b = atob(s);
+    const u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return new TextDecoder().decode(u);
+  }
+  // Per command, all in base64: one line of stderr that ends in the exit code, "=" with the
+  // command's number and the length of its stdout, the stdout, "~" with the number again. What
+  // does not add up is an error, not an empty answer or another command's.
+  function spawnScript(cmds) {
+    return "{ " + cmds.map(function (cmd, i) {
+      return "_o=$( { { (\n" + cmd + "\n) 3>&- 4>&- </dev/null; echo \" $?\" >&2; echo .; } 2>&1 >&4 | " +
+             "/system/bin/base64 -w 0 >&3; } 4>&1 | /system/bin/base64 -w 60000 ); " +
+             "echo; echo \"=" + i + " ${#_o}\"; echo \"$_o\"; echo \"~" + i + "\"; ";
+    }).join("") + "} 3>&1";
+  }
+  // Takes what a manager still sends once a batch is done.
+  const SPAWN_DONE = { emit: function () {} };
+  SPAWN_DONE.stdout = SPAWN_DONE.stderr = SPAWN_DONE;
+  function spawnBatch(jobs, ms) {
+    return new Promise(function (resolve) {
+      const name = "__nmcb" + (execId++);
+      let at = 0, rows = [], head = null, timer = 0, gone = false;
+      const settle = function (r) {
+        const j = jobs[at++];
+        rows = [];
+        head = null;
+        j.result = r;
+        if (j.done) j.done(r);
+      };
+      const end = function (why) {
+        clearTimeout(timer);
+        window[name] = SPAWN_DONE;
+        while (at < jobs.length) settle({ errno: -1, stdout: "", stderr: why });
+        resolve();
+      };
+      const arm = function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          end("timed out after " + (ms / 1000) +
+              "s. It may still be running; reopen this pane to see the result");
+        }, ms);
+      };
+      const line = function (l) {
+        l = String(l).trim();
+        if (at >= jobs.length || !l) return;
+        const mark = l.match(/^([=~])(\d+)(?: (\d+))?$/);
+        if (!mark) { rows.push(l); return; }
+        const n = Number(mark[2]);
+        if (n < at || n >= jobs.length) return;
+        const err = rows.pop();
+        while (at < n) settle({ errno: -1, stdout: "", stderr: "its result was lost" });
+        if (mark[1] === "=") { head = { err: err, len: Number(mark[3]) }; rows = []; return; }
+        if (err !== undefined) rows.push(err);
+        let r;
+        try {
+          const out = rows.join("\n");
+          if (!head || head.len !== out.length) throw new Error("cut short");
+          const m = fromB64(head.err).match(/^([^]*) (\d+)\n$/);
+          const o = fromB64(rows.join(""));
+          if (!o.endsWith(".\n")) throw new Error("cut short");
+          r = { errno: Number(m[2]), stdout: o.slice(0, -2).replace(/\n+$/, ""),
+                stderr: m[1].replace(/\n+$/, "") };
+        } catch (e) { r = { errno: -1, stdout: "", stderr: "unreadable result: " + e }; }
+        settle(r);
+        // All answered: done, even if the manager never says the shell has ended.
+        if (at >= jobs.length) end("");
+        else if (!gone) arm();
+      };
+      window[name] = {
+        stdout: { emit: function (ev, d) { String(d).split("\n").forEach(line); } },
+        stderr: { emit: function () {} },
+        emit: function (ev) {
+          if (ev !== "exit" || gone) return;
+          gone = true;
+          const why = "the root manager ran the command but did not return its result";
+          clearTimeout(timer);
+          // Output still on its way gets a moment.
+          timer = setTimeout(function () { end(why); }, 1000);
+        },
+      };
+      arm();
+      try { KSU.spawn(spawnScript(jobs.map(function (j) { return j.cmd; })), "[]", "{}", name); }
+      catch (e) { end(String(e)); }
+    });
+  }
+  async function spawnRun() {
+    if (spawnBusy) return;
+    spawnBusy = true;
+    // What is asked in the same turn shares a shell.
+    await null;
+    while (spawnQueue.length) {
+      if (!spawnQueue[0].read) {
+        const j = spawnQueue.shift();
+        j.done(await execHost(j.cmd));
+        continue;
+      }
+      let n = 1;
+      while (n < SPAWN_MAX && n < spawnQueue.length && spawnQueue[n].read) n++;
+      await spawnBatch(spawnQueue.splice(0, n), EXEC_TIMEOUT_MS);
+    }
+    spawnBusy = false;
+  }
   async function exec(cmd, opts = {}) {
+    if (!SPAWNS) SPAWNS = hostSpawns();
+    if (!(await SPAWNS)) return execHost(cmd);
+    return new Promise(function (resolve) {
+      spawnQueue.push({ cmd: cmd, read: !!opts.read, done: resolve });
+      spawnRun();
+    });
+  }
+  async function execHost(cmd) {
     if (!HOST_DECODES) HOST_DECODES = hostDecodes();
     // A subshell: KernelSU Next runs commands in one lasting shell, where a bare `exit` ends it
     // and the result is lost.
-    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : "(\n" + cmd + "\n)", opts);
+    return execRaw((await HOST_DECODES) ? percentSafe(cmd) : "(\n" + cmd + "\n)", {});
   }
   function execRaw(cmd, opts) {
     return new Promise((resolve) => {
@@ -84,13 +213,13 @@
   let NMBIN = null;
   async function bin() {
     if (NMBIN) return NMBIN;
-    const abi = (await exec("getprop ro.product.cpu.abi")).stdout.trim() || "arm64-v8a";
+    const abi = (await exec("getprop ro.product.cpu.abi", READ)).stdout.trim() || "arm64-v8a";
     NMBIN = `/data/adb/modules/meta-nomount/bin/${abi}/nomount`;
     return NMBIN;
   }
   async function nmc() { return (await bin()).replace(/nomount$/, "nm"); }
   async function engineVersion() {
-    const r = await exec(shq(await nmc()) + " v 2>/dev/null");
+    const r = await exec(shq(await nmc()) + " v 2>/dev/null", READ);
     const t = (r.stdout || "").trim().split(/\s+/);
     return /^\d+$/.test(t[0]) ? { proto: t[0], build: t[1] || "" } : null;
   }
@@ -101,7 +230,7 @@
   function planByModule(force) {
     if (PLAN_BY_MODULE && !force) return PLAN_BY_MODULE;
     PLAN_BY_MODULE = (async function () {
-      const r = await exec(shq(await bin()) + " plan 2>/dev/null");
+      const r = await exec(shq(await bin()) + " plan 2>/dev/null", READ);
       if (r.errno !== 0) { PLAN_BY_MODULE = null; return null; }
       const modules = {};
       let total = 0;
@@ -130,6 +259,7 @@
   async function nm(args) {
     const b = await bin();
     const nmClient = b.replace(/nomount$/, "nm");
+    if (NM_READ.test(args)) return exec(`NM_BIN=${shq(nmClient)} ${shq(b)} ${args}`, READ);
     return exec(`NM_BIN=${shq(nmClient)} ${shq(b)} ${args}`);
   }
 
@@ -277,7 +407,7 @@
     if (ZIP_VARIANT) return ZIP_VARIANT;
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; " +
                          "[ -d /data/adb/modules/meta-nomount/lkm ]; " +
-                         "case $? in 0) echo lkm ;; 1) echo lite ;; esac");
+                         "case $? in 0) echo lkm ;; 1) echo lite ;; esac", READ);
     if (r.errno === 0 && /^(lkm|lite)$/.test(r.stdout.trim())) ZIP_VARIANT = r.stdout.trim();
     return ZIP_VARIANT;
   }

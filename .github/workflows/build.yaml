@@ -140,6 +140,9 @@ jobs:
       - name: WebUI load order
         run: node scripts/webui-loadorder.js
 
+      - name: WebUI commands
+        run: node scripts/webui-exec.js
+
       - name: WebUI translation coverage
         run: node scripts/webui-i18n.js
 

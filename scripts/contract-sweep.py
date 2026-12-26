@@ -541,6 +541,8 @@ def _quoting_findings():
             if re.search(r"\bfunction\s+$", src[:m.start(1)]):
                 continue
             arg = _call_args(src, m.end() - 1)
+            # exec(cmd, READ): the mark is an option, not part of the command.
+            arg = re.sub(r",\s*READ\s*$", "", arg)
             line = src.count("\n", 0, m.start()) + 1
             checked += 1
             for expr in [e for part in _template_parts(arg) for e in INTERP.findall(part)]:

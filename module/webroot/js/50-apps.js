@@ -357,7 +357,7 @@
   });
   // Other packages with this app's ID: a pause shows the modules' files to them too.
   async function sameAppId(pkg) {
-    const r = await exec("pm list packages -U 2>/dev/null");
+    const r = await exec("pm list packages -U 2>/dev/null", READ);
     const id = {};
     (r.stdout || "").split("\n").forEach(function (l) {
       const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
@@ -441,7 +441,7 @@
   function isNewApp(p) { return NEW_APPS.has(p.name) && !HIDE_IDS.has(Number(p.uid) % 100000); }
   async function loadPkgList() {
     if (_pkgsLoaded) return;
-    const r = await exec("pm list packages -3 -U 2>/dev/null | sort");
+    const r = await exec("pm list packages -3 -U 2>/dev/null | sort", READ);
     _pkgs = (r.stdout || "").split("\n").map(function (l) {
       const m = l.match(/^package:(\S+)\s+uid:(\d+)/);
       return m ? { name: m[1], uid: m[2] } : null;
@@ -453,11 +453,32 @@
   function sortPkgs() {
     _pkgs.sort(function (a, b) { return (LABELS[a.name] || a.name).localeCompare(LABELS[b.name] || b.name); });
   }
-  function pkgHide() { const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
+  // The list is drawn a part at a time: a phone can have hundreds of apps.
+  const PKG_STEP = 40;
+  let _pkgRest = [], _pkgT = 0;
+  function pkgRow(p) {
+    return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+           appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
+           (isNewApp(p) ? '<span class="pnew">New</span>' : '') +
+           '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
+  }
+  function pkgMore() {
+    const d = $("pkgdd");
+    if (!_pkgRest.length) return;
+    const t = document.createElement("div");
+    t.innerHTML = _pkgRest.splice(0, PKG_STEP).map(pkgRow).join("");
+    watchIcons(t);
+    d.append(...t.childNodes);
+  }
+  $("pkgdd").addEventListener("scroll", function () {
+    if (this.scrollTop + this.clientHeight * 2 >= this.scrollHeight) pkgMore();
+  }, { passive: true });
+  function pkgType() { _pkgSel = -1; clearTimeout(_pkgT); _pkgT = setTimeout(pkgFilter, 120); }
+  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
   function pkgBlur() { setTimeout(pkgHide, 130); }
   function pkgFilter() {
     const q = ($("uid").value || "").trim().toLowerCase();
-    const d = $("pkgdd"); _pkgSel = -1;
+    const d = $("pkgdd"); _pkgSel = -1; _pkgRest = []; clearTimeout(_pkgT); _pkgT = 0;
     if (!_pkgs.length) { pkgHide(); return; }
     const matches = q
       ? _pkgs.filter(function (p) { return p.name.toLowerCase().indexOf(q) !== -1 ||
@@ -469,18 +490,17 @@
     if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
-    d.innerHTML = head + fresh.concat(matches.filter(function (p) { return fresh.indexOf(p) < 0; })).map(function (p) {
-      return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
-             appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
-             (fresh.indexOf(p) >= 0 ? '<span class="pnew">New</span>' : '') +
-             '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
-    }).join("");
-    watchIcons(d);
+    d.innerHTML = head;
+    _pkgRest = fresh.concat(matches.filter(function (p) { return !isNewApp(p); }));
+    pkgMore();
+    d.scrollTop = 0;
     d.classList.add("show");
   }
   function pkgPick(el) { $("uid").value = el.getAttribute("data-nm"); pkgHide(); }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
+    if (_pkgT && /^(Arrow(Down|Up)|Enter)$/.test(e.key)) pkgFilter();
+    if (e.key === "ArrowDown" && _pkgSel + 1 >= d.querySelectorAll(".opt").length) pkgMore();
     const opts = d.querySelectorAll(".opt");
     if (e.key === "Escape") { pkgHide(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -732,7 +752,7 @@
   }
   async function uidScan(btn) {
     const done = busy(btn, "Scanning...");
-    const r = await exec("sh /data/adb/modules/meta-nomount/uidscan.sh");
+    const r = await exec("sh /data/adb/modules/meta-nomount/uidscan.sh", READ);
     if (r.errno !== 0) {
       done();
       toast("Scan did not run: " +
