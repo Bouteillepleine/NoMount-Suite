@@ -9,31 +9,63 @@
   function loadLabels(pkgs) {
     const want = pkgs.filter(function (p) { return PKG_RE.test(p) && !(p in LABELS); });
     if (!want.length || !KSU || typeof KSU.getPackagesInfo !== "function") return;
+    let known = false;
     try {
       JSON.parse(KSU.getPackagesInfo(JSON.stringify(want))).forEach(function (a) {
+        if (a && !a.error && a.packageName) known = true;
         const l = String((a && !a.error && a.appLabel) || "")
           .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ")
           .replace(/\s+/g, " ").trim().slice(0, 60);
         if (l && l !== a.packageName) LABELS[a.packageName] = l;
       });
     } catch (e) {}
-    if (!Object.keys(LABELS).length) retryLabels(want);
+    if (NAMED) return;
+    want.forEach(function (p) { NO_LABEL.add(p); });
+    if (known) namesCame();
+    else retryLabels();
   }
-  // KernelSU Next loads its app list after the page opens and knows no name until then.
+  // KernelSU Next loads its app list after the page opens: until then it knows no name and every
+  // icon fails. Asked again more and more slowly for two minutes, and anew when the page comes back.
   const NO_LABEL = new Set();
-  let _labelT = 0, _labelTries = 0;
-  function retryLabels(pkgs) {
-    pkgs.forEach(function (p) { NO_LABEL.add(p); });
-    if (_labelT || _labelTries >= 15) return;
+  let NAMED = false, _labelT = 0, _labelTries = 0;
+  function labelWait(n) { return n < 5 ? 1000 : n < 10 ? 3000 : n < 30 ? 5000 : 0; }
+  function retryLabels() {
+    if (_labelT || document.hidden) return;
+    const ms = labelWait(_labelTries);
+    $("nonames").hidden = !!ms;
+    if (!ms) return;
     _labelTries++;
     _labelT = setTimeout(function () {
       _labelT = 0;
       loadLabels([...NO_LABEL]);
-      if (!Object.keys(LABELS).length) return;
-      sortPkgs();
-      refreshBlocked();
-      if (US.size) usRender();
-    }, 1000);
+    }, ms);
+  }
+  document.addEventListener("visibilitychange", function () {
+    clearTimeout(_labelT);
+    _labelT = 0;
+    if (document.hidden || NAMED || !NO_LABEL.size) return;
+    _labelTries = 0;
+    loadLabels([...NO_LABEL]);
+  });
+  // Fills the rows in place: a redraw would move a list that is open or being typed in.
+  function namesCame() {
+    NAMED = true;
+    clearTimeout(_labelT);
+    $("nonames").hidden = true;
+    loadLabels([...NO_LABEL]);
+    sortPkgs();
+    NO_ICON.clear();
+    document.querySelectorAll(".ai[data-ic]").forEach(function (b) {
+      const pkg = b.getAttribute("data-ic"), row = b.parentElement;
+      const name = LABELS[pkg] && row.querySelector(".bn, .pn, .usn");
+      if (!name) return;
+      name.innerHTML = appName(pkg);
+      if (row.hasAttribute("aria-label")) row.setAttribute("aria-label", LABELS[pkg] + " " + pkg);
+    });
+    watchIcons(document);
+    // A search from before the names may have found nothing.
+    const d = $("pkgdd");
+    if (d.classList.contains("show") && !d.querySelector(".opt")) pkgFilter();
   }
   function appName(pkg) {
     const l = LABELS[pkg];
@@ -48,10 +80,10 @@
   function loadIcon(box) {
     const pkg = box.getAttribute("data-ic") || "";
     if (!PKG_RE.test(pkg) || NO_ICON.has(pkg)) return;
-    const img = new Image();
+    const img = new Image(), early = !NAMED;
     img.alt = "";
     img.addEventListener("load", function () { box.replaceChildren(img); });
-    img.addEventListener("error", function () { NO_ICON.add(pkg); });
+    img.addEventListener("error", function () { if (!early || !NAMED) NO_ICON.add(pkg); });
     img.src = "ksu://icon/" + pkg;
   }
   const ICON_SEEN = !KSU || typeof IntersectionObserver !== "function" ? null
@@ -63,7 +95,7 @@
         });
       });
   function watchIcons(root) {
-    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]").forEach(function (b) { ICON_SEEN.observe(b); });
+    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]:empty").forEach(function (b) { ICON_SEEN.observe(b); });
   }
   // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
   // "already hidden" counts when an earlier line of the same run hid that appid (a shared uid),
@@ -237,7 +269,9 @@
     const diag = raw.filter(l => l.indexOf("\t") === -1 && l !== SENTINEL);
     const none = !lines.length && !diag.length;
     const uc = $("uidchip");
-    loadLabels(lines.map(function (l) { return l.split("\t")[0].trim(); }));
+    // One that is not installed has no name to wait for.
+    loadLabels(lines.filter(function (l) { return !/\tnot installed/.test(l); })
+      .map(function (l) { return l.split("\t")[0].trim(); }));
     HIDE_NAMES = new Set(lines.map(function (l) { return l.split("\t")[0].trim(); }));
     HIDE_IDS = new Set(lines.map(function (l) { return (l.match(/\buid (\d+)/) || [])[1]; })
       .filter(Boolean).map(function (u) { return Number(u) % 100000; }));

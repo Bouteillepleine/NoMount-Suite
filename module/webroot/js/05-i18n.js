@@ -481,6 +481,7 @@
     "No rules active.": "没有生效的规则。",
     "(no match)": "（无匹配）",
     "Could not check for a saved baseline, nothing was changed": "无法检查是否已有保存的基准，未做任何更改",
+    "App names and icons have not loaded. Close this page and open it again.": "应用名称和图标尚未加载。请关闭此页面后重新打开。",
     "Unknown: the list could not be read.": "未知：无法读取列表。",
     "managed automatically; it goes when the module that asked for it goes": "自动管理；请求它的模块移除时它也随之移除",
     "from a module": "来自模块",
