@@ -66,6 +66,10 @@ CPP_DIRECTIVE = re.compile(
     r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif|define|undef|include|error|warning|pragma|line)\b")
 
 
+# A block comment's own lines are "* text": `*name = x` is a write through a pointer.
+C_COMMENT = re.compile(r"//|/\*|\*(\s|/|$)")
+
+
 def is_comment(path, line):
     """A comment in that file's own language, so a case change on it is not code.
 
@@ -77,9 +81,9 @@ def is_comment(path, line):
     base = path.rsplit("/", 1)[-1]
     ext = "." + base.rsplit(".", 1)[-1] if "." in base else ""
     if ext in (".c", ".h", ".patch"):
-        return not CPP_DIRECTIVE.match(line) and s.startswith(("//", "/*", "*"))
+        return not CPP_DIRECTIVE.match(line) and bool(C_COMMENT.match(s))
     if ext in (".rs", ".js"):
-        return s.startswith(("//", "/*", "*"))
+        return bool(C_COMMENT.match(s))
     if ext == ".css":
         return s.startswith(("/*", "*"))
     if ext in (".sh", ".py", ".toml", ".yml", ".yaml") or base == "module.prop":

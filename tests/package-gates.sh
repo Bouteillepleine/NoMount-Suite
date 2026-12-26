@@ -99,6 +99,9 @@ check "a minor of 100 does not fit versionCode" "$(refused 'does not fit the ver
 echo "what the zips carry"
 fresh; rm -f "$R/module/lkm/nomount-android17-6.18-6.ko"
 check "eight engine modules is fatal" "$(refused 'carries 8 engine module(s), expected 9' --version v1.3.221)" "1"
+fresh; mv "$R/module/lkm/nomount-android17-6.18-6.ko" "$R/module/lkm/nomount-android17-6.18.ko"
+check "nine with one under another name is fatal" "$(refused 'has no nomount-android17-6.18-6.ko' --version v1.3.221)" "1"
+rm -f "$R/module/lkm/nomount-android17-6.18.ko"
 fresh; for k in $KMIS; do rm -f "$R/module/lkm/nomount-$k.ko"; done
 check "none is fatal" "$(refused 'carries NO engine modules' --version v1.3.221)" "1"
 fresh

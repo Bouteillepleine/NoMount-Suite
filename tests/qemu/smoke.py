@@ -311,8 +311,7 @@ def verdict(args, lines, timed_out):
         if "FAIL" in seen[name] or "XPASS" in seen[name]:
             problems.append("%s: %s" % (name, seen[name]))
     if begin is not None:
-        stop = end if end is not None else len(lines)
-        for l in lines[begin:stop + 1]:
+        for l in lines[begin:]:
             if "NMSMOKE" not in l and SPLAT.search(l):
                 problems.append("kernel log after BEGIN: %s" % l.strip())
     printed = set()

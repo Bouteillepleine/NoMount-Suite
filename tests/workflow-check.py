@@ -160,6 +160,10 @@ def wiring(wfs):
     with open(os.path.join(ROOT, "scripts", "package.sh"), encoding="utf-8") as f:
         if "NM_LKM_EXPECT:-%d}" % ships not in f.read():
             bad("scripts/package.sh does not expect the %d modules kmi-modules ships" % ships)
+        f.seek(0)
+        names = re.search(r'^LKM_NAMES="([^"]*)"', f.read(), re.M)
+        if not names or set(names.group(1).split()) != {mod(r) for r in rows("kmi-modules") if r.get("ship")}:
+            bad("scripts/package.sh LKM_NAMES is not the set of modules kmi-modules ships")
 
     sm = job(wfs, "hookless-matrix.yml", "smoke")
     if (sm.get("outputs") or {}).get("verdict") != "${{ steps.smoke.outputs.verdict }}":
@@ -167,7 +171,7 @@ def wiring(wfs):
 
     pub = job(wfs, "release.yml", "publish")
     needs = pub.get("needs") or []
-    for n in ("build", "engine"):
+    for n in ("build", "engine", "label"):
         if n not in needs:
             bad("release.yml publish does not need %s" % n)
     env = {}
@@ -181,6 +185,10 @@ def wiring(wfs):
     for want in ('[ "$SMOKE" = passed ] ||', '[ "$LKM_SMOKE" = passed ] ||'):
         if not any(l.startswith(want) for l in lines):
             bad("release.yml publish no longer runs `%s`" % want)
+
+    gate = 'sh scripts/engine-label-gate.sh "$TAG"'
+    if gate not in run_lines(job(wfs, "release.yml", "label")):
+        bad("release.yml label no longer runs `%s`" % gate)
 
     for trig in ("push", "pull_request"):
         ign = ((on.get(trig) or {}).get("paths-ignore") or [])
