@@ -4,15 +4,33 @@
 > part it changes, which says what you need to get it:
 >
 > - `[Suite]`, `[WebUI]`: this module. Install the update.
-> - `[LKM]`: the engine module in the `01_` zip. Install the `01_` update.
-> - `[engine]`: the engine. If the `01_` zip loads its engine module on your kernel,
->   the update brings it. If NoMount is built into your kernel (`CONFIG_NOMOUNT=y`),
->   with either zip, you need a kernel built from the matching `hookless/` source.
+> - `[LKM]`: the engine module the zip carries. Install the update.
+> - `[engine]`: the engine. If the zip loads its engine module on your kernel, the
+>   update brings it. If NoMount is built into your kernel (`CONFIG_NOMOUNT=y`), you
+>   need a kernel built from the matching `hookless/` source.
 >
 > A release heading names the engine build its `[engine]` lines need, e.g.
 > `engine v36 · 1.36.12`. The WebUI header shows yours. The Suite runs on an older
 > engine, and `nomount check` names anything that needs a newer one. Release dates
 > are on the [releases page](https://github.com/Bouteillepleine/NoMount-Suite/releases).
+
+## v1.4.0 · engine v36 · 1.36.17 ([engine]: rebuilt kernel or the zip's engine module)
+
+- [Suite] one zip for every kernel: it uses NoMount built into the kernel, or loads its own engine module
+- [Suite] bootloop guard names the modules that changed and can turn one off
+- [Suite] your choice for each module: serve it, leave its mounts alone, or don't serve it
+- [Suite] files other modules mount are taken over more reliably, also after a soft reboot
+- [Suite] show a hidden app everything until reboot, to test whether hiding breaks it
+- [Suite] check is more accurate, and warns when the kernel's engine is older than the Suite
+- [WebUI] much smoother: opens without the freeze, long app lists scroll well, swipe between tabs
+- [WebUI] app names and icons, new apps marked, Undo, simpler wording
+- [WebUI] fix buttons on findings, always-visible list, reboot banner
+- [WebUI] backup and restore, and a problem report with private data removed
+- [engine] folders, removed files and cached opens answer like stock; correct permissions when a folder replaces a file
+- [engine] fonts a module replaces stay visible to hidden apps, so their text looks right
+- [engine] one app looking first no longer changes what others see on overlay partitions
+- [LKM] 6.18 crash at load fixed, with a module for each 6.18 kernel generation
+- [LKM] faster hooks, on by default; more hidden paths and mounts answer like missing ones
 
 ## v1.3.222 — engine v36 · 1.36.14 ([engine]: rebuilt kernel or the 01_ zip)
 
