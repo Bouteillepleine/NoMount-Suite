@@ -1,0 +1,75 @@
+NoMount: FIONREAD reports the size of the file this open serves (5.10-6.18: do_vfs_ioctl).
+
+FIONREAD answers i_size_read(file_inode(filp)) before any file operation runs. An engine
+inode is shared by every caller, and a caller the rule does not serve reads the STOCK file
+through it, so it was told the module file's size (a hidden app: hosts 56 bytes by fstat
+and read, 2,033,224 by FIONREAD). nm_fionread_isize() answers for the file actually read.
+
+One of two variants: this one fits 5.10, 5.15, 6.1, 6.6, 6.12 and 6.18, where FIONREAD
+lives in do_vfs_ioctl() after an S_ISREG check; nomount_fionread_file_ioctl.patch fits
+4.9-5.4. Exactly one applies at fuzz 0 to any tree. The context is two lines each side on
+purpose: the S_ISREG line differs on 6.18 and the line after the case differs on 5.10.
+The FIOQSIZE hunk takes one line each side for the same S_ISREG reason. FIOQSIZE
+(inode_get_bytes) answers st_blocks in bytes through nm_fioqsize_bytes(), and a SEEK_END
+byte-range lock (fs/locks.c, identical in every tree) measures from st_size through
+nm_lock_eof(): two more raw readers, in this patch so the builders need no new step.
+
+fs/namei.c: do_open() asks nm_open_gate() right after complete_walk(). Under
+openat2(RESOLVE_CACHED) the engine passes an added name to a caller its rule does not
+serve rather than fail the RCU walk with EAGAIN, and the gate answers it ahead of ENOTDIR,
+EROFS and EISDIR, as for a missing name. The hunk ends on the block's own "return error;"
+so _ghost's ghost_open.patch, applied after this one, still finds its pre-image at fuzz 0.
+Apply after nomount_kernel_integration.patch.
+
+diff --git a/fs/ioctl.c b/fs/ioctl.c
+--- a/fs/ioctl.c
++++ b/fs/ioctl.c
+@@ -825,3 +825,8 @@
+ 		    S_ISLNK(inode->i_mode)) {
++#ifdef CONFIG_NOMOUNT
++			extern loff_t nm_fioqsize_bytes(struct file *, struct inode *);
++			loff_t res = nm_fioqsize_bytes(filp, inode);
++#else
+ 			loff_t res = inode_get_bytes(inode);
++#endif
+ 			return copy_to_user(argp, &res, sizeof(res)) ?
+@@ -860,4 +865,9 @@
+ 			return vfs_ioctl(filp, cmd, arg);
+ 
++#ifdef CONFIG_NOMOUNT
++		{ extern loff_t nm_fionread_isize(struct file *, struct inode *);
++		  return put_user(nm_fionread_isize(filp, inode) - filp->f_pos,
++				  (int __user *)argp); }
++#endif
+ 		return put_user(i_size_read(inode) - filp->f_pos,
+ 				(int __user *)argp);
+diff --git a/fs/locks.c b/fs/locks.c
+--- a/fs/locks.c
++++ b/fs/locks.c
+@@ -500,5 +500,10 @@
+ 		break;
+ 	case SEEK_END:
++#ifdef CONFIG_NOMOUNT
++		{ extern loff_t nm_lock_eof(struct file *);
++		  fl->fl_start = nm_lock_eof(filp); }
++#else
+ 		fl->fl_start = i_size_read(file_inode(filp));
++#endif
+ 		break;
+ 	default:
+diff --git a/fs/namei.c b/fs/namei.c
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -3748,6 +3748,12 @@
+ 		error = complete_walk(nd);
+ 		if (error)
+ 			return error;
++#ifdef CONFIG_NOMOUNT
++		{ extern int nm_open_gate(const struct path *, int);
++		  error = nm_open_gate(&nd->path, op->open_flag); }
++#endif
++		if (error)
++			return error;
+ 	}
+ 	if (!(file->f_mode & FMODE_CREATED))
+ 		audit_inode(nd->name, nd->path.dentry, 0);
