@@ -94,6 +94,44 @@
   }
 
   // Arrow keys move between tabs, as a tablist does; Home and End jump to the ends.
+  // A swipe to the left opens the next tab, to the right the previous one.
+  const SWIPE_MIN = 60, SWIPE_EDGE = 30;
+  let _swipe = null, _swiped = null;
+  function swipeBlocked(el) {
+    if (!el || !el.closest || el.closest("input, select, textarea, .pkgdd, .nav")) return true;
+    if (!$("confirm").hidden || $("pkgdd").classList.contains("show")) return true;
+    for (let e = el; e && e !== document.body; e = e.parentElement) {
+      if (e.scrollWidth > e.clientWidth && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
+    }
+    return false;
+  }
+  function textSelected() { const s = window.getSelection(); return !!s && !s.isCollapsed; }
+  document.addEventListener("touchstart", function (ev) {
+    const t = ev.touches[0];
+    _swiped = null;
+    // Android's back gesture starts at the edges.
+    _swipe = ev.touches.length === 1 && t.clientX >= SWIPE_EDGE && t.clientX <= window.innerWidth - SWIPE_EDGE &&
+      !textSelected() && !swipeBlocked(ev.target) ? { x: t.clientX, y: t.clientY, el: ev.target } : null;
+  }, { passive: true });
+  document.addEventListener("touchcancel", function () { _swipe = null; }, { passive: true });
+  document.addEventListener("touchend", function (ev) {
+    const s = _swipe, t = ev.changedTouches[0];
+    _swipe = null;
+    if (!s) return;
+    const dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < 2 * Math.abs(dy) || textSelected() || !$("confirm").hidden) return;
+    const all = [...document.querySelectorAll(".navb")];
+    const at = all.findIndex(function (b) { return b.classList.contains("on"); });
+    const to = at < 0 ? null : all[at + (dx < 0 ? 1 : -1)];
+    _swiped = s.el;
+    if (to) showTab(to.getAttribute("data-arg"), to);
+  }, { passive: true });
+  // The button a swipe started on is not pressed by it.
+  document.addEventListener("click", function (ev) {
+    const el = _swiped;
+    _swiped = null;
+    if (el && ev.isTrusted && el.contains(ev.target)) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+  }, true);
   function navKey(el, ev) {
     const all = Array.prototype.slice.call(document.querySelectorAll(".navb"));
     const i = all.indexOf(el);

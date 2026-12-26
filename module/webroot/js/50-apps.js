@@ -17,23 +17,50 @@
         if (l && l !== a.packageName) LABELS[a.packageName] = l;
       });
     } catch (e) {}
-    if (!Object.keys(LABELS).length) retryLabels(want);
+    if (NAMED) return;
+    want.forEach(function (p) { NO_LABEL.add(p); });
+    if (Object.keys(LABELS).length) namesCame();
+    else retryLabels();
   }
-  // KernelSU Next loads its app list after the page opens and knows no name until then.
+  // KernelSU Next loads its app list after the page opens: until then it knows no name and every
+  // icon fails. Asked again more and more slowly for two minutes, and anew when the page comes back.
   const NO_LABEL = new Set();
-  let _labelT = 0, _labelTries = 0;
-  function retryLabels(pkgs) {
-    pkgs.forEach(function (p) { NO_LABEL.add(p); });
-    if (_labelT || _labelTries >= 15) return;
+  let NAMED = false, _labelT = 0, _labelTries = 0;
+  function labelWait(n) { return n < 5 ? 1000 : n < 10 ? 3000 : n < 30 ? 5000 : 0; }
+  function retryLabels() {
+    if (_labelT || document.hidden) return;
+    const ms = labelWait(_labelTries);
+    $("nonames").hidden = !!ms;
+    if (!ms) return;
     _labelTries++;
     _labelT = setTimeout(function () {
       _labelT = 0;
       loadLabels([...NO_LABEL]);
-      if (!Object.keys(LABELS).length) return;
-      sortPkgs();
-      refreshBlocked();
-      if (US.size) usRender();
-    }, 1000);
+    }, ms);
+  }
+  document.addEventListener("visibilitychange", function () {
+    clearTimeout(_labelT);
+    _labelT = 0;
+    if (document.hidden || NAMED || !NO_LABEL.size) return;
+    _labelTries = 0;
+    loadLabels([...NO_LABEL]);
+  });
+  // Fills the rows in place: a redraw would move a list that is open or being typed in.
+  function namesCame() {
+    NAMED = true;
+    clearTimeout(_labelT);
+    $("nonames").hidden = true;
+    loadLabels([...NO_LABEL]);
+    sortPkgs();
+    NO_ICON.clear();
+    document.querySelectorAll(".ai[data-ic]").forEach(function (b) {
+      const pkg = b.getAttribute("data-ic"), row = b.parentElement;
+      const name = LABELS[pkg] && row.querySelector(".bn, .pn, .usn");
+      if (!name) return;
+      name.innerHTML = appName(pkg);
+      if (row.hasAttribute("aria-label")) row.setAttribute("aria-label", LABELS[pkg] + " " + pkg);
+    });
+    watchIcons(document);
   }
   function appName(pkg) {
     const l = LABELS[pkg];
@@ -48,10 +75,10 @@
   function loadIcon(box) {
     const pkg = box.getAttribute("data-ic") || "";
     if (!PKG_RE.test(pkg) || NO_ICON.has(pkg)) return;
-    const img = new Image();
+    const img = new Image(), early = !NAMED;
     img.alt = "";
     img.addEventListener("load", function () { box.replaceChildren(img); });
-    img.addEventListener("error", function () { NO_ICON.add(pkg); });
+    img.addEventListener("error", function () { if (!early || !NAMED) NO_ICON.add(pkg); });
     img.src = "ksu://icon/" + pkg;
   }
   const ICON_SEEN = !KSU || typeof IntersectionObserver !== "function" ? null
@@ -63,7 +90,7 @@
         });
       });
   function watchIcons(root) {
-    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]").forEach(function (b) { ICON_SEEN.observe(b); });
+    if (ICON_SEEN) root.querySelectorAll(".ai[data-ic]:empty").forEach(function (b) { ICON_SEEN.observe(b); });
   }
   // `uid block` names an installed app it just hid this way; a saved-only or glob entry does not.
   // "already hidden" counts when an earlier line of the same run hid that appid (a shared uid),
