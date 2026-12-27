@@ -14,9 +14,13 @@
 > engine, and `nomount check` names anything that needs a newer one. Release dates
 > are on the [releases page](https://github.com/Bouteillepleine/NoMount-Suite/releases).
 
+## v1.4.1 · engine v36 · 1.36.17 (engine unchanged, no new kernel needed)
+
+- [Suite] check no longer blames Xiaomi HyperOS's own mounts on a module: two false FAIL cards gone
+
 ## v1.4.0 · engine v36 · 1.36.17 ([engine]: rebuilt kernel or the zip's engine module)
 
-- [Suite] one zip for every kernel: it uses NoMount built into the kernel, or loads its own engine module
+- [Suite] one zip instead of two: it uses NoMount built into the kernel, or loads its own engine module (GKI 5.10 to 6.18)
 - [Suite] bootloop guard names the modules that changed and can turn one off
 - [Suite] your choice for each module: serve it, leave its mounts alone, or don't serve it
 - [Suite] files other modules mount are taken over more reliably, also after a soft reboot

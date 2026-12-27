@@ -276,7 +276,7 @@ jobs:
           {
             if [ -n "$head" ]; then printf '**%s**\n\n' "$head"; fi
             if [ -n "$body" ]; then printf '%s\n' "$body"; fi
-            printf '\n> One zip for every kernel: it uses NoMount built into the kernel, or loads it as a module.\n'
+            printf '\n> One zip: it uses NoMount built into the kernel, or loads it as a module on GKI 5.10 to 6.18.\n'
           } > /tmp/notes.md
 
           # A hash published OUTSIDE the zip. nomount.sha256sums travels inside it,
