@@ -2504,14 +2504,21 @@ fn overlay_foreign_layer(
     if r.fstype != "overlay" {
         return None;
     }
-    r.superopts
-        .split(',')
-        .filter_map(|o| {
-            ["lowerdir=", "lowerdir+=", "datadir+=", "upperdir=", "workdir="]
-                .iter()
-                .find_map(|k| o.strip_prefix(k))
-        })
-        .flat_map(overlay_layer_paths)
+    let layers = |keys: &[&str]| -> Vec<String> {
+        r.superopts
+            .split(',')
+            .filter_map(|o| keys.iter().find_map(|k| o.strip_prefix(k)))
+            .flat_map(overlay_layer_paths)
+            .collect()
+    };
+    let mut lower = layers(&["lowerdir=", "lowerdir+="]);
+    // HyperOS mounts its own mi_ext overlays from /, with the bottom layer as `system_ext/app`.
+    if lower.last().is_some_and(|d| r.target.strip_prefix("/").is_ok_and(|t| t == Path::new(d))) {
+        lower.pop();
+    }
+    lower
+        .into_iter()
+        .chain(layers(&["datadir+=", "upperdir=", "workdir="]))
         .find(|d| !layer_is_rom(d, rows, data_dev, backing))
 }
 
@@ -3858,6 +3865,42 @@ mod tests {
             .map(|(_, l)| l.display().to_string())
             .collect();
         assert_eq!(layers, ["/mnt/img/etc"]);
+    }
+
+    /// Issue 115, HyperOS on 6.6 with no such module: mi_ext laid over the ROM from /, the ROM
+    /// layer relative. Only the bottom layer, naming the target itself, may be relative.
+    #[test]
+    fn a_relative_bottom_layer_that_names_its_own_target_is_stock() {
+        let mi = "38 37 253:10 / / ro,relatime - erofs /dev/block/dm-10 ro,seclabel\n\
+                  45 38 253:13 / /mnt/vendor/mi_ext ro,relatime - erofs /dev/block/dm-13 ro,seclabel\n\
+                  237 38 253:56 / /data rw,nosuid - f2fs /dev/block/dm-56 rw,seclabel\n\
+                  353 38 0:142 / /product/etc/precust_theme rw,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=/mnt/vendor/mi_ext/product/etc/precust_theme:product/etc/precust_theme,redirect_dir=on\n\
+                  357 38 0:146 / /system_ext/app rw,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=/mnt/vendor/mi_ext/system_ext/app:system_ext/app,redirect_dir=on\n\
+                  900 38 0:200 / /system/etc ro,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=system/etc:/system/etc\n\
+                  901 38 0:201 / /system/app ro,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=/data/adb/modules/x/system/app:system/app\n\
+                  902 38 0:202 / /system/lib ro,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=/system/lib:x/system/lib\n\
+                  903 38 0:203 / /system/bin ro,relatime - overlay overlay \
+                  ro,seclabel,lowerdir=/system/bin,upperdir=system/bin,workdir=/system/w\n";
+        let rows = super::parse_mountinfo(mi);
+        let layers: Vec<String> = super::foreign_overlays(&rows)
+            .into_iter()
+            .map(|(r, l)| format!("{} {}", r.target.display(), l.display()))
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                "/system/etc system/etc",
+                "/system/app /data/adb/modules/x/system/app",
+                "/system/lib x/system/lib",
+                "/system/bin system/bin"
+            ]
+        );
+        assert_eq!(super::foreign_rom_mounts(&rows).len(), 4);
     }
 
     #[test]
