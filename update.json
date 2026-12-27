@@ -1,6 +1,6 @@
 {
-  "version": "v1.4.0",
-  "versionCode": 104000,
-  "zipUrl": "https://github.com/Bouteillepleine/NoMount-Suite/releases/download/v1.4.0/00_NoMount-Module-v1.4.0.zip",
+  "version": "v1.4.1",
+  "versionCode": 104001,
+  "zipUrl": "https://github.com/Bouteillepleine/NoMount-Suite/releases/download/v1.4.1/00_NoMount-Module-v1.4.1.zip",
   "changelog": "https://raw.githubusercontent.com/Bouteillepleine/NoMount-Suite/main/docs/changelog-latest.md"
 }
