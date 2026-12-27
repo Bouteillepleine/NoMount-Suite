@@ -107,6 +107,8 @@ if [ ! -d "$MODPATH/bin/${_abi}" ]; then
     ui_print "! boot, silently. NoMount is arm64-v8a only."
     ui_print "*********************************************************"
 fi
+# FinaSU leaves NoMount to an installed module that has bin/nm.
+[ -f "$_nm" ] && ln -sf "${_abi}/nm" "$MODPATH/bin/nm"
 NM_LKM_SAY=ui_print
 NM_LKM_NM="$_nm"
 NM_LKM_LOADER="$MODPATH/loader"

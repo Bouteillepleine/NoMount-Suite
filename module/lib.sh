@@ -1014,8 +1014,8 @@ nm_incident_missing_binary() {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
         echo "reason=engine did not run: no executable at $BIN ($1)"
         echo "abi=$ABI (ro.product.cpu.abi=$(getprop ro.product.cpu.abi 2>/dev/null))"
-        # shellcheck disable=SC2012  # listing the ABI directories the ZIP shipped, by
-        echo "shipped_abis=$(ls "$MODDIR/bin" 2>/dev/null | tr '\n' ' ')"
+        # shellcheck disable=SC2010,SC2012  # listing the ABI directories the ZIP shipped, by
+        echo "shipped_abis=$(ls "$MODDIR/bin" 2>/dev/null | grep -vx nm | tr '\n' ' ')"
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "note=reinstall the module zip; a partial/permission-stripped extraction is the usual cause"
