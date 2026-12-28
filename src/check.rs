@@ -132,7 +132,7 @@ impl Check {
         self.id = format!("{}-{k}", self.id);
         self
     }
-    fn json(&self) -> J {
+    pub(crate) fn json(&self) -> J {
         let mut o = vec![
             ("id", J::s(&self.id)),
             ("name", J::s(&self.name)),
