@@ -2567,11 +2567,12 @@ static int twice_walk(const char *path, const struct stat *st, int flag, struct 
 }
 
 /* Files added to an empty folder are numbered above the partition, folders beside their
- * neighbour: never the same number. */
+ * neighbour: never the same number. last/stock has the highest one, so both start there. */
 static void numbers_apart_check(void)
 {
+	struct stat file, dir;
 	char p[64];
-	int i, rc = 0;
+	int i, rc = 0, near;
 
 	for (i = 0; i < 6; i++) {
 		snprintf(p, sizeof(p), "/x/void/f%d", i);
@@ -2582,7 +2583,10 @@ static void numbers_apart_check(void)
 		rc |= nm("add", p, "/m/v/inner.txt");
 	}
 	rc |= nftw("/x", twice_walk, 16, FTW_PHYS | FTW_MOUNT);
-	check("numbers_apart", !rc && seen_n > 54 && seen_n < 1024 && !seen_dup, "rc %d, %d names, %d share a number", rc, seen_n, seen_dup);
+	/* The folders' numbers must run past the first file's, or nothing was put to the test. */
+	near = !stat("/x/void/f0", &file) && !stat("/x/last/d23", &dir) && dir.st_ino > file.st_ino;
+	check("numbers_apart", !rc && near && seen_n > 54 && seen_n < 1024 && !seen_dup,
+	      "rc %d, near %d, %d names, %d share a number", rc, near, seen_n, seen_dup);
 	for (i = 0; i < 30; i++) {
 		snprintf(p, sizeof(p), i < 6 ? "/x/void/f%d" : "/x/last/d%d/x", i < 6 ? i : i - 6);
 		nm("del", p, NULL);
