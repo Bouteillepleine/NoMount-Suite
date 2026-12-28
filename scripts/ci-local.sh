@@ -28,7 +28,7 @@ need "clippy" cargo cargo clippy --locked --all-targets --all-features -- -D war
 if has shellcheck; then
 	step "shellcheck module" sh -c 'shellcheck -x -s sh -S info -f gcc module/*.sh'
 	step "shellcheck scripts" shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh'
+	step "shellcheck hookless" sh -c 'shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh scripts/update-notes.sh'
 else
 	skip "shellcheck" "no shellcheck"
 fi
@@ -37,7 +37,7 @@ if python3 -c 'import yaml' 2>/dev/null; then
 else
 	skip "workflow check" "no PyYAML"
 fi
-for t in lkm-load guard-reset ovl-layout-check tail-gap-check maps-line-check checkwatch package-gates; do
+for t in lkm-load guard-reset ovl-layout-check tail-gap-check maps-line-check checkwatch package-gates update-notes; do
 	step "tests/$t.sh" sh "tests/$t.sh"
 done
 need "tests/report.sh" cargo bash tests/report.sh

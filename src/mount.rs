@@ -2717,6 +2717,10 @@ mod tests {
                 "the same under the busybox a root manager runs them with",
             ),
             (
+                "run: sh tests/update-notes.sh",
+                "the text of a manager's update window: the last three versions, no hashes",
+            ),
+            (
                 "run: node scripts/webui-loadorder.js",
                 "the WebUI load-order and built-command gate: every part's dependencies and \
                  whether each command it assembles still parses as shell",

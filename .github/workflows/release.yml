@@ -278,6 +278,7 @@ jobs:
             if [ -n "$body" ]; then printf '%s\n' "$body"; fi
             printf '\n> One zip: it uses NoMount built into the kernel, or loads it as a module on GKI 5.10 to 6.18.\n'
           } > /tmp/notes.md
+          sh scripts/update-notes.sh "$TAG" > /tmp/update-notes.md
 
           # A hash published OUTSIDE the zip. nomount.sha256sums travels inside it,
           # and a repack can regenerate it, so it proves the download is whole and
@@ -361,9 +362,8 @@ jobs:
               rm -rf "$_pre"
               if [ "$_same" = 1 ] && [ "${REPLACE_ASSETS:-}" != 'true' ]; then
                 # "Re-run failed jobs" after the update.json push failed: the same build is
-                # live. Its notes are kept, hand trims included, and so is changelog-latest.
+                # live. Its notes are kept, hand trims included.
                 echo "release $TAG is already published with these exact zips - leaving it as it is"
-                gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > /tmp/notes.md
                 state=kept
               elif [ "${REPLACE_ASSETS:-}" = 'true' ]; then
                 echo "::warning::$TAG is already published; sending its zip, SHA256SUMS and notes again because replace_assets is set"
@@ -508,11 +508,13 @@ jobs:
           fi
           cp /tmp/update.json /tmp/mainwt/update.json
           cp /tmp/update-lkm.json /tmp/mainwt/update-lkm.json
-          # The manager fetches `changelog` and shows it verbatim, so it gets THIS
-          # version's section only -- the same /tmp/notes.md the release notes use,
-          # not the whole history of CHANGELOG.md.
+          # The manager shows this file as it is. On a kept release, one that already names
+          # this version stays: it may have been edited by hand.
           mkdir -p /tmp/mainwt/docs
-          cp /tmp/notes.md /tmp/mainwt/docs/changelog-latest.md
+          if [ "$(cat /tmp/publish-state)" != kept ] ||
+             ! head -n 1 /tmp/mainwt/docs/changelog-latest.md | grep -qE "^\*\*${TAG}[ *]"; then
+            cp /tmp/update-notes.md /tmp/mainwt/docs/changelog-latest.md
+          fi
           cd /tmp/mainwt
           # In the clone's config: a rebase below writes a commit too.
           git config user.name Bouteillepleine
