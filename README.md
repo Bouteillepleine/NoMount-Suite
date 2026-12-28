@@ -63,6 +63,7 @@ that phone, not the Suite alone.</sub>
    android17-6.18), which needs kprobes and kallsyms. Stock GKI kernels have both; some
    custom kernels drop them. Flashing a kernel with NoMount built in later needs no
    reinstall: from that boot on, the Suite uses the kernel's engine.
+   A kernel with another NoMount built in (maxsteeel's, for example) cannot run this one.
 3. Flash it from your manager, read the last lines of the install log, and reboot.
 4. Check it. In the WebUI, **Status** should read **Active** and **Nothing found**.
    From a root shell:
@@ -78,12 +79,13 @@ that phone, not the Suite alone.</sub>
 | :--- | :--- |
 | `FAIL` | Something is wrong. Read the line; if it names nothing you can fix, [report it](#report-a-problem). |
 | `REBOOT` | A change finishes at the next boot. Reboot, then check again. |
-| `WARN` | Worth reading. The line says what it found. |
+| `WARN` | Worth reading. The line says what it found. If you want it that way, tap **This is fine for me** in the WebUI, or run `nomount accept <id>`. |
 | `UNMEASURED` | The check could not run here. It is not a pass. |
 | `NOTE`, `N/A` | For information. |
 
 Needs arm64, and KernelSU (or a fork), APatch or Magisk. KernelSU and APatch need a
-build with metamodule support. SUSFS is not needed. Updates are the same flash and
+build with metamodule support. In FinaSU, leave **Folk Mount** on **Automatic**. SUSFS is
+not needed. Updates are the same flash and
 keep your settings. Magisk has no WebUI: its action button shows the status, and
 re-arms the Suite if it parked itself.
 

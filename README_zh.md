@@ -45,7 +45,7 @@
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
-2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。内置了其他 NoMount（例如 maxsteeel 的）的内核无法运行本引擎。
 3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
 4. 检查是否生效。在 WebUI 中，**状态**（Status）应显示 **运行中**（Active）和 **未发现问题**（Nothing found）。在 root shell 中：
 
@@ -59,11 +59,11 @@
 | :--- | :--- |
 | `FAIL` | 有问题。先看这一行；如果它没指出你能自己解决的原因，请[反馈问题](#反馈问题)。 |
 | `REBOOT` | 某项更改要到下次启动才完成。重启后再检查一次。 |
-| `WARN` | 值得一看。这一行会说明发现了什么。 |
+| `WARN` | 值得一看。这一行会说明发现了什么。如果这是你想要的，请在 WebUI 中点“我可以接受”，或运行 `nomount accept <id>`。 |
 | `UNMEASURED` | 这项检查在本机无法执行。不算通过。 |
 | `NOTE`、`N/A` | 仅供参考。 |
 
-需要 arm64，以及 KernelSU（或其分支）、APatch 或 Magisk。KernelSU 和 APatch 需要支持元模块的版本。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
+需要 arm64，以及 KernelSU（或其分支）、APatch 或 Magisk。KernelSU 和 APatch 需要支持元模块的版本。在 FinaSU 中，请将 **Folk Mount** 保持为“自动”。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
 
 ### 支持的内核
 
