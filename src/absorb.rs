@@ -2154,8 +2154,15 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What became of one rule: Kept was live already and was left as it is.
+enum Put {
+    Added,
+    Kept,
+    Failed,
+}
+
 fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
-                  scopes: &ScopeMap) -> bool {
+                  scopes: &ScopeMap) -> Put {
     if let Err(why) = crate::mount::path_is_representable(target)
         .and(crate::mount::path_is_representable(source))
     {
@@ -2164,7 +2171,7 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
             target.display(),
             source.display()
         );
-        return false;
+        return Put::Failed;
     }
     // The same refusals `inject` makes per leaf. This is the other door into add_rule --
     // reached from reapply_pairs and refresh_app_apks, neither of which walks leaves -- so
@@ -2176,7 +2183,7 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
             target.display(),
             source.display()
         );
-        return false;
+        return Put::Failed;
     }
     match live.get(target) {
         // `scopes` as well as the source: a rule can be serving the right bytes to the
@@ -2188,7 +2195,7 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
                 && already_serving(target, source)
                 && apk_scope_current(target, scopes.get(target).map_or(&[][..], |d| d)) =>
         {
-            true
+            Put::Kept
         }
         Some(cur)
             if cur.as_path() == source
@@ -2198,13 +2205,13 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
                     scopes.get(target).map_or(&[][..], |d| d),
                 ) =>
         {
-            true
+            Put::Kept
         }
         Some(prev) => {
             let prev = prev.clone();
             let _ = nm.del_any(target);
             if add_rule(nm, target, source) {
-                return true;
+                return Put::Added;
             }
             #[allow(clippy::needless_return)]
             if add_rule(nm, target, &prev) {
@@ -2219,11 +2226,11 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
                     target.display()
                 );
             }
-            false
+            Put::Failed
         }
         None => {
             if add_rule(nm, target, source) {
-                return true;
+                return Put::Added;
             }
             eprintln!(
                 "nomount: absorb: could not install a rule for {} <- {} - that path is not \
@@ -2231,7 +2238,7 @@ fn add_repointing(nm: &Nm, target: &Path, source: &Path, live: &LiveMap,
                 target.display(),
                 source.display()
             );
-            false
+            Put::Failed
         }
     }
 }
@@ -2257,8 +2264,29 @@ fn live_injects(nm: &Nm) -> Result<(LiveMap, ScopeMap)> {
     Ok((live, scopes))
 }
 
-fn inject(nm: &Nm, source: &Path, target: &Path, out: &mut Vec<(PathBuf, PathBuf)>,
-          live: &LiveMap, scopes: &ScopeMap, refused: &mut u32) -> u32 {
+/// What a pass serves now.
+#[derive(Default)]
+struct Served {
+    pairs: Vec<(PathBuf, PathBuf)>,
+    /// Each rule this pass put on, with the identity of the file it holds.
+    held: Vec<(PathBuf, String)>,
+}
+
+fn serve_file(nm: &Nm, source: &Path, target: &Path, out: &mut Served, live: &LiveMap,
+              scopes: &ScopeMap) -> bool {
+    // Read first: a file swapped in after the add would pass for the one the engine holds.
+    let id = crate::rulestate::identity(source);
+    match (add_repointing(nm, target, source, live, scopes), id) {
+        (Put::Failed, _) => return false,
+        (Put::Added, Some(id)) => out.held.push((target.to_path_buf(), id)),
+        _ => {}
+    }
+    out.pairs.push((target.to_path_buf(), source.to_path_buf()));
+    true
+}
+
+fn inject(nm: &Nm, source: &Path, target: &Path, out: &mut Served, live: &LiveMap,
+          scopes: &ScopeMap, refused: &mut u32) -> u32 {
     let mut failed = 0u32;
     if source.is_dir() {
         let entries = match std::fs::read_dir(source) {
@@ -2288,9 +2316,7 @@ fn inject(nm: &Nm, source: &Path, target: &Path, out: &mut Vec<(PathBuf, PathBuf
                     child_tgt.display(),
                     child_src.display()
                 );
-            } else if add_repointing(nm, &child_tgt, &child_src, live, scopes) {
-                out.push((child_tgt, child_src));
-            } else {
+            } else if !serve_file(nm, &child_src, &child_tgt, out, live, scopes) {
                 failed += 1;
             }
         }
@@ -2301,9 +2327,7 @@ fn inject(nm: &Nm, source: &Path, target: &Path, out: &mut Vec<(PathBuf, PathBuf
             target.display(),
             source.display()
         );
-    } else if add_repointing(nm, target, source, live, scopes) {
-        out.push((target.to_path_buf(), source.to_path_buf()));
-    } else {
+    } else if !serve_file(nm, source, target, out, live, scopes) {
         failed += 1;
     }
     failed
@@ -3505,7 +3529,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     )?;
     let mut reasserted: HashSet<PathBuf> = HashSet::new();
     let mut stacks: HashSet<PathBuf> = HashSet::new();
-    let mut fresh: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut fresh = Served::default();
     let mut record = read_absorbed_pairs().with_context(|| {
         format!("could not read {ABSORBED_LIST}, so nothing taken over now could be recorded - module binds are left as they are")
     })?;
@@ -3582,7 +3606,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
                 continue;
             }
             dropped += 1;
-            let mut refreshed = Vec::new();
+            let mut refreshed = Served::default();
             let mut refused = 0u32;
             // A rule added while the mount was up can miss the file under it, and a stock file of
             // the same length would pass for the served one. Excluded apps read that file, and
@@ -3713,13 +3737,13 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
             failed += 1;
             continue;
         }
-        let before = fresh.len();
+        let before = fresh.pairs.len();
         let mut refused = 0u32;
         let fails = inject(&nm, &c.source, &c.target, &mut fresh, &live_map, &live_scopes,
                            &mut refused);
-        let served = fresh.len() - before;
+        let served = fresh.pairs.len() - before;
         if served > 0 {
-            merge_absorbed(&mut record, fresh[before..].to_vec());
+            merge_absorbed(&mut record, fresh.pairs[before..].to_vec());
             record.sort();
             set_absorbed_pairs(&record);
         }
@@ -3780,14 +3804,14 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
             failed += 1;
         }
     }
-    let rules = fresh.len() as u32;
+    let rules = fresh.pairs.len() as u32;
     // Seen now: a new source at an old target must not inherit that target's misses.
     if !dry_run {
-        note_seen(&fresh.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
-        crate::rulestate::replaced(&fresh);
+        note_seen(&fresh.pairs.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
+        crate::rulestate::replaced(&fresh.held);
     }
     if !dry_run {
-        merge_absorbed(&mut record, fresh);
+        merge_absorbed(&mut record, fresh.pairs);
         record.sort();
         set_absorbed_pairs(&record);
     }
@@ -4609,6 +4633,52 @@ mod tests {
         assert!(is_skipped(&src, Path::new("/apex/com.android.art/bin/dex2oat64"), &builtins));
         assert!(is_skipped(&src, Path::new("/system/bin/app_process64"), &builtins));
         assert!(!is_skipped(&src, Path::new("/product/etc/foo.xml"), &builtins));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_behind_its_rule_still_reads_as_stale_after_absorb() {
+        use super::{inject, Nm, ScopeMap, Served};
+        use crate::rulestate::{adopt, identity, is_stale};
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (src, tgt, stub) = (d.path().join("src"), d.path().join("tgt"), d.path().join("nm"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&tgt).unwrap();
+        // The engine takes the file, then a module update puts another one in its place.
+        let body = "#!/bin/sh\nfor s; do :; done\nif [ -e \"$s.next\" ]; then mv \"$s.next\" \"$s\"; fi\n";
+        std::fs::write(&stub, body).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = Nm::at(stub.to_string_lossy().into_owned());
+        let file = |n: &str, body: &str| {
+            std::fs::write(src.join(n), body).unwrap();
+            identity(&src.join(n)).unwrap()
+        };
+        // Its rule is live and holds OLD; the same length hides the update from absorb.
+        std::fs::write(tgt.join("kept"), "OLD").unwrap();
+        let old = file("kept", "OLD");
+        file("kept.new", "NEW");
+        std::fs::rename(src.join("kept.new"), src.join("kept")).unwrap();
+        file("added", "v1");
+        let live = [(tgt.join("kept"), src.join("kept"))].into_iter().collect();
+        let mut rec: std::collections::HashMap<_, _> =
+            ["kept", "added", "raced"].map(|n| (tgt.join(n), old.clone())).into();
+
+        let mut out = Served::default();
+        assert_eq!(inject(&nm, &src, &tgt, &mut out, &live, &ScopeMap::new(), &mut 0), 0);
+        assert_eq!(out.pairs.len(), 2);
+        file("raced", "v1");
+        let next = d.path().join("next");
+        std::fs::write(&next, "v2").unwrap();
+        std::fs::rename(&next, src.join("raced.next")).unwrap();
+        let one = |n: &str| (src.join(n), tgt.join(n));
+        let (s, t) = one("raced");
+        assert_eq!(inject(&nm, &s, &t, &mut out, &live, &ScopeMap::new(), &mut 0), 0);
+        assert_eq!(std::fs::read(&s).unwrap(), b"v2");
+
+        adopt(&mut rec, &out.held);
+        let stale = ["kept", "added", "raced"].map(|n| is_stale(&rec, &tgt.join(n), &src.join(n)));
+        assert_eq!(stale, [true, false, true], "kept, added, raced");
     }
 
     #[test]
