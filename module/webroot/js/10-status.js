@@ -74,6 +74,22 @@
     }
     paintHeroDot();
   }
+  // Why no engine answers: the word this boot's loader left, or another NoMount in the kernel.
+  async function engineMiss() {
+    const r = await exec("b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); " +
+      "{ read -r w k < /data/adb/nomount/.lkm.why; } 2>/dev/null; " +
+      '[ -n "$b" ] && [ "$w" = "$b" ] && { echo "$k"; exit 0; }; ' +
+      "[ -d /sys/module/nomount ] && [ ! -e /sys/module/nomount/initstate ] && echo builtin; true", READ);
+    return (r.stdout || "").trim();
+  }
+  const MISS_TEXT = {
+    builtin: ["Another NoMount built in",
+      "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it."],
+    pruned: ["Engine module not loaded",
+      "the kernel changed, and the Suite kept only the engine for the old one. Reinstall the Suite zip, then reboot."],
+    generation: ["Engine module not loaded",
+      "this version of the Suite has no engine for this kernel. Update the Suite, then reboot."],
+  };
   async function refreshStatus() {
     const gen = ++STATUS_GEN;
     const d = await ruleDump();
@@ -94,9 +110,20 @@
       if (!CHECK_RUNNING) renderCheck(CHECK);
       refreshStealth();
     }
+    if (REARMED && (d.ok ? d.rules === 0 : ENGINE_STATE === "absent")) {
+      $("state").textContent = "Reboot to finish";
+      $("substate").textContent = "NoMount comes back on at the next boot.";
+      addAction($("substate"), "rebootDevice", "Reboot");
+      heroDot("down");
+      $("mRules").textContent = " - ";
+      $("mOv").textContent = " - ";
+      return 0;
+    }
     // A paused or parked boot loads no engine module, so its absence is not the news.
     const offNow = GUARD_TRIPPED === true && /no NoMount engine/.test(d.err || "");
     if (!d.ok && !offNow) {
+      const miss = ENGINE_STATE === "absent" ? await engineMiss() : "";
+      if (gen !== STATUS_GEN) return 0;
       // nm already tells the three cases apart on stderr. Reading only errno asserted the
       // worst one -- "no kernel driver" -- over an SELinux denial on the netlink socket,
       // where the engine is usually live and injecting.
@@ -108,7 +135,7 @@
         down = false;
         $("state").textContent = "No answer";
         $("substate").textContent =
-          "the root manager did not return this page's command, so the engine's state is " +
+          "The root manager did not return this page's command, so the engine's state is " +
           "unknown. Press refresh to ask again.";
       } else if (/socket was denied/.test(e)) {
         down = false;
@@ -117,12 +144,16 @@
           "SELinux denied this page the netlink socket, so the engine could not answer. " +
           "Injections may well be live. The check in Checks runs outside this page and can tell.";
         addAction($("substate"), "showTab", "Open Checks", "diag", "nb-diag");
+      } else if (Object.prototype.hasOwnProperty.call(MISS_TEXT, miss)) {
+        $("state").textContent = MISS_TEXT[miss][0];
+        $("substate").textContent = MISS_TEXT[miss][1];
+        addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e) && (await zipVariant()) === "lkm") {
         if (gen !== STATUS_GEN) return 0;
         // The zip carries the engine as a module, and none of them loaded on this kernel.
         $("state").textContent = "Engine module not loaded";
         $("substate").textContent =
-          "the NoMount module did not load on this kernel, so nothing is being injected. " +
+          "The NoMount module did not load on this kernel, so nothing is being injected. " +
           "Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel " +
           "at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.";
         addAction($("substate"), "showBootLog", "Boot log");
@@ -130,13 +161,13 @@
         if (gen !== STATUS_GEN) return 0;
         $("state").textContent = "No engine";
         $("substate").textContent =
-          "neither the kernel nor a loaded module provides the NoMount engine, so nothing is " +
+          "Neither the kernel nor a loaded module provides the NoMount engine, so nothing is " +
           "being injected. boot.log says what this boot tried.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e)) {
         $("state").textContent = "No kernel driver";
         $("substate").textContent =
-          "this kernel was not built with NoMount. Flash one that was, or the release " +
+          "This kernel was not built with NoMount. Flash one that was, or the release " +
           "zip, which carries the engine as a module, then reboot. " +
           "Nothing is being injected. Prebuilt OnePlus kernels: " +
           "github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · " +
@@ -145,39 +176,39 @@
         down = false;
         $("state").textContent = "Rule list incomplete";
         $("substate").textContent =
-          "the engine's rule list was cut off mid-read (rules were changing), so its state is " +
+          "The engine's rule list was cut off mid-read (rules were changing), so its state is " +
           "unknown, not missing. Press refresh to ask again.";
       } else if (/did not answer|no answer from the kernel/.test(e)) {
         down = false;
         $("state").textContent = "Engine slow to answer";
         $("substate").textContent =
-          "the rule list timed out, so its state is unknown. Press refresh to ask again.";
+          "The rule list timed out, so its state is unknown. Press refresh to ask again.";
       } else if (/refused this dump - unsupported/.test(e)) {
         $("state").textContent = "Engine too old";
         $("substate").textContent =
-          "the engine refused the rule-list request, so it predates this Suite. Flash a " +
+          "The engine refused the rule-list request, so it predates this Suite. Flash a " +
           "kernel built from a current NoMount ref.";
       } else if (refusedErrno) {
         down = false;
         $("state").textContent = "Engine refused the rule list";
         $("substate").textContent =
-          "the engine is up but refused the rule list (errno " + refusedErrno[1] + "), so " +
+          "The engine is up but refused the rule list (errno " + refusedErrno[1] + "), so " +
           "what it serves is unknown. Press refresh to ask again; boot.log or dmesg may say why.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no webui env/.test(e)) {
         down = false;
         $("state").textContent = "No root manager";
         $("substate").textContent =
-          "this page only works inside a root manager's WebUI, which runs its commands.";
+          "This page only works inside a root manager's WebUI, which runs its commands.";
       } else if (/cannot open the NoMount netlink socket/.test(e)) {
         $("state").textContent = "Engine unreachable";
         $("substate").textContent =
-          "the engine did not answer. boot.log may say why.";
+          "The engine did not answer. boot.log may say why.";
         addAction($("substate"), "showBootLog", "Boot log");
       } else {
         $("state").textContent = "Suite not running";
         $("substate").textContent =
-          "the nomount binary could not be run" + (e ? ": " + e.split("\n")[0] : "") +
+          "The nomount binary could not be run" + (e ? ": " + e.split("\n")[0] : "") +
           ". Re-flash the Suite zip.";
       }
       heroDot(down ? "down" : "info");
@@ -197,7 +228,7 @@
     if (GUARD_TRIPPED === true) {
       $("state").textContent = "Disabled";
       $("substate").textContent =
-        "the bootloop guard tripped. " + GUARD_HINT;
+        "The bootloop guard tripped. " + GUARD_HINT;
       heroDot("down");
       return d.rules;
     }
@@ -355,7 +386,7 @@
       mrows.every(function (c) { return c && c.verdict !== "unmeasured"; });
     // A module mount replicated into zygote's namespace is inherited by every app, even
     // though this namespace's three mount rows pass; an unabsorbed module mount is visible.
-    const nsRows = ((CHECK && CHECK.checks) || []).filter(function (c) {
+    const nsRows = allRows(CHECK).filter(function (c) {
       return (c.name === "foreign mount in another namespace" || c.name === "module mount not absorbed") &&
         (c.verdict === "warn" || c.verdict === "fail");
     });
@@ -525,12 +556,14 @@
     const c = cr.errno === 0 ? cr.stdout.trim() : "";
     const paused = dr.stdout.trim() === "paused";
     const disabled = paused || dr.stdout.trim() === "1";
-    const wasTripped = GUARD_TRIPPED, wasPaused = GUARD_PAUSED, wasNext = PAUSE_NEXT;
+    const wasTripped = GUARD_TRIPPED, wasPaused = GUARD_PAUSED, wasNext = PAUSE_NEXT, wasRearmed = REARMED;
     PAUSE_NEXT = dr.stdout.trim() === "next";
     GUARD_PAUSED = paused;
     GUARD_TRIPPED = disabled;
+    REARMED = rearmedNow && !disabled;
     paintHideLine();
-    if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT) {
+    if (wasRearmed !== REARMED) refreshRebootNotice();
+    if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT || wasRearmed !== REARMED) {
       refreshStatus();
       paintModuleMetric();
       if (!CHECK_RUNNING) renderCheck(CHECK); else paintHealthLine(CHECK);

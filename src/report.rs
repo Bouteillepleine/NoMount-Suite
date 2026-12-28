@@ -425,6 +425,26 @@ fn account_names(dump: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the issue form asks about the phone, so an attached report answers it.
+fn device(getprop: &str) -> String {
+    let get = |k: &str| {
+        let head = format!("[{k}]: [");
+        getprop.lines().find_map(|l| l.trim().strip_prefix(&head)?.strip_suffix(']')).unwrap_or("?")
+    };
+    let manager = [("/data/adb/ksud", "-V"), ("/data/adb/apd", "-V"), ("magisk", "-v")]
+        .iter()
+        .find_map(|(prog, arg)| ask(prog, &[*arg]))
+        .unwrap_or_else(|| "?".into());
+    format!(
+        "model={} {}\nandroid={}\nrom={}\nroot_manager={}\n",
+        get("ro.product.manufacturer"),
+        get("ro.product.model"),
+        get("ro.build.version.release"),
+        get("ro.build.display.id"),
+        manager.lines().next().unwrap_or("?"),
+    )
+}
+
 fn module_list() -> String {
     let Ok(dir) = fs::read_dir(crate::mount::MODULES_DIR) else {
         return "(the module folder could not be read)\n".into();
@@ -479,7 +499,8 @@ pub fn run() -> Result<()> {
         .iter()
         .map(|u| crate::health::read_cmd("settings", &["--user", &u.to_string(), "get", "secure", "android_id"]) + "\n")
         .collect();
-    filter.add_secrets(device_secrets(&props.unwrap_or_default()));
+    let props = props.unwrap_or_default();
+    filter.add_secrets(device_secrets(&props));
     // One that cannot be asked for still goes, by its shape.
     filter.add_secrets(ids.lines().map(str::to_string));
     filter.add_names(account_names(&accounts.unwrap_or_default()));
@@ -504,6 +525,7 @@ pub fn run() -> Result<()> {
         }
     }
     files.push(("modules.txt".into(), module_list()));
+    files.push(("device.txt".into(), device(&props)));
 
     let mut kept: Vec<(String, Vec<u8>)> = Vec::new();
     for (name, body) in files {

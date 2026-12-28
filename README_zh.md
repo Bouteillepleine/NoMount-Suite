@@ -45,7 +45,7 @@
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。
-2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。
+2. 从[最新 Release](https://github.com/Bouteillepleine/NoMount-Suite/releases/latest) 下载 `00_NoMount-Module`。一加 [`BakaSu`](https://github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases)、[`KsuNext`](https://github.com/Bouteillepleine/OnePlus-KsuNext_NMS/releases)、[`SukiSu`](https://github.com/Bouteillepleine/OnePlus-SukiSu_NMS/releases) 内核，或使用 [`hookless/`](hookless/) 自行编译且 `CONFIG_NOMOUNT=y` 的内核，直接使用内核自带的引擎；其他内核则在开机时以内核模块加载引擎（android12-5.10 至 android17-6.18），这需要 kprobes 和 kallsyms。原厂 GKI 内核两者都有，部分第三方内核会去掉。以后刷入内置 NoMount 的内核时无需重新安装：从那次开机起，Suite 就使用内核自带的引擎。内置了其他 NoMount（例如 maxsteeel 的）的内核无法运行本引擎。
 3. 在管理器中刷入，查看安装日志的最后几行，然后重启。
 4. 检查是否生效。在 WebUI 中，**状态**（Status）应显示 **运行中**（Active）和 **未发现问题**（Nothing found）。在 root shell 中：
 
@@ -59,11 +59,11 @@
 | :--- | :--- |
 | `FAIL` | 有问题。先看这一行；如果它没指出你能自己解决的原因，请[反馈问题](#反馈问题)。 |
 | `REBOOT` | 某项更改要到下次启动才完成。重启后再检查一次。 |
-| `WARN` | 值得一看。这一行会说明发现了什么。 |
+| `WARN` | 值得一看。这一行会说明发现了什么。如果这是你想要的，请在 WebUI 中点“我可以接受”，或运行 `nomount accept <id>`。 |
 | `UNMEASURED` | 这项检查在本机无法执行。不算通过。 |
 | `NOTE`、`N/A` | 仅供参考。 |
 
-需要 arm64，以及 KernelSU（或其分支）、APatch 或 Magisk。KernelSU 和 APatch 需要支持元模块的版本。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
+需要 arm64，以及 KernelSU（或其分支）、APatch 或 Magisk。KernelSU 和 APatch 需要支持元模块的版本。在 FinaSU 中，请将 **Folk Mount** 保持为“自动”。无需 SUSFS。更新方式相同，设置会保留。Magisk 没有 WebUI：模块的操作按钮可查看状态，并在自动停用后重新启用。
 
 ### 支持的内核
 
@@ -100,6 +100,12 @@ maps 隐藏的是库的名称，不是它占用的内存。如果某个 root 库
 - WebUI → **隐藏**（Hiding）：添加包名、通配符（`*.duckdetector`），或用 **对检测器隐藏**（Hide from detectors）添加 5 个检测器通配符。`nomount uid preset detectors` 会再加上 43 个已知检测应用。一条记录覆盖该应用在所有用户和工作资料中的实例。
 - 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需在 **Hiding → Apps set to “Umount modules” in KernelSU** 下选择 **跟随**（Follow，`nomount uid ksu on`）。KernelSU 的“默认卸载模块”开启时（这是它的默认设置），跟随会被拒绝，因为那会对几乎所有应用隐藏：请在 **隐藏** 中逐个添加应用，或先关闭该设置。
 - Suite 只隐藏它自己提供的内容。root 管理器、Zygisk/LSPosed、属性和 SUSFS 层面的痕迹需要其他工具处理。
+
+### 应用仍能发现 root，或无法正常使用
+
+- **仍能发现 root：** 打开 WebUI → **隐藏**，点该应用下方的 **仍能发现 root？**（Still finds root?）。它会说明该应用还能看到什么、该怎么做，最常见的是重启该应用，或在 root 管理器中对它开启“卸载模块”。也可在 shell 中运行 `nomount why <包名>`。
+- **隐藏后无法正常使用：** 点该应用那一行的眼睛图标，**显示到重启**（Show until reboot），该应用会重新看到模块文件。如果这样就正常了，说明它需要其中某个文件：把它移出列表，或把该文件加入 **始终可见**（Always visible）。
+- NoMount 不隐藏 root 管理器应用、Zygisk、被修改的属性或已解锁的 bootloader，也不能修复 Play Integrity。
 
 ## 暂停
 

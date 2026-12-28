@@ -56,7 +56,7 @@
     // The check already works out which modules ship files nobody serves
     // and names the owner. Say it on the row, not only in the count.
     const unservedBy = Object.create(null);
-    ((CHECK && !otherBoot(CHECK) && CHECK.checks) || []).forEach(function (c) {
+    (otherBoot(CHECK) ? [] : allRows(CHECK)).forEach(function (c) {
       if (c.name === "module content not served" && c.owner) unservedBy[c.owner] = c;
     });
     const rows = out.split("\n").filter(Boolean);
@@ -201,6 +201,7 @@
     const r = await nm("module takeover " + shq(to));
     done();
     toast(r.errno === 0 ? "Saved · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno === 0) noteReboot("module");
     await refreshModules();
     if (r.errno === 0) rebootDevice(null, "Your choice is saved.");
   }
@@ -241,6 +242,7 @@
       msg = ok ? "Saved. Files on my_* partitions change at the next reboot"
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
+    if (ok && reboot) noteReboot("module");
     // Back to Serve takes it off a list, so that one gets an Undo, and no popup over it.
     const undo = r.errno === 0 && to === "serve";
     if (undo) {
@@ -259,6 +261,7 @@
     let r = skip ? await nm("module skip " + shq(id)) : { errno: 0 };
     if (r.errno === 0 && left) r = await nm("module leave " + shq(id));
     if (r.errno === 0 && skip && !own) r = await nm("reload");
+    if (r.errno === 0 && own) noteReboot("module");
     toast(r.errno !== 0 ? "Could not undo. " + failText(r)
           : own ? "Put back · reboot to finish" : "Put back", r.errno === 0 ? "ok" : "bad");
     RULES = null;
@@ -642,7 +645,7 @@
     // this bug. See check.rs's `ran()`, which cannot tell clean from absent.
     const measured = !!(CHECK && Array.isArray(CHECK.checks) && !otherBoot(CHECK));
     const unserved = measured
-      ? CHECK.checks.filter(function (c) { return c.name === "module content not served"; }).length
+      ? allRows(CHECK).filter(function (c) { return c.name === "module content not served"; }).length
       : -1;
     // the bare number needs its word, or "4 0 unserved" reads as two figures
     const rest = [];
@@ -765,28 +768,30 @@
     $("abFound").classList.remove("u-hide");
     delete $("abFound").dataset.from;
     $("abFound").innerHTML = `<div class="empty">${esc(out || "(no output)")}</div>`;
-    // The deferred line is printed before absorb decides whether anything else was taken, so it
-    // can sit alongside a summary that absorbed plenty. Only say nothing was absorbed when the
-    // summary itself says so. The deferral is also conditional on the my_hookless trial, which
-    // the old wording dropped - without the marker those mounts are not taken at the next boot
-    // either, so promising "the next boot" was wrong on a default install.
-    const deferred = /deferred to the pre-zygote pass/.test(out);
-    const absorbedNone = /nothing to absorb/.test(out) || /: 0 mount\(s\) absorbed/.test(out);
-    toast(r.errno !== 0 ? failText(r)
-          : deferred
-            ? (absorbedNone
-                ? "Deferred: my_* mounts cannot be taken over while Android is running"
-                : "Taken over, with my_* mounts deferred")
-            : absorbedNone ? "Nothing taken over · see output" : "Mounts taken over",
+    toast(absorbSaid(r) + (r.errno === 0 && absorbedNone(out) && !absorbDeferred(out) ? " · see output" : ""),
           r.errno === 0 ? "ok" : "bad");
     forgetAbsorbScan();
     forgetStealthProbe();
-    await runCheck(null);
-    RULES = null;
-    PLAN_BY_MODULE = null;
-    refreshStatus();
-    refreshAbsorb();
     done();
+    await refreshAll().catch(refreshFailed);
+    if (r.errno === 0) recheck();
+  }
+  // The deferred line is printed before absorb decides whether anything else was taken, so it
+  // can sit alongside a summary that absorbed plenty. Only say nothing was absorbed when the
+  // summary itself says so. The deferral is also conditional on the my_hookless trial, which
+  // the old wording dropped - without the marker those mounts are not taken at the next boot
+  // either, so promising "the next boot" was wrong on a default install.
+  function absorbDeferred(out) { return /deferred to the pre-zygote pass/.test(out); }
+  function absorbedNone(out) {
+    return /nothing to absorb|nothing mounted over the ROM/.test(out) || /: 0 mount\(s\) absorbed/.test(out);
+  }
+  function absorbSaid(r) {
+    if (r.errno !== 0) return failText(r);
+    const out = (r.stdout || "") + (r.stderr || ""), none = absorbedNone(out);
+    return absorbDeferred(out)
+      ? (none ? "Deferred: my_* mounts cannot be taken over while Android is running"
+              : "Taken over, with my_* mounts deferred")
+      : none ? "Nothing taken over" : "Mounts taken over";
   }
 
   async function woScan(btn) {
@@ -915,22 +920,38 @@
     btn.disabled = true; if (svg) svg.classList.add("spin");
     markDirty();
     const r = await nm("reload");
-    const out = (r.stdout || "").trim();
-    if (r.errno === 0) {
-      toast((out.split("\n")[0] || "").replace(/^nomount reload:\s*/, "") || "Reloaded", "ok");
-    } else if (r.errno === 3) {
+    toast(reloadSaid(r), r.errno === 0 ? "ok" : "bad");
+    if (svg) svg.classList.remove("spin"); btn.disabled = false;
+    await refreshAll().catch(refreshFailed);
+    if (r.errno === 0 || r.errno === 3) recheck();
+  }
+  // What `nomount reload` did, from its summary line.
+  function reloadSaid(r) {
+    if (r.errno === 3) {
       // A partial reload: the rules that did apply are live, the named ones are not.
       const err = r.stderr || "";
       const named = err.split("\n").map(function (l) { return l.trim(); })
         .filter(function (l) { return /^nomount: (failed|rule refused for) /.test(l); })
         .map(function (l) { return l.replace(/^nomount: (failed |rule refused for )/, ""); });
       const n = Number((err.match(/WARNING (\d+) rule/) || [])[1] || named.length);
-      toast("Reloaded, but " + n + " rule" + (n === 1 ? "" : "s") + " could not be applied" +
-            (named.length ? "\n" + named.join("\n") : ""), "bad");
+      return "Reloaded, but " + n + " rule" + (n === 1 ? "" : "s") + " could not be applied" +
+             (named.length ? "\n" + named.join("\n") : "");
     }
-    else toast(failText(r), "bad");
-    if (svg) svg.classList.remove("spin"); btn.disabled = false;
-    await refreshAll().catch(refreshFailed);
+    if (r.errno !== 0) return failText(r);
+    const out = r.stdout || "";
+    const m = out.match(/^nomount reload: \+(\d+) ~(\d+) -(\d+) rules, \+(\d+) -(\d+) binds/m);
+    if (!m) return "Reloaded";
+    const num = function (re) { return Number((out.match(re) || [])[1] || 0); };
+    const did = [[Number(m[1]) + Number(m[4]), "added"], [Number(m[2]), "changed"],
+                 [Number(m[3]) + Number(m[5]), "removed"]].filter(function (x) { return x[0] > 0; });
+    const wait = num(/, (\d+) my_\* change\(s\) apply at the next boot/);
+    const refused = num(/, (\d+) saved whiteout\(s\) refused by the safety check/);
+    return ["Reloaded", did.length ? did.map(function (x, i) {
+      return x[0] + (i ? " " : x[0] === 1 ? " file " : " files ") + x[1];
+    }).join(", ") : wait ? "" : "nothing changed",
+    wait ? wait + (wait === 1 ? " waits" : " wait") + " for a reboot" : "",
+    refused ? refused + " hidden path" + (refused === 1 ? "" : "s") + " refused by the safety check" : ""]
+      .filter(Boolean).join(" · ");
   }
   async function clearRules(btn) {
     // vfs clear drops the hidden-path whiteouts with every other live rule; only Reload or a

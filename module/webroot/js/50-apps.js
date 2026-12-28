@@ -125,6 +125,10 @@
            : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
              "that are open keep what they already saw until they restart.\n\n" + list.join("\n")),
       one ? "Restart app" : "Restart these apps", "ok", "Not now"))) return;
+    restartApps(list);
+  }
+  async function restartApps(list) {
+    const one = list.length === 1;
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; rc=0; " +
       list.map(function (p) { return `am force-stop ${shq(p)} || rc=1`; }).join("; ") + "; ( exit $rc )");
     if (r.errno === 0) toast(one ? "Closed. It starts fresh the next time you open it."
@@ -170,7 +174,9 @@
   async function uidOp(op, btn) {
     // op reaches the command line unquoted, so only the two literal ops pass.
     if (op !== "block" && op !== "unblock") return;
-    const v = $("uid").value.trim();
+    if (op === "block" && PICKS.size) { hidePicks(btn); return; }
+    if (PICKS.size > 1) { toast("Tick one app to unhide, or tap ✕ on its row", "bad"); return; }
+    const v = PICKS.size ? [...PICKS][0] : $("uid").value.trim();
     if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
     if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a pattern", "bad"); return; }
     if (op === "unblock" && !(await confirmAction(
@@ -206,6 +212,7 @@
       toast("Failed: " + (r.stderr || "error"), "bad");
     }
     done();
+    if (op === "unblock" && r.errno === 0) { PICKS.clear(); paintPicks(); }
     if (r.errno === 0 && op === "block" && v.indexOf("*") < 0) {
       offerRestart(justHidden(r.stdout).filter(function (p) { return p === v; }));
     }
@@ -323,6 +330,8 @@
           `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : "";
       const resume = cls === "paused"
         ? `<button class="act u-btn-tight" data-act="resume" data-nmt="${esc(name)}">Hide again</button>` : "";
+      const why = PKG_RE.test(name) && /^(live|paused|pending|drift)$/.test(cls)
+        ? `<button class="bwhy" data-act="why" data-nmt="${esc(name)}">Still finds root?</button>` : "";
       return { paused: cls === "paused",
                active: cls === "live" || cls === "pending" || cls === "drift",
                pending: cls === "pending",
@@ -336,7 +345,7 @@
         <span class="bmid">
           <span class="btop"><span class="bn">${appName(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
-          ${apply}${resume}
+          ${apply}${resume}${why}
         </span>
         ${save}
         ${pause}
@@ -387,6 +396,7 @@
     else if (act === "apply") applyNow(b);
     else if (act === "pause") pauseOne(t, b);
     else if (act === "resume") resumeOne(t, b);
+    else if (act === "why") whyOne(t, b);
     else unblockOne(t, b);
   });
   // Other packages with this app's ID: a pause shows the modules' files to them too.
@@ -418,6 +428,60 @@
     toast(r.errno === 0 ? "Shown until reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
     refreshBlocked();
     if (r.errno === 0) offerRestart([pkg], true);
+  }
+  // "Why does this app still see root?", from what `nomount why` measured: one short line each,
+  // with what to do. null is a thing it could not measure, which is no answer either way.
+  function whyLines(w) {
+    const yes = [], unknown = [];
+    if (w.installed === null) return ["Not measured: the list of installed apps could not be read. Try again."];
+    if (!w.installed) return ["It is not installed."];
+    if (!w.engine_ok) yes.push("NoMount’s engine is not running, so nothing is hidden. Open Status.");
+    else if (w.paused) yes.push("It is shown until reboot. Tap Hide again.");
+    else if (w.hidden === null) unknown.push("Not measured: whether it is hidden now.");
+    else if (!w.hidden) {
+      yes.push(w.on_list ? "It is on your list, but not hidden now. Tap Apply now, or Reload on Status."
+        : w.on_list === null ? "It is not hidden now. Tap Reload on Status."
+        : "It is not on your hide list. Add it with Hide from app.");
+    }
+    if (w.started_before_hiding === true) yes.push("It was open before you hid it, so it can remember what it saw. Restart it.");
+    else if (w.started_before_hiding === null && w.hidden && w.running !== false) {
+      unknown.push("Not measured: whether it was open before you hid it. Restart it to be sure.");
+    }
+    const sample = (Array.isArray(w.mount_sample) ? w.mount_sample : []).slice(0, 3).join(", ");
+    if (w.mounts_seen > 0) {
+      yes.push("It can see " + w.mounts_seen + " module mount" + (w.mounts_seen === 1 ? "" : "s") +
+               (sample ? ": " + sample : "") + ".");
+      yes.push(w.manager_umount === "on" ? "Umount modules is on for it. Restart the app, or use Take over in Rules."
+        : "Turn on Umount modules for it in your root manager, then restart it.");
+    } else if (w.mounts_seen === null) {
+      unknown.push(w.running === false ? "Not measured: the mounts it can see. Open the app, then tap this again."
+                                       : "Not measured: the mounts it can see.");
+      if (w.manager_umount === "off") yes.push("Umount modules is off for it in your root manager. Turn it on, then restart it.");
+    }
+    if (w.manager_umount === null && w.mounts_seen !== 0) {
+      unknown.push("Not measured: whether Umount modules is on for it in your root manager.");
+    }
+    if (w.public_files > 0) {
+      yes.push(w.public_files === 1 ? "It sees 1 file that stays visible to hidden apps. See Always visible in Hiding."
+        : "It sees " + w.public_files + " files that stay visible to hidden apps. See Always visible in Hiding.");
+    } else if (w.public_files === null) unknown.push("Not measured: the files that stay visible to hidden apps.");
+    if (!yes.length) yes.push("NoMount found nothing it can fix for this app.");
+    return yes.concat(unknown, "NoMount does not hide the root manager app, Zygisk, changed properties or an " +
+      "unlocked bootloader, and it does not fix Play Integrity.");
+  }
+  async function whyOne(pkg, btn) {
+    if (!PKG_RE.test(pkg)) return;
+    const done = busy(btn);
+    const r = await nm("why " + shq(pkg) + " --json");
+    done();
+    const w = r.errno === 0 ? parseJson(r) : null;
+    if (!w || w.installed === undefined) { toast(r.errno !== 0 ? failText(r) : "Failed: no answer", "bad"); return; }
+    const restart = w.installed && w.running !== false &&
+      (w.started_before_hiding || (w.started_before_hiding === null && w.hidden) ||
+       (w.mounts_seen > 0 && w.manager_umount === "on"));
+    if (!(await confirmAction("Why does " + (LABELS[pkg] || pkg) + " still find root?", whyLines(w),
+      restart ? "Restart app" : "Close", restart ? "ok" : "info", "Close"))) return;
+    if (restart) restartApps([pkg]);
   }
   async function resumeOne(pkg, btn) {
     const done = busy(btn, "Hiding...");
@@ -487,13 +551,33 @@
   function sortPkgs() {
     _pkgs.sort(function (a, b) { return (LABELS[a.name] || a.name).localeCompare(LABELS[b.name] || b.name); });
   }
+  // Apps ticked in the list, hidden together in one go.
+  const PICKS = new Set();
+  function paintPicks() {
+    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app";
+    $("uidHide").textContent = label;
+    $("uidHide").classList.toggle("primary", n > 0);
+    const b = $("pkgGo");
+    if (b) { b.textContent = label; b.hidden = !n; }
+  }
+  async function hidePicks(btn) {
+    pkgHide();
+    const saved = await hideAll([...PICKS], btn);
+    saved.forEach(function (p) { PICKS.delete(p); });
+    // A pattern typed meanwhile is not a filter: it stays for the next tap.
+    if (!PICKS.size && $("uid").value.indexOf("*") < 0) $("uid").value = "";
+    paintPicks();
+  }
   // The list is drawn a part at a time: a phone can have hundreds of apps.
   const PKG_STEP = 40;
   let _pkgRest = [], _pkgT = 0;
   function pkgRow(p) {
-    return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+    const on = PICKS.has(p.name);
+    return '<div class="opt' + (on ? " on" : "") + '" role="option" aria-selected="' + on + '" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+           '<span class="uscb">' + (on ? "✓" : "") + "</span>" +
            appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
-           (isNewApp(p) ? '<span class="pnew">New</span>' : '') +
+           (HIDE_NAMES && HIDE_NAMES.has(p.name) ? '<span class="pnew">Hidden</span>'
+             : isNewApp(p) ? '<span class="pnew">New</span>' : '') +
            '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
   }
   function pkgMore() {
@@ -502,13 +586,14 @@
     const t = document.createElement("div");
     t.innerHTML = _pkgRest.splice(0, PKG_STEP).map(pkgRow).join("");
     watchIcons(t);
-    d.append(...t.childNodes);
+    const foot = $("pkgGo");
+    [...t.childNodes].forEach(function (n) { d.insertBefore(n, foot); });
   }
   $("pkgdd").addEventListener("scroll", function () {
     if (this.scrollTop + this.clientHeight * 2 >= this.scrollHeight) pkgMore();
   }, { passive: true });
   function pkgType() { _pkgSel = -1; clearTimeout(_pkgT); _pkgT = setTimeout(pkgFilter, 120); }
-  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
+  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; syncBack(); }
   function pkgBlur() { setTimeout(pkgHide, 130); }
   function pkgFilter() {
     const q = ($("uid").value || "").trim().toLowerCase();
@@ -520,17 +605,28 @@
       : _pkgs;
     // Shown once is seen: the marks stay for this visit and are gone the next time.
     if (!q) saveSeenApps();
-    const fresh = matches.filter(function (p) { return isNewApp(p); });
-    if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
+    if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); syncBack(); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
-    d.innerHTML = head;
-    _pkgRest = fresh.concat(matches.filter(function (p) { return !isNewApp(p); }));
+    d.innerHTML = head + '<button type="button" class="act primary pkggo" id="pkgGo" data-act-down="pkgGo" hidden></button>';
+    const first = function (p) { return PICKS.has(p.name) ? 0 : isNewApp(p) ? 1 : 2; };
+    _pkgRest = [0, 1, 2].flatMap(function (k) { return matches.filter(function (p) { return first(p) === k; }); });
     pkgMore();
+    paintPicks();
     d.scrollTop = 0;
     d.classList.add("show");
+    syncBack();
   }
-  function pkgPick(el) { $("uid").value = el.getAttribute("data-nm"); pkgHide(); }
+  function pkgPick(el, ev) {
+    // Keeps the field focused, so the list stays open for the next tick.
+    if (ev) ev.preventDefault();
+    const p = el.getAttribute("data-nm"), on = !PICKS.has(p);
+    if (on) PICKS.add(p); else PICKS.delete(p);
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-selected", on ? "true" : "false");
+    el.querySelector(".uscb").textContent = on ? "✓" : "";
+    paintPicks();
+  }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
     if (_pkgT && /^(Arrow(Down|Up)|Enter)$/.test(e.key)) pkgFilter();
@@ -741,6 +837,30 @@
         `</div>`;
     });
   }
+  // One command for all of them. `export`, not a VAR=val prefix: a prefix applies only to the
+  // first command of a ";"-separated list, so the others would run without NM_BIN.
+  async function blockAll(pkgs) {
+    const b = await bin();
+    return exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
+      pkgs.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
+  }
+  // Hides them in one run, so there is one restart question at the end. Returns the ones saved.
+  async function hideAll(pkgs, btn) {
+    const list = pkgs.filter(function (p) { return PKG_RE.test(p); });
+    if (!list.length) return [];
+    const done = busy(btn, "Hiding...");
+    markDirty();
+    const r = await blockAll(list);
+    const mine = function (p) { return list.indexOf(p) >= 0; };
+    const hid = justHidden(r.stdout).filter(mine), saved = justHidden(r.stdout, true).filter(mine);
+    done();
+    await Promise.all([refreshBlocked(), refreshKsuSource()]);
+    const failed = list.length - saved.length, why = failed ? (r.stderr || "").trim() : "";
+    toast((failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden") +
+          (why ? "\n" + why : ""), failed ? "bad" : "ok");
+    offerRestart(hid);
+    return saved;
+  }
   async function ksuAddGap(btn) {
     const gap = ksuGap();
     if (!gap.length) { paintKsuGap(); return; }
@@ -750,20 +870,7 @@
       "your module changes don't apply inside them." +
       (gap.length > 1 ? "\n\n" + gap.join("\n") : ""),
       gap.length === 1 ? "Hide" : "Hide all " + gap.length, "ok"))) return;
-    const done = busy(btn, "Hiding...");
-    markDirty();
-    const b = await bin();
-    const r = await exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
-      gap.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
-    const inGap = function (p) { return gap.indexOf(p) >= 0; };
-    const hid = justHidden(r.stdout).filter(inGap);
-    const saved = justHidden(r.stdout, true).filter(inGap);
-    done();
-    await Promise.all([refreshBlocked(), refreshKsuSource()]);
-    const failed = gap.length - saved.length;
-    toast(failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden",
-          failed ? "bad" : "ok");
-    offerRestart(hid);
+    hideAll(gap, btn);
   }
 
   const US = new Map();
@@ -887,12 +994,7 @@
     }
     const done = busy(btn, "Hiding...");
     markDirty();
-    const b = await bin();
-    const nmClient = b.replace(/nomount$/, "nm");
-    // `export`, not a VAR=val prefix: a prefix applies only to the FIRST command of a
-    // ";"-separated list, so picks 2..N ran without NM_BIN set at all.
-    const r = await exec(`export NM_BIN=${shq(nmClient)}; ` +
-               picks.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
+    const r = await blockAll(picks);
     const listed = await liveHides();
     // Correctness here rests entirely on reading the list back. If THAT failed, every
     // pick counts as failed and the toast says "0 hidden, N failed" -- when the blocks

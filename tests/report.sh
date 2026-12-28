@@ -27,7 +27,8 @@ cp "$2" "$R/nomount"
 N=$R/data/adb/nomount M=$R/data/adb/modules OUT=$R/sdcard/Download
 mkdir -p "$N" "$M"/{plain,off,org.listed.app}
 fake() { printf '#!/bin/sh\n%s\n' "$2" > "$R/cmd/$1"; chmod +x "$R/cmd/$1"; }
-fake getprop 'echo "[ro.serialno]: [SER1AL99]"; echo "[persist.radio.imei]: [490154203237518]"'
+fake getprop 'echo "[ro.serialno]: [SER1AL99]"; echo "[persist.radio.imei]: [490154203237518]"; echo "[ro.product.manufacturer]: [OnePlus]"; echo "[ro.product.model]: [CPH2745]"; echo "[ro.build.version.release]: [16]"; echo "[ro.build.display.id]: [CPH2745_16.0.3.501(EX01)]"'
+fake magisk 'echo "30.4:MAGISK:R"'
 fake settings 'echo "a1d2c3b4e5f60718"'
 fake dumpsys 'echo "    Account {name=Jean Tremblay, type=org.chat}"; echo "    Account {name=jean@example.org, type=com.google}"; echo "    Account {name=Bob, type=org.chat}"'
 fake dmesg 'echo "nomount: hid com.my.bank"'
@@ -78,13 +79,15 @@ fill; touch "$N/disabled"
 report; check "it is written, parked and with no engine" "$?" 0
 check "  as one file" "$(ls "$OUT" | grep -c .) $(ls "$OUT" | grep -c '^nm-report-.*\.zip$')" "1 1"
 check "  that names no app, uid, serial or account" "$(found)" ""
-for f in README.txt boot.log incident.log incident.prev guard.history modules.txt check.txt fingerprint.txt rules.txt uname.txt; do
+for f in README.txt boot.log incident.log incident.prev guard.history modules.txt device.txt check.txt fingerprint.txt rules.txt uname.txt; do
 	check "  with $f" "$(has $f)" yes
 done
 for f in uidhide uidhide.cache uidconceal apkscope; do check "  without $f" "$(has $f)" no; done
 check "a system app nobody hides from is still named" "$(grep -c 'served com.google.android.gms end' "$R/x/boot.log")" 1
 check "the module that changed is still named" "$(tail -n 1 "$R/x/incident.prev")" "since_last_good=module.plain 1 -> 7"
 check "the module list" "$(cut -d'|' -f1,3 "$R/x/modules.txt" | tr '\n' ';')" "off | off;org.listed.app | on;plain | on;"
+
+check "the phone, its ROM and the root manager" "$(tr '\n' ';' < "$R/x/device.txt")" "model=OnePlus CPH2745;android=16;rom=CPH2745_16.0.3.501(EX01);root_manager=30.4:MAGISK:R;"
 
 echo "a module named like an app"
 echo "org.listed.app 10300 0 /data/user/0/org.listed.app default none 0 1 1 @null" >> "$R/data/system/packages.list"

@@ -34,6 +34,8 @@ uname -r
 
 ## Device
 
+<!-- Attached the zip? Skip this part. -->
+
 - Model / ROM:
 - Android version:
 - Kernel (`uname -r`):

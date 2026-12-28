@@ -82,8 +82,13 @@
     return r.summary.complete !== false && !((r.summary.unmeasured || 0) > 0);
   }
 
+  // Accepted rows are still true, so what the page says about the device counts them too.
+  function allRows(r) { return ((r && r.checks) || []).concat((r && r.accepted_rows) || []); }
+  function acceptedCount(r) {
+    return ((r && r.accepted_rows) || []).length || (r && r.summary && r.summary.accepted) || 0;
+  }
   function findCheck(r, id) {
-    const cs = (r && r.checks) || [];
+    const cs = allRows(r);
     for (var i = 0; i < cs.length; i++) if (cs[i].id === id) return cs[i];
     return null;
   }
@@ -200,13 +205,15 @@
                       " had nothing to look at</span>";
     } else {
       dot.className = "hl-dot ok";
-      txt.innerHTML = "<b>Nothing found</b>" + age;
+      const okd = acceptedCount(r);
+      txt.innerHTML = "<b>Nothing found</b>" + (okd ? ' <span class="age">· ' + okd + " accepted</span>" : "") + age;
     }
     el.classList.remove("u-hide");
   }
 
   let CHECK_RUNNING = null;
-  let CHECK_AGAIN = false;
+  // The pass to run after this one, for a change it did not see.
+  let CHECK_AGAIN = null;
   // Bumped by every action that changes what a check would find.
   let DIRTY_GEN = 0, CHECK_PASS_GEN = -1;
   const FRESH_KEY = "nm_check_state";
@@ -217,7 +224,7 @@
   async function runCheck(btn) {
     const done = busy(btn, "Checking...");
     // The check in flight answers this tap too, unless something changed after it started.
-    if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
+    if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = checkPass; }
     else CHECK_RUNNING = checkLoop(checkPass);
     paintHeroDot();
     try { await CHECK_RUNNING; } finally { done(); renderCheck(CHECK); paintHeroDot(); }
@@ -225,12 +232,25 @@
   async function checkLoop(pass) {
     try {
       do {
-        CHECK_AGAIN = false;
+        CHECK_AGAIN = null;
         CHECK_PASS_GEN = DIRTY_GEN;
         await pass();
-        pass = checkPass;
-      } while (CHECK_AGAIN);
-    } finally { CHECK_RUNNING = null; CHECK_AGAIN = false; }
+        pass = CHECK_AGAIN;
+      } while (pass);
+    } finally { CHECK_RUNNING = null; CHECK_AGAIN = null; }
+  }
+  // A check behind the scenes: the findings stay on screen until the new ones are in.
+  async function recheck() {
+    if (CHECK_RUNNING) {
+      if (CHECK_PASS_GEN !== DIRTY_GEN && !CHECK_AGAIN) CHECK_AGAIN = autoPass;
+      return;
+    }
+    CHECK_RUNNING = checkLoop(autoPass);
+    renderCheck(CHECK);
+    paintHeroDot();
+    await CHECK_RUNNING;
+    renderCheck(CHECK);
+    paintHeroDot();
   }
   // This pane's exec is a root shell spawned by an app, so it inherits that app's seccomp
   // filter - and the filter denies setgroups, which the four checks that take on an app's
@@ -363,7 +383,7 @@
     $("findlist").innerHTML = '<div class="empty">Checking...</div>';
     const rep = await fetchAndStamp();
     // A new report outdates the last Absorb Scan as well.
-    if (rep && !rep.error) { CHECK = rep; forgetAbsorbScan(); }
+    if (rep && !rep.error) { CHECK = takeReport(rep); forgetAbsorbScan(); }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
     refreshStealth(); refreshStatus().then(refreshRebootNotice); paintModuleMetric();
@@ -390,19 +410,13 @@
   async function autoCheck() {
     if (CHECK_RUNNING) return;
     if (await cachedIsFresh()) return;
-    if (CHECK_RUNNING) return;
-    CHECK_RUNNING = checkLoop(autoPass);
-    renderCheck(CHECK);
-    paintHeroDot();
-    await CHECK_RUNNING;
-    renderCheck(CHECK);
-    paintHeroDot();
+    await recheck();
   }
   async function autoPass() {
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
+        CHECK = takeReport(r); forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
         refreshStatus().then(refreshRebootNotice); paintModuleMetric();
       } else toast("Check did not run: " + ((r && r.error) || "no output"), "bad");
     } catch (e) {
@@ -419,7 +433,7 @@
     ENGINE_SRC = live ? r.engine_source || null : null;
     const w = $("enginewarn");
     const c = live ? findCheck(r, "engine-build") : null;
-    const m = c && c.verdict === "warn" &&
+    const m = c && c.verdict === "warn" && r.checks.indexOf(c) >= 0 &&
       /^engine build (\S+), built into the kernel; .*released with (\S+)$/.exec(c.evidence || "");
     w.hidden = !m;
     if (m) {
@@ -430,12 +444,48 @@
     paintVersions();
   }
 
+  // "This is fine for me" moves a finding to the accepted rows. A report made before the tap
+  // does not know, so the row is moved in it until a newer one is in.
+  const ROW_ID_RE = /^[A-Za-z0-9][\w.-]*$/;
+  const ACCEPTS = new Map();
+  function takeReport(r) {
+    if (!measuredReport(r)) return r;
+    ACCEPTS.forEach(function (a, id) {
+      if (startedAfter(r, a.at)) { ACCEPTS.delete(id); return; }
+      const from = a.on ? "checks" : "accepted_rows", to = a.on ? "accepted_rows" : "checks";
+      const mine = function (c) { return c.id === id && (!a.on || c.verdict === "warn"); };
+      const rows = (r[from] || []).filter(mine), n = a.on ? rows.length : -rows.length;
+      if (!rows.length) return;
+      r[from] = r[from].filter(function (c) { return !mine(c); });
+      r[to] = (r[to] || []).concat(rows);
+      r.summary.warn = (r.summary.warn || 0) - n;
+      r.summary.accepted = (r.summary.accepted || 0) + n;
+      r.verdict = "";
+    });
+    return r;
+  }
+  async function acceptRow(btn, id, undo) {
+    if (!ROW_ID_RE.test(id || "")) return;
+    const done = busy(btn);
+    markDirty();
+    const r = undo ? await nm("accept --undo " + shq(id)) : await nm("accept " + shq(id));
+    done();
+    if (r.errno !== 0) { toast(failText(r), "bad"); return; }
+    ACCEPTS.set(id, { on: !undo, at: Date.now() });
+    CHECK = takeReport(CHECK);
+    renderCheck(CHECK);
+    refreshStatus();
+    if (undo) toast("Back in the findings", "ok");
+    else toastUndo("Moved to Accepted", "ok", function () { acceptRow(null, id, true); });
+    recheck();
+  }
+
   async function loadCheckCache() {
     if (!BOOT_ID) {
       const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id", READ)).stdout || "").trim();
       if (/^[0-9a-f-]{36}$/.test(id)) BOOT_ID = id;
     }
-    CHECK = await readCheckCache();
+    CHECK = takeReport(await readCheckCache());
     renderCheck(CHECK);
   }
 
@@ -464,13 +514,17 @@
     $("auditout").textContent = redactUids(JSON.stringify(r, null, 1));
     age.classList.remove("u-hide");
     age.textContent = "Checked " + (auAge(r.ts) || "now") + " · " +
-      (r.sections && r.sections.length ? r.sections.join(" + ") : "unknown") + " · " +
-      (r.verdict || "");
+      (r.sections && r.sections.length ? r.sections.join(" + ") : "unknown") +
+      (r.verdict ? " · " + r.verdict : "");
 
     const rows = r.checks.filter(function (c) { return isShown(c.verdict); });
     const attention = rows.filter(function (c) { return isAttention(c.verdict); });
     const unmeasured = rows.filter(function (c) { return c.verdict === "unmeasured"; });
-    const down = engineDown(r);
+    const down = engineDown(r), accepted = acceptedCount(r);
+    const was = $("accepted"), okd = r.accepted_rows || [];
+    const okdHtml = !okd.length ? "" : '<details class="ndet" id="accepted"' + (was && was.open ? " open" : "") +
+      "><summary>Accepted (" + okd.length + ")</summary>" +
+      okd.map(function (c) { return checkRow(c, true); }).join("") + "</details>";
 
     if (down) { chip.textContent = "engine down"; chip.className = "chip info"; }
     else if (guardTripped(r)) { chip.textContent = GUARD_PAUSED ? "paused" : "guard tripped"; chip.className = "chip info"; }
@@ -487,15 +541,16 @@
     // never at whether there were any to begin with. paintModuleMetric in 40-rules.js
     // already reasons this way; this ladder did not.
     else if (!measuredReport(r)) { chip.textContent = "not measured"; chip.className = "chip"; }
-    else { chip.textContent = "all clear"; chip.className = "chip ok"; }
+    else { chip.textContent = accepted ? accepted + " accepted" : "all clear"; chip.className = "chip ok"; }
 
     const s = r.summary || {};
     const clean = (s.pass || 0) + (s.not_applicable || 0) + (s.note || 0);
 
+    const oneRow = function (c) { return checkRow(c); };
     const group = function (title, gr) {
       return gr.length
         ? '<div class="fgroup">' + title + ' <span class="cnt">' + gr.length + "</span></div>" +
-          gr.map(checkRow).join("")
+          gr.map(oneRow).join("")
         : "";
     };
     const groups = function (gr) {
@@ -531,8 +586,8 @@
         return;
       }
       sub.textContent = clean + " check" + (clean === 1 ? "" : "s") +
-        " ran across " + (r.sections || []).join(" and ") + ". Nothing to report.";
-      list.innerHTML = "";
+        " ran across " + (r.sections || []).join(" and ") + ". Nothing " + (accepted ? "else " : "") + "to report.";
+      list.innerHTML = okdHtml;
       return;
     }
 
@@ -568,11 +623,11 @@
     list.innerHTML = head +
       groups(attention) +
       (unmeasured.length ? '<div class="fgroup">Not measured <span class="cnt">' +
-        unmeasured.length + "</span></div>" + unmHead + unmeasured.map(checkRow).join("")
-        : unmHead);
+        unmeasured.length + "</span></div>" + unmHead + unmeasured.map(oneRow).join("")
+        : unmHead) + okdHtml;
   }
 
-  function checkRow(c) {
+  function checkRow(c, accepted) {
     const b = [];
     b.push('<div class="frow" id="chk-' + esc(c.id) + '">');
     // Lead with the plain-English meaning the backend already writes for 65 of these, and keep
@@ -588,17 +643,23 @@
       b.push('<div class="fmean"><b>Next:</b> reboot to finish this one.</div>');
     }
     if (c.owner) b.push('<div class="fowner">From: <b>' + esc(c.owner) + "</b></div>");
-    b.push('<div class="fmeta"><span class="tag ' + (c.verdict === "note" ? "off" : "info") + '">' +
-           esc(verdictLabel(c)) + "</span>" +
+    b.push('<div class="fmeta"><span class="tag ' + (accepted || c.verdict === "note" ? "off" : "info") + '">' +
+           (accepted ? "accepted" : esc(verdictLabel(c))) + "</span>" +
            (detectorSees(c) ? '<span class="tag info">a detector can see this</span>' : "") +
            '<span class="tag off">' + esc(c.section || "") + "</span>" +
            (c.verdict === "reboot"
              ? '<button class="act u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
            "</div>");
-    if (c.fixes && c.fixes.length) {
-      b.push('<div class="fmeta">' + c.fixes.map(function (f, i) {
-        return '<button class="act ' + (i ? "u-btn-mid" : "u-btn-end") + '" data-act="runFix" ' +
-               'data-arg="' + esc(c.id) + '" data-fix="' + i + '">' + esc(f.label) + "</button>";
+    const acts = accepted ? [] : (c.fixes || []).map(function (f, i) {
+      return ['data-act="runFix" data-arg="' + esc(c.id) + '" data-fix="' + i + '"', f.label];
+    });
+    if (ROW_ID_RE.test(c.id || "") && (accepted || c.verdict === "warn")) {
+      acts.push(accepted ? ['data-act="unacceptRow" data-arg="' + esc(c.id) + '"', "Undo"]
+        : ['data-act="acceptRow" data-arg="' + esc(c.id) + '"', "This is fine for me"]);
+    }
+    if (acts.length) {
+      b.push('<div class="fmeta">' + acts.map(function (a, i) {
+        return '<button class="act ' + (i ? "u-btn-mid" : "u-btn-end") + '" ' + a[0] + ">" + esc(a[1]) + "</button>";
       }).join("") + "</div>");
     }
     b.push('<details><summary>What was measured</summary><div class="ev">' +
@@ -695,6 +756,7 @@
         (s.unmeasured || 0) + " unmeasured, " + (s.warn || 0) + " warnings, " +
         (s.pass || 0) + " passed, " + (s.not_applicable || 0) + " n/a, " + (s.note || 0) + " notes",
       "verdict: " + (CHECK.verdict || "?"),
+      "accepted: " + ((CHECK.accepted_rows || []).map(function (c) { return c.name; }).join(", ") || acceptedCount(CHECK)),
       ""
     ];
     (CHECK.checks || []).forEach(function (c) {
@@ -779,6 +841,7 @@
     }).join("") +
       '<p class="note">Nothing was sent. Attach the file to a bug report on GitHub, then delete it here: ' +
       "any app with storage access can read it.</p>" +
+      '<div class="row"><button class="act primary" data-act="openIssue">Open GitHub</button></div>' +
       REPORT_NOTES.map(function (n) { return '<p class="note">' + esc(n) + "</p>"; }).join("");
     box.classList.toggle("u-hide", !files.length);
   }
@@ -799,6 +862,17 @@
       REPORT_NOTES = said("Left out: ", /^left out: (.+)$/m).concat(said("Shortened: ", /^shortened: (.+)$/m));
     }
     refreshReports();
+  }
+  const NEW_ISSUE = "https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md";
+  async function openIssue(btn) {
+    const done = busy(btn, "Opening...");
+    // `am` can print an error and still exit 0.
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; am start -a android.intent.action.VIEW -d " +
+      shq(NEW_ISSUE) + " 2>&1");
+    done();
+    if (r.errno !== 0 || /^Error/m.test(r.stdout || "")) {
+      toast("Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.", "bad");
+    }
   }
   async function deleteReport(btn, name) {
     if (!REPORT_RE.test(name || "")) return;
@@ -961,6 +1035,7 @@
     RESTORE_BUSY = false;
     toast(r.errno === 0 ? "Restored · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
     if (r.errno !== 0) return;
+    noteReboot("restore");
     await restoreClose();
     await refreshAll();
     rebootDevice(null, "Your settings are restored.");
@@ -993,7 +1068,7 @@
 
   // The commands a row may offer. A report from another build must not run anything else.
   const FIX_VERBS = ["public add", "module serve", "module skip"];
-  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload"];
+  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload", "absorb"];
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
@@ -1010,14 +1085,16 @@
     const r = plain
       ? (verb === "uid apply" ? await nm("uid apply")
         : verb === "guard rearm" ? await nm("guard rearm")
-        : verb === "guard resume" ? await nm("guard resume") : await nm("reload"))
+        : verb === "guard resume" ? await nm("guard resume")
+        : verb === "absorb" ? await nm("absorb") : await nm("reload"))
       : verb === "public add"
       ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
       : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
       : await nm("module skip " + shq(rest[0]));
     let ok = r.errno === 0;
-    let msg = ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
-                 : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
+    let msg = verb === "reload" ? reloadSaid(r) : verb === "absorb" ? absorbSaid(r)
+      : ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
+           : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
     if (ok && f.reload) {
       const rl = await nm("reload");
       ok = rl.errno === 0;
@@ -1028,9 +1105,28 @@
     PLAN_BY_MODULE = null;
     done();
     await refreshAll();
-    if (ok) runCheck(null);
+    // A partial reload (3) changed something too.
+    if (ok || r.errno === 3) recheck();
   }
 
+  // Choices saved in this boot that only the next one applies, for the banner.
+  const NOTE_KEY = "nm_reboot_note";
+  const NOTES = {
+    module: "your module choice is saved",
+    restore: "your settings are restored",
+  };
+  function rebootNotes() {
+    let n = null;
+    try { n = JSON.parse(localStorage.getItem(NOTE_KEY) || "null"); } catch (e) {}
+    return n && BOOT_ID && n.boot === BOOT_ID && Array.isArray(n.why)
+      ? n.why.filter(function (k) { return Object.prototype.hasOwnProperty.call(NOTES, k); }) : [];
+  }
+  function noteReboot(why) {
+    if (!BOOT_ID) return;
+    const all = new Set(rebootNotes().concat([why]));
+    try { localStorage.setItem(NOTE_KEY, JSON.stringify({ boot: BOOT_ID, why: [...all] })); } catch (e) {}
+    refreshRebootNotice();
+  }
   // Everything that waits for a reboot, in one line.
   async function refreshRebootNotice() {
     const w = $("rebootwarn");
@@ -1052,6 +1148,8 @@
     if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
     // While parked or paused a reboot alone serves nothing.
     if (PENDING_MY > 0 && GUARD_TRIPPED !== true) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
+    if (REARMED) why.push("NoMount comes back on");
+    rebootNotes().forEach(function (k) { why.push(NOTES[k]); });
     if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
     w.hidden = !why.length;
     if (why.length) {
@@ -1060,6 +1158,17 @@
     }
   }
 
+  // The names of FinaSU's mount settings that leave NoMount out.
+  const FOLK_NAMES = { builtin: "Built-in (Magic Mount)", nomount: "Built-in (VFS)", off: "Mounting off" };
+  // What service.sh found when the manager never called NoMount.
+  function noEntryText(cause, folk) {
+    return cause === "folk" ? "FinaSU did not call NoMount: its Folk Mount setting is " +
+        (Object.prototype.hasOwnProperty.call(FOLK_NAMES, folk) ? FOLK_NAMES[folk] : "not Automatic") +
+        ". Set it to Automatic, then reboot."
+      : cause === "engine" ? "FinaSU serves your modules itself, because the Suite has no engine for this kernel."
+      : cause === "script" ? "The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks."
+      : "On KernelSU that means the manager has no metamodule support: update it.";
+  }
   async function refreshIncident() {
     const inc = await readIncident();
     const txt = inc.txt;
@@ -1129,8 +1238,8 @@
           "Another metamodule (<span class=\"mono\">" + esc(holder) + "</span>) holds the " +
           "metamodule slot, so the manager never calls NoMount: remove it, or reinstall NoMount. " + btn
         : now
-        ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. On " +
-          "KernelSU that means the manager has no metamodule support: update it. " + btn
+        ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. " +
+          noEntryText(field("cause"), field("folk_mount")) + " " + btn
         : "\u26a0\ufe0f An earlier boot recorded an incident. The Suite is running now \u2014 " +
           "this is a saved record, not current state. " + btn;
     }

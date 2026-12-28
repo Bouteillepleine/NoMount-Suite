@@ -7,7 +7,8 @@
 //     SKIP list and its whole-element rule for elements whose children are all inline tags;
 //  2. every string the js/ parts hand to the screen as a plain literal (toast, busy, confirm,
 //     textContent, addAction, the posture card's say(), and the closed word tables);
-//  3. SAMPLES below: strings the page builds from a template, one instance of each.
+//  3. SAMPLES below: strings the page builds from a template, one instance of each;
+//  4. every finding, fix button and absorb line, read from src/*.rs by webui-findings.js.
 // A string fails when tr() leaves it untranslated and it still has an English word that is not
 // an identifier (a package, path, version, all-caps code, or a name in ALLOW).
 'use strict';
@@ -207,7 +208,7 @@ const CALLS = [
   [/\b(?:ksuPaint|isoPaint)\(/g, [1]],
   [/\.textContent = /g, [0], ';'],
 ];
-const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS'];
+const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS', 'NOTES', 'MISS_TEXT'];
 for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWith('.js') && n !== '05-i18n.js')) {
   const src = read('js/' + f);
   for (const [re, idx, stop] of CALLS) {
@@ -224,12 +225,12 @@ for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWit
     }
   }
   for (const t of TABLES) {
-    const m = src.match(new RegExp('const ' + t + ' = (\\{[\\s\\S]*?\\n  \\});'));
+    const m = src.match(new RegExp('const ' + t + ' = (\\{[\\s\\S]*?\\});'));
     if (!m) continue;
     const obj = vm.runInNewContext('(' + m[1] + ')');
     for (const k of Object.keys(obj)) {
       const v = obj[k];
-      const shown = Array.isArray(v) ? [v[1]] : v && typeof v === 'object' ? [v.label] : [v];
+      const shown = t === 'MISS_TEXT' ? v : Array.isArray(v) ? [v[1]] : v && typeof v === 'object' ? [v.label] : [v];
       for (const s of shown) {
         for (const part of String(s).split(' · ')) if (untranslated(part)) miss('js/' + f + ' ' + t, part);
       }
@@ -279,8 +280,76 @@ const SAMPLES = [
   'The hide run did not finish: 2 hidden, 1 not',
   'engine 1.36.14, this Suite has 1.36.15',
   'engine v36 · 1.36.14 · in kernel',
+  'Reloaded · 3 files added, 1 removed · 2 wait for a reboot',
+  'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
+  'Reloaded · nothing changed',
+  'Nothing taken over',
+  '. FinaSU did not call NoMount: its Folk Mount setting is Built-in (Magic Mount). Set it to Automatic, then reboot.',
+  '. FinaSU serves your modules itself, because the Suite has no engine for this kernel.',
+  '. The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks.',
+  'Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.',
+  'Why does My Bank still find root?',
+  'It can see 2 module mounts: /system/a, /system/b.',
+  'It can see 1 module mount.',
+  'It sees 2 files that stay visible to hidden apps. See Always visible in Hiding.',
+  'Accepted (2)',
+  '2 accepted',
+  '· 2 accepted',
+  'clean, 2 accepted',
+  '15 checks ran across plan and device. Nothing else to report.',
+  'NoMount comes back on',
 ];
+// The lines of "Why does this app still find root?".
+const why = read('js/50-apps.js').match(/function whyLines[\s\S]*?\n  \}/)[0];
+for (const m of why.matchAll(/(?:push|return|\? |: )\(?\[?((?:"[^"]*"(?:\s*\+\s*)?)+)/g)) {
+  const s = vm.runInNewContext(m[1].trim().replace(/\+$/, ''));
+  if (/^[A-Z].*\.$/.test(s) && untranslated(s)) miss('js/50-apps.js whyLines', s);
+}
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
+
+// ---- 4. what `nomount check` and `nomount absorb` print ------------------------------------------
+// Words that stay as they are inside Chinese, next to paths, `commands` and names with _ / : or a digit.
+const TERMS = new Set([...ALLOW, ...('app-zygote ghostpaths APK DenyList Zygisk Xposed Magisk ROM FIFO FD EROFS ENOENT apkscope bind chroot erofs ' +
+  'exec find forkSystemServer fork ghost hook hosts inode maps mirror nsenter open pid readdir redacted rmdir root ' +
+  'seccomp Seccomp setgroups setresuid shell stat tmpfs vs WebUI xattr zip').split(' ')]);
+function leftover(s) {
+  return (s.replace(/`[^`]*`/g, ' ').replace(/(^|[^\w.])\/[\w./~=-]+/g, '$1 ').replace(/com\.demo\.app|--include-dirs|product\(3\) system\(4\)|\.replace\b/g, ' ')
+    .match(/[A-Za-z][\w./*@:-]*/g) || [])
+    .filter((w) => !/[_\d/*@:]|\.(?:sh|txt|log|list|conf|ko)$/.test(w) && !TERMS.has(w.replace(/[.-]+$/, '')));
+}
+function shown(where, s, out) {
+  if (out === null) { miss(where + ' (no Chinese)', s); return; }
+  const left = leftover(out);
+  if (left.length) miss(where + ' (left in English: ' + left.join(' ') + ')', s);
+}
+const X = require('./webui-findings.js').findings(ROOT);
+for (const e of X.errors) misses.push(e);
+for (const k of ['names', 'meanings', 'fixes']) for (const [w, s] of X[k]) shown(w, s, I.tr(s));
+for (const [w, s] of X.owners) shown(w + ' owner', s, I.trHtml('From: <b>' + s + '</b>').replace(/<\/?b>/g, ''));
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// The Status card shows a meaning inside its own sentence.
+for (const [w, s] of X.meanings) {
+  if (/\.$/.test(s)) shown(w + ' on Status', s, decode(I.trHtml(esc(s).replace(/&quot;/g, '"') + ' Open <b>Checks</b>.').replace(/<\/?b>/g, '')));
+}
+// Take over shows the whole output as one text, Scan one row a line, built by the page's own code.
+const all = X.lines.map(([, s]) => s);
+shown('src/absorb.rs, as Take over shows it', all[0] + ' ...', I.tr(all.join('\n')));
+const rules = read('js/40-rules.js');
+const scan = (rules.match(/const KINDS = \[[\s\S]*?\n      \];\n[\s\S]*?box\.innerHTML = lines\.map\((function \(l\) \{[\s\S]*?\n      \})\)\.join/) || [])[0];
+if (!scan) misses.push('js/40-rules.js: the code that draws a Scan line was not found');
+else {
+  const draw = vm.runInNewContext('(function (esc) {' + scan.replace(/box\.innerHTML = lines\.map\(/, 'return (').replace(/\)\.join$/, ');') + '})')(esc);
+  for (const [w, s] of X.lines) {
+    for (const m of draw(s).matchAll(/<(?:div|span) class="(empty|ab-why|tag[^"]*)">([^<]*)</g)) {
+      const text = decode(m[2]);
+      if (leftover(text).length) shown(w + ' as Scan shows it', text, I.tr(text));
+    }
+  }
+}
+const uniq = (k) => new Set(X[k].map(([, s]) => s)).size;
+const sites = (k) => new Set(X[k].map(([w]) => w)).size;
+const found = `${uniq('names')} names, ${uniq('meanings')} forms of ${sites('meanings')} meanings, ${uniq('fixes')} button texts, ` +
+  `${uniq('lines')} forms of ${sites('lines')} absorb lines`;
 
 if (misses.length) {
   console.error(misses.length + ' string(s) show in English on the zh-CN page:');
@@ -288,3 +357,5 @@ if (misses.length) {
   process.exit(1);
 }
 console.log('zh-CN coverage OK');
+console.log(`  from src: ${found}`);
+console.log(`  not checked: ${X.quiet} texts of rows the page never shows, ${X.stderr} absorb error lines`);

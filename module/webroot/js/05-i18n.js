@@ -50,7 +50,8 @@
     "Open Rules": "打开规则",
     "Module coverage": "模块覆盖",
     "Reload": "重新加载",
-    "Installed or removed a module? Tap Reload, no reboot needed.": "装了或删了模块？点重新加载即可，无需重启。",
+    "Removed, disabled or edited a module? Tap Reload. A newly installed one needs a reboot first.":
+      "移除、停用或修改了模块？点重新加载。新安装的模块需要先重启。",
     "Clear rules": "清除规则",
     "What apps can see": "应用能看到什么",
     "Checking what apps can see...": "正在检查应用能看到什么...",
@@ -161,34 +162,34 @@
       "SELinux 拒绝了此页面使用 netlink 套接字，所以引擎无法应答。注入很可能仍在生效。“检查”中的检查在此页面之外运行，可以确认。",
     "Open Checks": "打开检查",
     "Engine module not loaded": "引擎模块未加载",
-    "the NoMount module did not load on this kernel, so nothing is being injected. Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
+    "The NoMount module did not load on this kernel, so nothing is being injected. Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
       "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请刷入内置 NoMount 的内核，或把为此内核构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
     "No kernel driver": "没有内核驱动",
     "No engine": "没有引擎",
-    "neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
+    "Neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
       "内核和已加载的模块都没有提供 NoMount 引擎，所以没有注入任何内容。boot.log 会写明本次开机尝试了什么。",
     "No answer": "没有应答",
-    "the root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
+    "The root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
       "root 管理器没有返回此页面命令的结果，所以引擎状态未知。请按刷新重新获取。",
-    "this kernel was not built with NoMount. Flash one that was, or the release zip, which carries the engine as a module, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
+    "This kernel was not built with NoMount. Flash one that was, or the release zip, which carries the engine as a module, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
       "这个内核构建时没有包含 NoMount。请刷入包含它的内核，或刷入以模块形式附带引擎的正式版 zip，然后重启。当前没有注入任何内容。预编译的 OnePlus 内核：github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · 源码：github.com/Bouteillepleine/NoMount-Suite",
     "Rule list incomplete": "规则列表不完整",
-    "the engine's rule list was cut off mid-read (rules were changing), so its state is unknown, not missing. Press refresh to ask again.":
+    "The engine's rule list was cut off mid-read (rules were changing), so its state is unknown, not missing. Press refresh to ask again.":
       "引擎的规则列表在读取中途被截断（规则正在变化），所以状态是未知，而不是缺失。请按刷新重新获取。",
     "Engine slow to answer": "引擎应答缓慢",
-    "the rule list timed out, so its state is unknown. Press refresh to ask again.":
+    "The rule list timed out, so its state is unknown. Press refresh to ask again.":
       "规则列表读取超时，所以状态未知。请按刷新重新获取。",
     "Engine too old": "引擎版本过旧",
-    "the engine refused the rule-list request, so it predates this Suite. Flash a kernel built from a current NoMount ref.":
+    "The engine refused the rule-list request, so it predates this Suite. Flash a kernel built from a current NoMount ref.":
       "引擎拒绝了规则列表请求，说明它比这个 Suite 旧。请刷入用当前 NoMount 源码构建的内核。",
     "Engine refused the rule list": "引擎拒绝了规则列表请求",
     "No root manager": "没有 root 管理器",
-    "this page only works inside a root manager's WebUI, which runs its commands.":
+    "This page only works inside a root manager's WebUI, which runs its commands.":
       "此页面只能在 root 管理器的 WebUI 中使用，由它来执行命令。",
-    "the engine did not answer. boot.log may say why.": "引擎没有应答。boot.log 可能会说明原因。",
+    "The engine did not answer. boot.log may say why.": "引擎没有应答。boot.log 可能会说明原因。",
     "Suite not running": "Suite 未运行",
     "Disabled": "已停用",
-    "the bootloop guard tripped. Re-arm it in Checks → Bootloop guard, then reboot.":
+    "The bootloop guard tripped. Re-arm it in Checks → Bootloop guard, then reboot.":
       "开机循环保护已触发。请在 检查 → 开机循环保护 中重新启用，然后重启。",
     "Active": "运行中",
     "modules injected": "模块已注入",
@@ -422,7 +423,54 @@
     "Hidden again": "已重新隐藏",
     "Put back": "已放回",
     "Put back · reboot to finish": "已放回 · 重启后完成",
+    "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
+    "nothing changed": "没有变化",
+    "Another NoMount built in": "内核中有另一个 NoMount",
+    "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it.":
+      "这个内核内置了另一个 NoMount，Suite 的引擎无法与它同时运行。请使用不含它的内核。",
+    "the kernel changed, and the Suite kept only the engine for the old one. Reinstall the Suite zip, then reboot.":
+      "内核已更换，而 Suite 只保留了旧内核的引擎。请重新安装 Suite 的 zip，然后重启。",
+    "this version of the Suite has no engine for this kernel. Update the Suite, then reboot.":
+      "这个版本的 Suite 没有适用于此内核的引擎。请更新 Suite，然后重启。",
+    ". FinaSU serves your modules itself, because the Suite has no engine for this kernel.":
+      "。Suite 没有适用于此内核的引擎，所以由 FinaSU 自己提供你的模块。",
+    ". The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks.":
+      "。管理器没有运行 NoMount 的挂载脚本。请重启。如果再次出现，请在“检查”中点“反馈问题”。",
+    "Open GitHub": "打开 GitHub",
+    "Opening...": "正在打开…",
+    "Still finds root?": "仍能发现 root？",
+    "It is not installed.": "该应用未安装。",
+    "NoMount’s engine is not running, so nothing is hidden. Open Status.": "NoMount 的引擎没有运行，所以没有隐藏任何内容。请打开“状态”。",
+    "It is shown until reboot. Tap Hide again.": "它被设为显示到重启。请点“重新隐藏”。",
+    "It is on your list, but not hidden now. Tap Apply now, or Reload on Status.": "它在你的列表中，但现在没有隐藏。请点“立即应用”，或在“状态”中点“重新加载”。",
+    "It is not on your hide list. Add it with Hide from app.": "它不在你的隐藏列表中。请用“对应用隐藏”添加。",
+    "It was open before you hid it, so it can remember what it saw. Restart it.": "它在你隐藏之前就已打开，可能记得看到过的内容。请重启该应用。",
+    "Not measured: whether it was open before you hid it. Restart it to be sure.": "未测量：它是否在你隐藏之前就已打开。为保险起见，请重启该应用。",
+    "Umount modules is on for it. Restart the app, or use Take over in Rules.": "已对它开启“卸载模块”。请重启该应用，或在“规则”中使用“接管”。",
+    "Turn on Umount modules for it in your root manager, then restart it.": "请在 root 管理器中对它开启“卸载模块”，然后重启该应用。",
+    "Umount modules is off for it in your root manager. Turn it on, then restart it.": "root 管理器中没有对它开启“卸载模块”。请开启，然后重启该应用。",
+    "Not measured: the mounts it can see. Open the app, then tap this again.": "未测量：它能看到的挂载。请打开该应用，然后再点一次。",
+    "Not measured: the mounts it can see.": "未测量：它能看到的挂载。",
+    "Not measured: the list of installed apps could not be read. Try again.": "未测量：无法读取已安装应用的列表。请重试。",
+    "Not measured: whether it is hidden now.": "未测量：它现在是否已隐藏。",
+    "Not measured: the files that stay visible to hidden apps.": "未测量：对已隐藏应用仍然可见的文件。",
+    "It is not hidden now. Tap Reload on Status.": "它现在没有隐藏。请在“状态”中点“重新加载”。",
+    "Not measured: whether Umount modules is on for it in your root manager.": "未测量：root 管理器中是否对它开启了“卸载模块”。",
+    "no answer": "没有应答",
+    "It sees 1 file that stays visible to hidden apps. See Always visible in Hiding.": "它能看到 1 个对已隐藏应用仍然可见的文件。请查看“隐藏”中的“始终可见”。",
+    "NoMount found nothing it can fix for this app.": "NoMount 没有发现自己能为此应用解决的问题。",
+    "NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.":
+      "NoMount 不隐藏 root 管理器应用、Zygisk、被修改的属性或已解锁的 bootloader，也不能修复 Play Integrity。",
+    "Tick one app to unhide, or tap ✕ on its row": "只勾选一个要取消隐藏的应用，或点它那一行的 ✕",
+    "This is fine for me": "我可以接受",
+    "Moved to Accepted": "已移到“已接受”",
+    "Back in the findings": "已移回发现列表",
+    "accepted": "已接受",
+    "NoMount comes back on at the next boot.": "NoMount 将在下次开机时恢复。",
+    "NoMount comes back on": "NoMount 恢复运行",
+    "your module choice is saved": "你的模块选择已保存",
+    "your settings are restored": "你的设置已恢复",
     "Pick a backup": "选择一个备份",
     "Open": "打开",
     "Nothing to restore. It matches your settings": "无需恢复，它与当前设置相同",
@@ -703,6 +751,392 @@
     "Keep them visible": "保持它们可见",
     "Serve it": "提供它",
     "Leave it off": "保持关闭",
+    // Checks: names, meanings and the reasons inside them.
+    "Hide them now": "立即隐藏",
+    "NoMount serves these files itself and removes the mounts, for every module where it can. An open app keeps what it saw until it restarts.":
+      "NoMount 会自行提供这些文件并移除挂载，对所有能接管的模块都这样做。已打开的应用在重启前保持原来的视图。",
+    "Nothing is served until you reboot. If that boot fails, the guard parks the Suite again.":
+      "在你重启之前不会提供任何内容。如果那次开机失败，保护会再次停用 Suite。",
+    "KernelSU DenyList followed but unreadable": "正在跟随 KernelSU DenyList，但无法读取",
+    "KernelSU umount-by-default ON while followed":
+      "跟随 DenyList 时，KernelSU 的默认卸载处于开启",
+    "PM-published files open for a hidden app": "被隐藏的应用能否打开 Android 登记的文件",
+    "PM-published rule not opted out of hiding": "Android 登记的文件没有排除在隐藏之外",
+    "apkscope cannot be resolved": "无法解析 apkscope",
+    "bind-mounts its own content": "模块自行 bind 挂载内容",
+    "boot guard armed": "开机循环保护状态",
+    "engine build": "引擎版本",
+    "engine module guards not all armed": "引擎模块的防护没有全部启用",
+    "engine predates the hiding opt-out": "引擎太旧，不支持隐藏例外",
+    "engine responding": "引擎应答",
+    "engine rule dump": "引擎规则列表",
+    "engine strips the opt-out from a replaced PM-published file":
+      "引擎对被替换的登记文件忽略隐藏例外",
+    "engine too old for apkscope": "引擎太旧，不支持 apkscope",
+    "erofs directory shape": "erofs 目录大小",
+    "foreign mount absorb cannot take": "NoMount 无法接管的挂载",
+    "foreign mount in another namespace": "另一个命名空间中的外部挂载",
+    "foreign mount over the ROM": "覆盖在 ROM 上的外部挂载",
+    "ghost cloak answers unlike a missing name": "ghost 隐藏的应答与不存在的名称不同",
+    "ghost cloak compiled in but not effective": "ghost 隐藏已编入内核，但没有生效",
+    "ghost cloak could not be read": "无法读取 ghost 隐藏的路径",
+    "ghost cloak coverage not tested": "ghost 隐藏的覆盖范围未测试",
+    "ghost cloak list could not be parsed": "无法解析 ghost 隐藏的列表",
+    "ghost cloak not populated": "ghost 隐藏的列表为空",
+    "ghost cloak not verified": "ghost 隐藏未验证",
+    "ghost cloak only partly sampled": "ghost 隐藏只抽样了一部分",
+    "ghost cloak only partly verified": "ghost 隐藏只验证了一部分",
+    "ghost cloak over-reaches": "ghost 隐藏的应答自相矛盾",
+    "ghost cloak sample could not be classified": "无法归类 ghost 隐藏的样本",
+    "hidden apps not applied": "隐藏列表没有全部生效",
+    "hidden name still listed in its folder": "隐藏的名称仍出现在文件夹列表中",
+    "hide list not readable": "无法读取隐藏列表",
+    "image-backed or chroot module": "使用镜像或 chroot 的模块",
+    "injected files in maps": "maps 中的注入文件",
+    "injected inode band": "注入文件的 inode 区间",
+    "isolated-process pools": "隔离进程池",
+    "kernel surfaces": "内核中的痕迹",
+    "live rule disagrees with the plan": "生效规则与计划不一致",
+    "live rule the plan cannot account for": "计划中没有的生效规则",
+    "live rules not fully accounted for": "生效规则没有全部核对",
+    "live rules partly unreadable": "部分生效规则无法读取",
+    "missing backing": "源文件缺失",
+    "module content not served": "模块内容未提供",
+    "module entry refused": "模块条目被拒绝",
+    "module mount left by design": "按设计保留的模块挂载",
+    "module mount not absorbed": "未接管的模块挂载",
+    "module set could not be read": "无法读取已安装的模块",
+    "mount survey did not run": "挂载检查未运行",
+    "my_* changes wait for the next boot": "my_* 更改等待下次开机",
+    "my_* rule the boot pass could not apply": "开机处理未能应用的 my_* 规则",
+    "needs Magisk's mirror": "需要 Magisk 的 mirror",
+    "no such partition": "没有这个分区",
+    "not FD-allowlisted": "不在 FD 白名单中",
+    "partition name nested": "分区名称重复嵌套",
+    "partition-root rule live": "分区根目录上有生效规则",
+    "per-UID consistency canary": "应用与 root 看到的内容对照",
+    "per-UID settings unreadable": "无法读取按应用的设置",
+    "plan cross-checks did not run": "计划对照未运行",
+    "plan live-rule checks did not run": "计划与生效规则的对照未运行",
+    "planned rule not live": "计划的规则未生效",
+    "planned rules are live": "计划的规则是否生效",
+    "readdir ino vs stat ino": "readdir 与 stat 的 inode 对照",
+    "served bytes match the rule": "提供的内容与规则对照",
+    "synthesized dir inode range": "Suite 创建的文件夹的 inode 范围",
+    "synthesized inode collision": "Suite 创建的 inode 冲突",
+    "take over record unreadable": "无法读取接管记录",
+    "target claimed twice": "多个模块修改同一文件",
+    "tmpfs over the ROM": "覆盖在 ROM 上的 tmpfs",
+    "wide replacement expansion": "替换标记展开过多",
+    "writes into a ROM partition": "写入 ROM 分区",
+    "xattr agrees with open for a hidden app": "被隐藏应用的 xattr 与 open 对照",
+    "zero-mount posture": "无挂载状态",
+    "zygote maps a rule hidden apps are not served": "zygote 映射了被隐藏应用得不到的文件",
+    "The probe child died before answering, so this was not tested.":
+      "探测子进程在应答前就退出了，所以未测试。",
+    "The probe child was killed for calling a syscall its seccomp filter does not allow, so this was not tested. Taking on another uid needs setgroups and setresuid, which Android's app filter denies.":
+      "探测子进程调用了 seccomp 过滤器不允许的系统调用而被终止，所以未测试。切换到其他 uid 需要 setgroups 和 setresuid，而 Android 的应用过滤器会拒绝它们。",
+    "The probe could not be set up, so this was not tested.": "无法准备探测，所以未测试。",
+    "The probe could not be started, so this was not tested.": "无法启动探测，所以未测试。",
+    "The probe could not take on the hidden app's identity, so this was not tested.":
+      "探测无法切换到被隐藏应用的身份，所以未测试。",
+    "The probe exited without answering, so this was not tested.":
+      "探测没有应答就退出了，所以未测试。",
+    "This report was written by a root shell that carries an app's seccomp filter - the manager's WebUI runs commands that way. The filter survives fork and exec and allows neither setgroups nor setresuid, so no uid-dropping probe can run here and none was attempted. Run `nomount check` from a terminal, or read the report the boot pass writes: both run unfiltered and do measure this.":
+      "这份报告由带有应用 seccomp 过滤器的 root shell 生成 - 管理器的 WebUI 就是这样运行命令的。该过滤器在 fork 和 exec 之后仍然有效，且不允许 setgroups 和 setresuid，所以这里无法运行需要切换 uid 的探测，也没有尝试。请在终端中运行 `nomount check`，或查看开机处理生成的报告：两者都不受此限制，能测量这一项。",
+    "The folders this needed to read would not open, so this was not tested.":
+      "需要读取的文件夹打不开，所以未测试。",
+    "This was not tested.": "未测试。",
+    "What was read looks fine.": "已读取的部分正常。",
+    "Folders the Suite created carry inode numbers far outside the ROM's range, so one filtered find returns exactly them.":
+      "Suite 创建的文件夹的 inode 编号远超 ROM 的范围，用一条带筛选的 find 命令就能准确找出它们。",
+    "Something the Suite created reports the same identity number as a real ROM file or folder. Nothing on a real device does that, so one scan of the partition finds what the Suite invented.":
+      "Suite 创建的某个文件或文件夹与真实的 ROM 文件或文件夹 inode 编号相同。真实设备上不会这样，所以扫描一遍分区就能找出 Suite 创建的内容。",
+    "The partition was too large to scan fully, so this was not settled.":
+      "分区太大，无法完整扫描，所以没有结论。",
+    "Nothing could be opened to compare against, so this was not settled.":
+      "没有能打开的对照对象，所以没有结论。",
+    "A folder's size no longer matches its contents, which shows a name was added or hidden. Reading it needs a purpose-built detector.":
+      "某个文件夹的大小与内容不再相符，说明有名称被添加或隐藏。只有专门的检测器才能读出这一点。",
+    "The process list could not be read, so this was not tested.":
+      "无法读取进程列表，所以未测试。",
+    "A mapping reports another inode than stat() does for the same path. On the engine module the maps spoof had no free note for it; it logs that table pressure once.":
+      "同一路径在内存映射中的 inode 与 stat() 的结果不同。如果使用引擎模块，说明 maps 伪装的记录表已满；这种情况只会记录一次日志。",
+    "On a built-in engine the kernel was built without the show_map_vma() hunk of the integration patch: rebuild it with the patch applied. On the engine module the maps guard is off or had no free note.":
+      "如果引擎内置于内核，说明编译内核时缺少集成补丁中的 show_map_vma() 部分：请打上补丁后重新编译。如果使用引擎模块，说明 maps 防护已关闭，或记录表已满。",
+    "No process would show its memory map, so this was not tested.":
+      "没有进程允许读取它的内存映射，所以未测试。",
+    "Some processes could not be read, so a clean result is not proven.":
+      "有些进程无法读取，所以不能证明结果干净。",
+    "Some open files still point at their pre-change contents. That is normal right after a rule change and a reboot clears it - but the list that would confirm that could not be read, so this was not settled either way.":
+      "有些已打开的文件仍指向更改前的内容。刚改过规则时这很正常，重启后就会消失 - 但用来确认这一点的列表无法读取，所以没有结论。",
+    "Not tested - the hide list could not be read.": "未测试 - 无法读取隐藏列表。",
+    "None of the files these rules serve FROM could be opened even as root, so there was nothing to compare the app's read against and the question could not be put.":
+      "这些规则的源文件连 root 也打不开，没有内容可与应用读到的对照，所以无法检查。",
+    "Some published files could not be tested - they refused the app for a reason that has nothing to do with hiding - so this is an incomplete result, not a clean one.":
+      "有些已登记的文件无法测试 - 它们拒绝应用访问的原因与隐藏无关 - 所以结果不完整，不代表干净。",
+    "Some rules serve from a file that no longer opens even as root - usually a module removed or updated without a reload - so they could not be compared, and this is an incomplete result, not a clean one.":
+      "有些规则的源文件连 root 也打不开了 - 通常是移除或更新模块后没有重新加载 - 所以无法对照，结果不完整，不代表干净。",
+    "A hidden app can open every file Android told it about, but for some of them it is handed the ROM's original instead of your module's version -- while Android still advertises your version's number and signature for that path. An app that checks gets two different answers about one file.":
+      "被隐藏的应用能打开 Android 告知的每个文件，但其中一些得到的是 ROM 原版，而不是你模块的版本，而 Android 公布的仍是模块版本的版本号和签名。会核对的应用对同一个文件会得到两个不同的答案。",
+    "A hidden app is being told those files do not exist, while Android tells it they do. No ordinary device answers both ways about one file, and banking apps that walk the package list crash on it. Stop hiding from that app, or drop the rules that publish files to it. If your engine is too old to express the opt-out, the plan section says so and names the version.":
+      "被隐藏的应用得知这些文件不存在，而 Android 却说它们存在。正常设备不会对同一个文件给出两种答案，会遍历应用包列表的银行应用会因此崩溃。请停止对该应用隐藏，或去掉向它公布文件的规则。如果你的引擎太旧，不支持隐藏例外，“计划”部分会说明并给出版本。",
+    "Could not read the mount table, so whether a module emptied a ROM folder this way is unknown.":
+      "无法读取挂载表，所以不知道是否有模块用这种方式清空了 ROM 文件夹。",
+    "Could not read the mount table, so whether anything foreign is mounted over the ROM is unknown.":
+      "无法读取挂载表，所以不知道 ROM 上是否有外部挂载。",
+    "The engine is not answering, so nothing is being injected. Everything below is measuring a device with no hiding on it - not a clean bill of health.":
+      "引擎没有应答，所以没有注入任何内容。下面各项测量的是没有隐藏的设备，不代表一切正常。",
+    "None of the injected files could be opened even as root, so the question this check asks could not be put.":
+      "注入文件连 root 也打不开，所以无法进行这项检查。",
+    "An app you hid cannot open these files, but the kernel still answers questions about them - so the app learns the file is there and that something is keeping it away, which is louder than the file simply not existing.":
+      "你隐藏的应用打不开这些文件，但内核仍会回答有关它们的查询 - 应用因此知道文件存在，而且有东西在阻止访问，这比文件不存在更显眼。",
+    "Nothing was leaked in the direction that matters most - no app you hid learned about a file it could not open. But these files answered open() and then refused xattr, which is the same disagreement with the signs swapped, and a stock file never behaves that way. The two surfaces have to agree in both directions.":
+      "最重要的方向没有泄露 - 你隐藏的应用都不知道自己打不开的文件。但这些文件能用 open() 打开，却拒绝 xattr 查询，这是相反方向的同一种矛盾，原厂文件绝不会这样。两种结果在两个方向上都必须一致。",
+    "Nothing was hidden from the app you hid, but not because every file is stock to it: some could not be tested, or it read what root reads. That is harmless when the module's copy is identical to stock. Not tested.":
+      "没有发现对该应用隐藏的文件，但这不表示它看到的都是原厂文件：有些无法测试，或者它读到的内容与 root 相同。如果模块的副本与原厂相同，这没有影响。未测试。",
+    "The app you hid read exactly what root reads for these files. That is harmless when the module's copy is identical to stock (a hosts file not yet edited, a folder copied whole). If the module changed them, hiding is not applying to them.":
+      "你隐藏的应用读到的这些文件与 root 读到的完全相同。如果模块的副本与原厂相同（例如尚未编辑的 hosts 文件，或整个复制的文件夹），这没有影响。如果模块改动过它们，说明隐藏对它们没有生效。",
+    "The checks below that need the rule list could not run, and neither could the plan section's cross-checks against the live rules. Nothing in this report is a clean result. This row is the whole of the problem - the other 'did not run' rows are its consequences, not separate faults.":
+      "下面需要规则列表的检查无法运行，“计划”部分与生效规则的对照也无法运行。这份报告中没有一项能算作干净。问题只在这一项 - 其他“未运行”的项目都是它的后果，不是单独的故障。",
+    "Not tested - the rule list this needs could not be read.":
+      "未测试 - 无法读取所需的规则列表。",
+    "The engine listed its rules and some lines were in a shape this build does not know -- usually an engine newer than the Suite. Rules missing from the list look exactly like rules that went away, so nothing below that counts rules is a clean result. Update the Suite to match the engine.":
+      "引擎列出了规则，但有些行的格式此版本不认识，通常是因为引擎比 Suite 新。列表中缺少的规则与已消失的规则看起来一样，所以下面凡是统计规则的项目都不能算作干净。请更新 Suite 以匹配引擎。",
+    "Could not read the mount table, so whether any module mount is visible to apps is unknown.":
+      "无法读取挂载表，所以不知道应用是否能看到模块挂载。",
+    "Any app can see them in its own mount table.": "任何应用都能在自己的挂载表中看到它们。",
+    "Fix that file first - until then, do not go looking in a module for a bind it may not have made.":
+      "请先修复该文件 - 在此之前，不要去模块中查找可能不是它创建的 bind 挂载。",
+    "Only the pre-zygote pass can take one, and that pass runs only with the my_hookless trial on (/data/adb/nomount/my_hookless), so a plain reboot does NOT clear this.":
+      "只有 zygote 启动前的处理能接管它们，而它只在开启 my_hookless 试验（/data/adb/nomount/my_hookless）时运行，所以普通重启并不能解决。",
+    "Nothing is wrong here.": "这里没有问题。",
+    "They are real mounts, so an app that reads /proc/self/mountinfo sees them - worth knowing only if you are hiding from one specific app, and there your manager's \"umount modules\" for that app does take them out of its view.":
+      "它们是真实挂载，所以读取 /proc/self/mountinfo 的应用能看到 - 只有要对某个应用隐藏时才需要注意，这时在管理器中对该应用开启“卸载模块”就能让它看不到。",
+    "To have no mount at all, set /data/adb/nomount/my_hookless and reboot; the same files are then served by injection.":
+      "如果完全不想要挂载，请创建 /data/adb/nomount/my_hookless 并重启；之后相同的文件会由注入提供。",
+    "Part of the kernel's public directory listing could not be read, so this is not a clean result - only an incomplete one.":
+      "内核的部分公开目录无法读取，所以结果不完整，不代表干净。",
+    "The kernel has a folder named after the engine. Anything that lists it identifies your setup instantly.":
+      "内核中有一个以引擎命名的文件夹。任何列出它的程序都能立刻识别你的环境。",
+    "The folders holding your injected files would not open, so this was not tested.":
+      "存放注入文件的文件夹打不开，所以未测试。",
+    "An injected file reports one identity in a folder listing and another when inspected. Comparing the two picks out the injected files.":
+      "注入文件在文件夹列表中的 inode 编号与单独查询时不同。对照两者就能找出注入文件。",
+    "Injected files carry inode numbers from a band the ROM never uses, so grouping a folder by device and inode yields all-ours buckets.":
+      "注入文件的 inode 编号位于 ROM 从不使用的区间，所以按设备和 inode 给文件夹中的文件分组，就能把注入文件单独分出来。",
+    "The static half of this report needs to walk the installed modules, and that walk failed, so nothing about the module set was checked. What the device section measured is still below.":
+      "这份报告的静态部分需要遍历已安装的模块，但遍历失败，所以没有检查任何模块。“设备”部分的测量结果仍在下面。",
+    "No rule is live, so the rows that need one had nothing to test. The modules plan rules, so that is not \"nothing to serve\": the engine was cleared, or the boot pass stopped after clearing it. Run the full `nomount check`.":
+      "没有生效的规则，所以需要规则的项目没有可测试的对象。模块计划了规则，所以这不是“没有可提供的内容”：引擎的规则被清除了，或者开机处理在清除后中断。请运行完整的 `nomount check`。",
+    "The unprivileged probe could not run at all (`su 2000 -c stat` returned nothing for a stock ROM file), so nothing was compared and this was not tested.":
+      "普通权限的探测完全无法运行（`su 2000 -c stat` 对原厂 ROM 文件没有返回任何内容），所以没有进行对照，未测试。",
+    "This run carries an app's seccomp filter - the manager's WebUI runs commands that way - and the filter allows neither setgroups nor setresuid, so nothing here can take on an app's uid and no comparison was attempted. Run `nomount check` from a terminal, or read the report the boot pass writes.":
+      "本次运行带有应用的 seccomp 过滤器 - 管理器的 WebUI 就是这样运行命令的 - 它不允许 setgroups 和 setresuid，所以这里无法切换到应用的 uid，也没有尝试对照。请在终端中运行 `nomount check`，或查看开机处理生成的报告。",
+    "The engine would not list its rules, so no injected path could be sampled. This was not tested - it is not \"nothing to test\".":
+      "引擎没有列出规则，所以无法抽样注入路径。这是未测试，不是“没有可测试的内容”。",
+    "No injected file could be sampled, so this was not tested.":
+      "无法抽样任何注入文件，所以未测试。",
+    "The stock ROM file this compares against could not be read as root, so there was no baseline to diff an app's view against. This was not tested.":
+      "用于对照的原厂 ROM 文件连 root 也无法读取，没有基准可与应用看到的内容对照。未测试。",
+    "A normal app sees something different at an injected path than root does. That is the d_drop-class kernel regression this canary exists to catch.":
+      "普通应用在注入路径上看到的内容与 root 不同。这是内核的问题（d_drop 类回归），此项检查就是为了发现它。",
+    "An app could stat an injected file but not read it, so its bytes were never compared. If the stock file is app-readable, that refusal is itself a difference an app can see; a module tree with the wrong SELinux label is the usual cause.":
+      "应用能查询注入文件的信息，但无法读取它，所以没有对照内容。如果原厂文件可供应用读取，这种拒绝本身就是应用能看到的差异；常见原因是模块文件的 SELinux 标签不对。",
+    "The canary did not run, and this build does not recognise the reason it gave, so nothing was compared.":
+      "对照没有运行，此版本也不认识它给出的原因，所以没有比较任何内容。",
+    "The canary answered with a status this build does not recognise. That is not a measurement, and it is not a kernel fault either.":
+      "对照返回了此版本不认识的状态。这不是测量结果，也不是内核故障。",
+    "The engine would not list its rules, so there was nothing to compare against. This was not tested - it is not \"there are no rules\".":
+      "引擎没有列出规则，所以没有可对照的内容。这是未测试，不是“没有规则”。",
+    "No rule had a comparable file at both ends, so this was not tested.":
+      "没有一条规则的两端都有可对照的文件，所以未测试。",
+    "A live rule named a source or a target that would not stat, so those paths were not compared. A rule the engine holds but does not serve looks exactly like this, so it is not a pass.":
+      "有的生效规则，其源文件或目标无法查询，所以没有对照这些路径。引擎持有但没有提供的规则看起来也是这样，所以不算通过。",
+    "There are more comparable rules than this check compares in one pass, so it stopped early. Nothing was found wrong - it did not finish looking.":
+      "可对照的规则超过此检查一次能处理的数量，所以提前停止。没有发现问题，但也没有检查完。",
+    "The module's file was replaced after the last pass, and the engine still serves the old one. Reload to serve the new file.":
+      "模块的文件在上次处理后被替换，引擎仍在提供旧文件。请点“重新加载”以提供新文件。",
+    "A path serves content its own rule does not name. Either two rules hit one target, or the rule was registered while another module's `mount --bind` owned that path and never took effect. The post-boot absorb pass drops such a bind and re-asserts the rule underneath - and the pre-zygote pass does it before zygote when the my_hookless trial is on - so seeing this after boot means absorb could not take it. On my_* it never will: re-asserting there on a live system has rebooted a device. Delete that bind from the owning module and reboot.":
+      "某个路径提供的内容与它的规则不符。可能是两条规则指向同一目标，也可能是注册规则时该路径正被另一个模块的 `mount --bind` 占用，规则从未生效。开机后的接管会移除这种 bind 挂载并重新应用规则（开启 my_hookless 试验时，在 zygote 启动前完成），所以开机后仍看到这一项，说明无法接管它。在 my_* 上永远无法接管：在运行中的系统上重新应用曾导致设备重启。请从对应的模块中删除该 bind 挂载并重启。",
+    "The bootloop guard did not arm this boot, so the boot scripts injected nothing and skipped every later pass: its counter in /data/adb/nomount could not be written, and a full /data is the usual cause. boot.log says why; free some space and reboot. Before the first reboot after an install this is expected, as nothing has armed it yet.":
+      "本次开机没有启用开机循环保护，所以开机脚本没有注入任何内容，并跳过了之后的所有处理：无法写入 /data/adb/nomount 中的计数器，常见原因是 /data 已满。boot.log 会说明原因；请腾出空间并重启。安装后首次重启之前看到这一项是正常的，因为保护还没有启用过。",
+    "You paused the Suite, so nothing is served or hidden until you resume it and reboot.":
+      "你暂停了 Suite，所以在你恢复并重启之前，不会提供也不会隐藏任何内容。",
+    "no incident record (parked by hand, or the record was deleted)":
+      "没有故障记录（手动停用，或记录已删除）",
+    "paused by you": "由你暂停",
+    "the boot after a re-arm or an install did not finish (on probation, one failed boot parks it)":
+      "重新启用或安装后的那次开机没有完成（试用期内，一次开机失败即暂停）",
+    "the incident record names no reason": "故障记录没有写明原因",
+    "The engine would not say which uids are hidden, so it is not known whether the probe uid (shell) is itself on the hide list - a divergence would be unreadable either way, so this was not tested.":
+      "引擎没有说明哪些 uid 被隐藏，所以不知道探测用的 uid（shell）是否也在隐藏列表中 - 这样即使有差异也无法解读，所以未测试。",
+    "This is not a pass.": "这不算通过。",
+    "Run `nomount check` from a terminal instead.":
+      "请改为在终端中运行 `nomount check`。",
+    "none of the cloak's own paths could be checked on this device, so its coverage was not tested.":
+      "在此设备上无法检查 ghost 隐藏自己的任何路径，所以没有测试它的覆盖范围。",
+    "The kernel's ghost_get_rule() has probably changed format.":
+      "内核的 ghost_get_rule() 可能改变了格式。",
+    "Nothing to test.": "没有可测试的内容。",
+    "nothing is hidden on this device, so the existence cloak has nothing to guard: it is only armed for apps on the hide list.":
+      "此设备上没有隐藏任何应用，所以 ghost 隐藏没有需要保护的对象：它只对隐藏列表中的应用启用。",
+    "the hide list could not be read, so whether anything should be cloaked is unknown: not a pass, and not a \"nothing to test\" either.":
+      "无法读取隐藏列表，所以不知道是否有内容应当隐藏：这不算通过，也不是“没有可测试的内容”。",
+    "every path the Suite serves is a replacement or public, which hidden apps already get as the stock file, so the existence cloak has nothing to hide.":
+      "Suite 提供的每个路径都是替换文件或公开文件，对被隐藏的应用来说都存在，所以 ghost 隐藏没有需要隐藏的内容。",
+    "the durable whiteout list or the absorbed-rule record could not be read, so live rules were checked for missing entries only -- an extra rule would not have been reported.":
+      "无法读取永久隐藏列表或接管记录，所以只检查了是否缺少生效规则，多余的规则不会被报告。",
+    "the engine did not answer, so the checks that compare the plan against the live rules were skipped. Everything reported here is the plan alone. Run `nomount check --device` for the engine's own verdict.":
+      "引擎没有应答，所以跳过了计划与生效规则的对照。这里报告的只是计划本身。请运行 `nomount check --device` 查看引擎自己的结果。",
+    "Usually this means the engine is newer than this suite.":
+      "这通常说明引擎比此 Suite 新。",
+    "Re-run the mount pass.": "请重新运行挂载流程。",
+    "That crashes apps that walk the package list.": "会遍历应用包列表的应用会因此崩溃。",
+    "Update the kernel.": "请更新内核。",
+    "Update the kernel, or empty apkscope.": "请更新内核，或清空 apkscope。",
+    "If zygote loaded them after the rule, each app inherits the module's mapping and its maps contradict its own stat and read.":
+      "如果 zygote 在规则生效后才加载它们，每个应用都会继承模块的映射，它的 maps 就会与自己的 stat 和读取结果矛盾。",
+    "List an added file in public.txt; a replaced file outside fonts/ and framework/ cannot be made public.":
+      "新增的文件可列入 public.txt；fonts/ 和 framework/ 之外被替换的文件无法设为公开。",
+    "the engine would not list the apps it hides, so your hide list was not compared with it.":
+      "引擎没有列出它隐藏的应用，所以没有与你的隐藏列表对照。",
+    "Run `nomount uid apply`; boot.log says why the last one did not take.":
+      "请点“立即隐藏”（`nomount uid apply`）；boot.log 会说明上次为什么没有生效。",
+    "uidhide.conf exists and could not be read, so whether the hide list follows KernelSU's DenyList is unknown. `nomount uid apply` treats that as unknown and un-hides nothing, but it also cannot apply the DenyList, so newly installed apps it covers are not picked up. Check the file's mode and SELinux label - it should be 0600 root:root, u:object_r:adb_data_file.":
+      "uidhide.conf 存在但无法读取，所以不知道隐藏列表是否跟随 KernelSU 的 DenyList。`nomount uid apply` 会按未知处理，不取消任何隐藏，但也无法应用 DenyList，所以不会对它覆盖的新装应用隐藏。请检查该文件的权限和 SELinux 标签 - 应为 0600 root:root，u:object_r:adb_data_file。",
+    "set to follow KernelSU's DenyList, but no driver answered, so it is treated as unread: nothing is hidden or un-hidden by it. `nomount uid ksu off` if this kernel has no KernelSU.":
+      "已设置为跟随 KernelSU 的 DenyList，但没有驱动应答，所以按未读取处理：它不会隐藏任何应用，也不会取消隐藏。如果此内核没有 KernelSU，请运行 `nomount uid ksu off`。",
+    "following the DenyList while KernelSU's global \"umount modules by default\" is ON means hiding from every app without its own profile; your modules reach none of them. Turn that switch off, or `nomount uid ksu off`.":
+      "跟随 DenyList 时，如果 KernelSU 的全局“默认卸载模块”处于开启，就会对所有没有单独配置的应用隐藏；你的模块对它们都不起作用。请关闭该开关，或运行 `nomount uid ksu off`。",
+    "Neither isolated pool is hidden, so a hidden app can read through its own isolated child. `nomount uid isolated both` closes that.":
+      "两个隔离进程池都没有隐藏，所以被隐藏的应用可以通过自己的隔离子进程读取。运行 `nomount uid isolated both` 即可堵住。",
+    "Both isolated pools hidden (default). The trade: an unhidden app can tell its own view from its isolated child's. `nomount uid isolated none` takes the other side.":
+      "两个隔离进程池都已隐藏（默认）。代价：未被隐藏的应用能察觉自己与隔离子进程看到的内容不同。运行 `nomount uid isolated none` 可改为相反的选择。",
+    "Same trade as the default, on one pool.": "代价与默认相同，但只涉及一个进程池。",
+    "It happens when a module ships both `product/` and `system/product/` and the installer nests one inside the other -- ship only one of the two.":
+      "当模块同时自带 `product/` 和 `system/product/`，而安装程序把其中一个嵌套进另一个时就会这样：请只保留其中一个。",
+    "If you did not put that marker there, something else did -- a module's own bootloop guard writes one and never clears it, and the module then stays enabled and inert indefinitely.":
+      "如果标记不是你创建的，就是别的程序创建的：模块自己的防卡开机机制会写入它而从不清除，之后模块会一直处于启用但不起作用的状态。",
+    "That is the Suite's problem, not the module's: run `nomount plan` for the per-file refusal reasons.":
+      "这是 Suite 的问题，不是模块的：请运行 `nomount plan` 查看每个文件被拒绝的原因。",
+    "ROM paths are served read-only, so this write fails silently. Expect that feature not to work.":
+      "ROM 路径以只读方式提供，所以这次写入会失败，且没有提示。相应的功能不会起作用。",
+    "KernelSU has no Magisk mirror, so this read returns nothing with or without NoMount.":
+      "KernelSU 没有 Magisk 的 mirror，所以无论有没有 NoMount，这里都读不到内容。",
+    "redirection cannot make a block device appear, so the module keeps its own mount and the mount checks report it correctly.":
+      "重定向无法提供块设备，所以模块保留自己的挂载，挂载检查会如实报告。",
+    "mounts over a ROM path instead of shipping a tree, so the mount is real and app-readable.":
+      "它直接在 ROM 路径上挂载，而不是自带文件，所以挂载是真实的，应用能读到。",
+    "Absorb can take it over after zygote only when the mount has a source it can read; a tmpfs serving content has nothing to re-serve, and that one stays visible for as long as the module is installed.":
+      "zygote 启动后，只有来源可读的挂载才能接管；用 tmpfs 提供内容的挂载没有可重新提供的来源，只要模块还在就一直可见。",
+    "NB: the module SOURCES this helper rather than the manager running it, so it may never run. Check the module's config first.":
+      "注意：这个辅助脚本由模块自己调用，不是由管理器运行，所以可能从不运行。请先检查模块的配置。",
+    "Correct, but a lot from one marker; narrow it if it was meant to cover less.":
+      "这没有错，但一个标记产生的规则很多；如果本意没有这么大，请缩小它的范围。",
+    "Apps can see it.": "应用能看到它。",
+    "Apps can see them.": "应用能看到它们。",
+    "Turn the module off if that matters.": "如果介意，请关闭该模块。",
+    "a hook framework, and without its mounts Zygisk and Xposed stop working":
+      "这是 hook 框架，没有这些挂载，Zygisk 和 Xposed 会停止工作",
+    "the module also mounts a known hook path, so all its mounts are left alone":
+      "该模块还挂载了已知的 hook 路径，所以不接管它的任何挂载",
+    "a my_* path needs a real mount, since serving it any other way can stop the phone from starting":
+      "my_* 路径需要真实挂载，用其他方式提供可能导致手机无法开机",
+    "taking over other modules' mounts is off. `nomount module takeover on` turns it back on":
+      "“接管其他模块的挂载”已关闭。运行 `nomount module takeover on` 可重新打开",
+    "taking over other modules' mounts is off": "“接管其他模块的挂载”已关闭",
+    "source is outside /data/adb, so there is no module content to re-serve":
+      "来源在 /data/adb 之外，没有可重新提供的模块内容",
+    "target is on /data and is not an app APK, which absorb does not take over":
+      "目标在 /data 上，又不是应用 APK，NoMount 不接管这类挂载",
+    "not a path under a partition": "不是分区下的路径",
+    "not a ROM partition": "不是 ROM 分区",
+    "a bare partition root (injecting one bootloops zygote)":
+      "是分区根目录（注入它会让 zygote 反复重启）",
+    "the path repeats a partition name -- the module ships both `<part>/` and `system/<part>/`, and the installer nested one inside the other":
+      "路径中的分区名称重复：模块同时自带 `<part>/` 和 `system/<part>/`，安装程序把其中一个嵌套进了另一个",
+    "NoMount already serves the same files, but a my_* path cannot change while Android runs. Remove the mount from the module's scripts":
+      "NoMount 已提供相同的文件，但 my_* 路径在 Android 运行期间无法更改。请从模块的脚本中删除该挂载",
+    "NoMount already serves the same files, so taking over only removes the mount. The module makes it again at every boot":
+      "NoMount 已提供相同的文件，所以接管只会移除挂载。模块每次开机都会重新创建它",
+    "a my_* path cannot change while Android runs, so it is taken over at the next boot":
+      "my_* 路径在 Android 运行期间无法更改，所以会在下次开机时接管",
+    "an empty folder, mounted to hide what the ROM has there. Taking over hides it without a mount":
+      "这是空文件夹，挂载它是为了隐藏 ROM 中的内容。接管后无需挂载也能隐藏",
+    "a mounted folder. Only `nomount absorb --include-dirs` takes it over, and files the module adds later are then missed":
+      "这是挂载的文件夹。只有 `nomount absorb --include-dirs` 会接管它，之后模块新增的文件不会包含在内",
+    "can be taken over. That also runs at boot, so boot.log may say why it did not work":
+      "可以接管。开机时也会自动接管，所以 boot.log 可能会说明为什么没有成功",
+    "NoMount cannot take over what it cannot see": "NoMount 无法接管它看不到的挂载",
+    "the built-in list": "内置列表",
+    "a known hook path, which NoMount leaves alone": "这是已知的 hook 路径，NoMount 不会接管它",
+    "its name is not valid UTF-8, so no rule can name it":
+      "名称不是有效的 UTF-8，规则无法写出它",
+    "the wire format cannot carry this target path": "规则格式无法容纳此目标路径",
+    "the wire format cannot carry this source path": "规则格式无法容纳此源路径",
+    "it is a directory over a stock file, so nothing under it can be served":
+      "它是覆盖原厂文件的目录，其中的内容都无法提供",
+    "a .replace here would hide a path the Suite refuses to hide":
+      "这里的 .replace 会隐藏 Suite 拒绝隐藏的路径",
+    "the Suite refuses to hide this path": "Suite 拒绝隐藏此路径",
+    "it is a symlink resolving outside /data/adb, so a non-root process would control the bytes served there":
+      "它是指向 /data/adb 之外的符号链接，非 root 进程就能控制那里提供的内容",
+    "it is a symlink to a directory, which would install a directory rule at the partition root. Ship the files individually.":
+      "它是指向目录的符号链接，会在分区根目录上建立目录规则。请逐个自带文件。",
+    "it resolves to a live directory, and injecting a file there would mask the whole directory":
+      "它指向现有的目录，在那里注入文件会遮住整个目录",
+    "the module directory could not be listed; its live rules are kept":
+      "无法列出模块目录；它已生效的规则会保留",
+    "its type could not be read": "无法读取它的类型",
+    "it is a .replace marker - a directive that only means something inside a module tree, and would otherwise be served as a literal file at a ROM path":
+      "它是 .replace 标记，只在模块目录中有意义，否则会被当作普通文件提供到 ROM 路径",
+    "it is a character-device whiteout marker, which only means something inside a module tree":
+      "它是字符设备形式的隐藏标记，只在模块目录中有意义",
+    "it is a FIFO, socket or device node, which the engine would serve as a regular file while stat still reports its real type":
+      "它是 FIFO、套接字或设备节点，引擎会把它当作普通文件提供，而 stat 仍会显示真实类型",
+    "it is a symlink resolving into a world-writable location; the engine follows it, so a non-root process would control the bytes served":
+      "它是指向任何程序都可写位置的符号链接；引擎会跟随它，非 root 进程就能控制提供的内容",
+    "it is a symlink to a directory, which the engine follows, so this would install a directory rule":
+      "它是指向目录的符号链接，引擎会跟随它，从而建立目录规则",
+    "its name is not valid UTF-8, which the rule format cannot carry":
+      "名称不是有效的 UTF-8，规则格式无法容纳",
+    "its name contains a newline, which would forge a second rule in `nm list`":
+      "名称包含换行，会在 `nm list` 中伪造出第二条规则",
+    "its name contains a tab, which is the separator in binds.list":
+      "名称包含制表符，而它是 binds.list 的分隔符",
+    "its name begins or ends with whitespace, which `nm list` trims off -- the rule would read back as a different path that no prune could delete":
+      "名称以空白字符开头或结尾，`nm list` 会去掉它们：规则读回时会变成另一个路径，再也无法清除",
+    "its name contains ` -> `, the separator between target and source":
+      "名称包含 ` -> `，而它是目标与来源之间的分隔符",
+    "its name contains `[UID:`, `[SCOPE:` or `[DENY:`, which `nm list` uses to split a rule's markers off the path":
+      "名称包含 `[UID:`、`[SCOPE:` 或 `[DENY:`，`nm list` 用它们把规则标记与路径分开",
+    "its name ends in a marker `nm list` strips as a rule suffix":
+      "名称以 `nm list` 会当作规则后缀去掉的标记结尾",
+    "its source directory could not be read through": "无法完整读取它的来源目录",
+    "opt-out list": "不接管列表",
+    "tmpfs -> whiteout": "tmpfs 改为隐藏规则",
+    "empty directory bind -> whiteout": "空目录 bind 挂载改为隐藏规则",
+    "already served by an injection; unmounting only": "已由注入提供；只需卸载",
+    "already served by an injection": "已由注入提供",
+    "now on the opt-out list": "现已列入不接管列表",
+    "my_* is served by a real bind; injecting one bootloops zygote":
+      "my_* 由真实 bind 挂载提供；注入它会让 zygote 反复重启",
+    "use --include-dirs; injection would snapshot the listing and miss files added later":
+      "可用 --include-dirs；注入只包含当时的文件，之后新增的会漏掉",
+    "off - other modules' mounts are left alone, and apps can see them":
+      "已关闭 - 不接管其他模块的挂载，应用能看到它们",
+    "taking over is off for the automatic passes, so what this takes over lasts until the reboot":
+      "自动接管已关闭，所以这次接管的内容只保留到重启",
+    "nothing mounted over the ROM (posture clean)": "ROM 上没有挂载（状态干净）",
+    "the mount table cannot be read, so absorb cannot tell what the rule would resolve through":
+      "无法读取挂载表，所以不知道规则会经过哪个挂载",
+    "its source carries a .replace, and absorbing it would serve the module's files while the stock siblings it hides come back":
+      "它的来源带有 .replace，接管后会提供模块的文件，但被它隐藏的原厂文件会重新出现",
+    "its source no longer exists, so absorbing it would drop the content instead of re-serving it":
+      "它的来源已不存在，接管只会丢失内容，无法重新提供",
+    "absorb has no record it could expire, and hiding the directory without one would hide it forever":
+      "无法写入接管记录，没有记录就隐藏该目录会使它永远隐藏",
   };
 
   const ZH_HTML = {
@@ -773,6 +1207,9 @@
     "a mount made outside /data/adb": "/data/adb 之外的挂载",
     "a mount from outside /data/adb/modules": "/data/adb/modules 之外的挂载",
     "a hook framework": "hook 框架",
+    "the module, or the kernel engine": "模块，或内核引擎",
+    "a module updated since the last pass": "上次处理后更新过的模块",
+    "you": "你",
   };
   const owners = (s) => has.call(OWNER, s) ? OWNER[s] :
     s.split(", ").map(function (o) { return has.call(OWNER, o) ? OWNER[o] : o; }).join("、");
@@ -781,12 +1218,12 @@
   P(/^(\d+)h ago$/, "$1 小时前");
   P(/^(\d+)d ago$/, "$1 天前");
   P(/^(\d+) min ago$/, "$1 分钟前");
-  P(/^the nomount binary could not be run(: .*)?\. Re-flash the Suite zip\.$/, (m, e) =>
+  P(/^The nomount binary could not be run(: .*)?\. Re-flash the Suite zip\.$/, (m, e) =>
     "无法运行 nomount 程序" + (e ? "：" + e.slice(2) : "") + "。请重新刷入 Suite zip。");
   P(/^modules injected · (.+)$/, (m, a) => "模块已注入 · " + a.split(" · ").map(t).join(" · "));
   P(/^(\d+) planned files? not served yet\. Press Reload$/, "$1 个计划文件尚未提供。请按重新加载");
   P(/^(\d+) my_\* files? not served until the next boot\. Reboot$/, "$1 个 my_* 文件要到下次开机才会提供。请重启");
-  P(/^the engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
+  P(/^The engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
     "引擎在运行，但拒绝了规则列表请求（errno $1），所以不清楚它正在提供什么。请按刷新重试；boot.log 或 dmesg 可能会说明原因。");
   P(/^(\d+) findings? · see Checks$/, "$1 项发现 · 查看检查");
   P(/^(\d+) findings? · open Checks$/, "$1 项发现 · 打开检查");
@@ -813,8 +1250,8 @@
     t(a) + "检查 · " + s.split(" + ").map(t).join(" + ") + (v ? " · " + t(v) : ""));
   P(/^(\d+) findings?$/, "$1 项发现");
   P(/^(\d+) not measured$/, "$1 项未测量");
-  P(/^(\d+) checks? ran across (.+)\. Nothing to report\.$/, (m, n, s) =>
-    n + " 项检查覆盖了" + s.split(" and ").map(t).join("和") + "。没有需要报告的内容。");
+  P(/^(\d+) checks? ran across (.+)\. Nothing (else )?to report\.$/, (m, n, s, e) =>
+    n + " 项检查覆盖了" + s.split(" and ").map(t).join("和") + "。没有" + (e ? "其他" : "") + "需要报告的内容。");
   P(/^(\d+) checks? had nothing to look at when this ran, so (it is|they are) not (?:a pass|passes)\. (.*)$/,
     (m, n, w, rest) => n + " 项检查运行时没有可查看的对象，所以" + them(w) + "不算通过。" + t(rest));
   P(/^Check did not run: (.*)$/, (m, a) => "检查未运行：" + a);
@@ -823,6 +1260,22 @@
   P(/^Could not delete the incident record; it is still there\. ?(.*)$/, (m, a) => "无法删除故障记录；它仍然存在。" + t(a));
   P(/^(.*) · tap for details$/, (m, a) => t(a) + " · 点击查看详情");
   P(/^Hidden from (\d+) apps?$/, (m, n) => "已对 " + n + " 个应用隐藏");
+  P(/^(\d+) files? (added|changed|removed)((?:, \d+ (?:changed|removed))*)$/, (m, n, v, rest) => {
+    const w = { added: "新增", changed: "更新", removed: "移除" };
+    return w[v] + " " + n + " 个文件" + rest.replace(/, (\d+) (changed|removed)/g, (x, k, d) => "，" + w[d] + " " + k + " 个");
+  });
+  P(/^Why does (.+) still find root\?$/, "为什么 $1 仍能发现 root？");
+  P(/^It can see (\d+) module mounts?(?:: (.+))?\.$/, (m, n, s) => "它能看到 " + n + " 个模块挂载" + (s ? "：" + s : "") + "。");
+  P(/^It sees (\d+) files that stay visible to hidden apps\. See Always visible in Hiding\.$/, "它能看到 $1 个对已隐藏应用仍然可见的文件。请查看“隐藏”中的“始终可见”。");
+  P(/^Could not open a browser\. Go to (\S+), then Issues\.$/, "无法打开浏览器。请访问 $1，然后进入 Issues。");
+  P(/^\. FinaSU did not call NoMount: its Folk Mount setting is (.+?)\. Set it to Automatic, then reboot\.$/, (m, s) =>
+    "。FinaSU 没有调用 NoMount：它的 Folk Mount 设置是" + (s === "not Automatic" ? "其他模式" : "“" + s + "”") + "。请改为“自动”（Automatic），然后重启。");
+  P(/^Accepted \((\d+)\)$/, "已接受（$1）");
+  P(/^(\d+) accepted$/, "已接受 $1 项");
+  P(/^· (\d+) accepted$/, "· 已接受 $1 项");
+  P(/^clean, (\d+) accepted$/, "无问题，已接受 $1 项");
+  P(/^(\d+) waits? for a reboot$/, "$1 个等待重启");
+  P(/^(\d+) hidden paths? refused by the safety check$/, "$1 个隐藏路径被安全检查拒绝");
   P(/^Reloaded, but (\d+) rules? could not be applied$/, (m, n) => "已重新加载，但有 " + n + " 条规则无法应用");
   P(/^⚠️ The Suite parked itself: (.*)$/, (m, a) => "⚠️ Suite 已自行停用：" + a);
   P(/^(\S+) crashed in code another module loaded, not in a file the Suite serves \(the Suite loads no code\)(?:\. Likely cause, one of: (.*?))?\.?$/,
@@ -847,7 +1300,7 @@
                  "app-zygote pool": " app-zygote 进程池", "platform pool": "平台进程池" }[a] + "隐藏？");
   P(/^Stop hiding (.+)\?$/, "停止隐藏 $1？");
   P(/^Stop keeping (.+) visible\?$/, "不再让 $1 保持可见？");
-  P(/^(Keep them visible|Serve it|Leave it off)\?$/, (m, a) => t(a) + "？");
+  P(/^(Keep them visible|Serve it|Leave it off|Hide them now|Reload|Resume|Re-arm|Take over)\?$/, (m, a) => t(a) + "？");
   P(/^Saved, but Reload failed\. ?(.*)$/, (m, a) => "已保存，但重新加载失败。" + t(a));
   P(/^Hidden apps will see the (\d+) added file\(s\) zygote already maps, so their maps and their own reads agree\. Apps already running keep their view until they restart\.$/,
     "被隐藏的应用将看到 zygote 已映射的 $1 个新增文件，使它们的 maps 与自身读取结果一致。已在运行的应用在重启前保持原来的视图。");
@@ -884,8 +1337,7 @@
   P(/^Left out: (.+)$/, (m, a) => "已略去：" + a);
   P(/^Shortened: (.+)$/, (m, a) => "已截短：" + a);
   P(/^Remove (.+), the rule hiding this app$/, "移除隐藏此应用的规则 $1");
-  P(/^(\S+) ships this file, so the one from (\S+) is not used(.*)$/, (m, a, b, c) =>
-    a + " 自带此文件，因此不使用 " + b + " 的文件" + c);
+  P(/^(\S+) ships this file, so the one from (\S+) is not used$/, "$1 自带此文件，因此不使用 $2 的文件");
   P(/^also covered by (.+)$/, "也被 $1 覆盖");
   P(/^Hidden apps · (\d+)(?: of (\d+) · (\d+) to apply)?$/, (m, a, b, c) =>
     "已隐藏的应用 · " + a + (b ? " / " + b + " · " + c + " 个待应用" : ""));
@@ -950,6 +1402,355 @@
   P(/^Suite (\S+) · (.+)\. Two independent numbers: the engine runs in the kernel, the Suite is this module\.$/,
     (m, s, e) => "Suite " + s + " · " + t(e) + "。两个独立的版本号：引擎在内核中，Suite 是这个模块。");
 
+  // ---- Texts of `nomount check` and `nomount absorb`. scripts/webui-findings.js lists them. ----
+  const gap = (s) => /[!-~]$/.test(s) ? s + " " : s;
+  const pad = (s) => /^[!-~]/.test(s) ? " " + s : s;
+  const by = (s) => s === "Something outside your modules" ? "你的模块之外的某个来源" : gap(owners(s));
+  const from = (s) => "来自" + pad(owners(s));
+  const who = (s) => s === "a hidden app" ? "被隐藏的应用" : s.replace(/^hidden (uid .+)$/, "被隐藏的 $1 ");
+  const build = (s) => s === "unnumbered" ? "无版本号" : "版本 " + s;
+  const KIND = { whiteout: "隐藏", Whiteout: "隐藏", tmpfs: "tmpfs", "a tmpfs": "tmpfs",
+    "an empty directory bind": "空目录的 bind 挂载", "empty directory bind": "空目录的 bind 挂载" };
+  const kind = (s) => KIND[s] || s;
+  // What stands in brackets behind a path.
+  function about(s) {
+    const m = s.match(/^plan: (.+) from (\S+); live: (.+)$/);
+    if (m) return "计划：" + kind(m[1]) + "，来自 " + m[2] + "；生效：" + kind(m[3]);
+    if (/^from /.test(s)) return from(s.slice(5));
+    if (s === "no longer planned") return "已不在计划中";
+    return KIND[s] || (/^[a-z]+ E[A-Z]+ vs E[A-Z]+/.test(s) ? s : tr(s));
+  }
+  // "/a (from m), /b and 2 more". null when something in brackets is unknown.
+  function rows(s) {
+    const m = s.match(/^(\/.*?)(?:,? and (\d+) more)?$/);
+    if (!m) return null;
+    const out = m[1].split(/, (?=\/)/).map(function (one) {
+      const b = one.match(/^(\/.*?) \((.+)\)$/), w = b && about(b[2]);
+      return !b ? (/[:;.] /.test(one) ? null : one) : w === null || /[:;.] /.test(b[1]) ? null : b[1] + "（" + w + "）";
+    });
+    return out.indexOf(null) >= 0 ? null : out.join("、") + (m[2] ? "，另有 " + m[2] + " 个" : "");
+  }
+  // Like P, for a pattern whose last group is such a list.
+  function R(re, to) {
+    P(re, function () {
+      const m = arguments, last = m.length - 1, list = rows(m[last]);
+      return list === null ? null : to.replace(/\$(\d)/g, (x, n) => Number(n) === last ? list : m[n]);
+    });
+  }
+  // Like P, for a pattern whose groups are texts of their own.
+  function T(re, to) {
+    P(re, function () {
+      const m = arguments;
+      let ok = true;
+      const out = to.replace(/([$%])(\d)/g, function (x, how, n) {
+        const v = how === "$" ? m[n] : tr(m[n]);
+        if (v === null) ok = false;
+        return v;
+      });
+      return ok ? out : null;
+    });
+  }
+
+  // src/audit.rs, src/health.rs
+  P(/^(\d+) folder\(s\) would not open, so they were not checked\.$/, "$1 个文件夹打不开，所以没有检查。");
+  P(/^(\d+) folder\(s\) the Suite created have no stock folder anywhere on their filesystem, so there was no stock range to compare them with and they were not checked\.$/,
+    "Suite 创建的 $1 个文件夹所在的文件系统中没有任何原厂文件夹，没有可对照的原厂范围，所以没有检查它们。");
+  P(/^(\d+) folder\(s\) the Suite created sit outside the part of their filesystem the check read before its (\d+)-entry limit, so they could not be judged\.$/,
+    "Suite 创建的 $1 个文件夹不在此检查读到的范围内（最多读取 $2 个条目），所以无法判断。");
+  P(/^You changed a rule over (\d+) file\(s\) that were already open\. A reboot finishes it - nothing else is needed\.$/,
+    "你更改的规则涉及 $1 个已打开的文件。重启即可完成，无需其他操作。");
+  P(/^(\d+) injected file\(s\) show as deleted in a running app's own memory map\. Any app can read that about itself, and it names which files were swapped\. Reboot; if it comes back with no rule changed since, it is an engine fault\.$/,
+    "$1 个注入文件在运行中应用自己的内存映射里显示为已删除。任何应用都能读到自己的这项信息，并由此知道哪些文件被替换。请重启；如果之后没有改过规则却再次出现，就是引擎的问题。");
+  P(/^(\d+) ROM folder\(s\) were emptied by mounting scratch space over them\. No stock device does that, and any app can see it in its own mount table\.$/,
+    "有 $1 个 ROM 文件夹被挂载的临时空间盖住而变空。原厂设备不会这样，任何应用都能在自己的挂载表中看到。");
+  P(/^(\d+) mount\(s\) over the ROM come from outside the module system - scratch space, cache, or a disk image\. Any app can read them in its own mount table\.$/,
+    "ROM 上有 $1 个挂载来自模块系统之外 - 临时空间、缓存或磁盘镜像。任何应用都能在自己的挂载表中看到它们。");
+  P(/^The engine module running now \(build (\S+)\) was loaded before the Suite was updated, and a soft reboot keeps it\. Do a full reboot to load build (\S+)\.$/,
+    (m, a, b) => "当前运行的引擎模块（" + build(a) + "）是在 Suite 更新之前加载的，软重启不会更换它。请完整重启以加载版本 " + b + "。");
+  P(/^The engine module running now \(build (\S+)\) is older than this Suite \(build (\S+)\): none of the Suite's own modules loaded on this kernel, or a nomount\.ko you placed was used first\. Hiding still works, but the newer engine fixes are not running\. (\S+) says which one loaded\.$/,
+    (m, a, b, log) => "当前运行的引擎模块（" + build(a) + "）比此 Suite（版本 " + b + "）旧：Suite 自带的引擎模块都没能在此内核上加载，或者优先使用了你放置的 nomount.ko。隐藏仍然有效，但较新的引擎修复没有生效。" + log + " 会说明加载了哪一个。");
+  P(/^The NoMount engine built into this kernel \(build (\S+)\) is older than this Suite \(build (\S+)\)\. Hiding still works, but the newer engine fixes are not running, and the Suite cannot replace an engine that is part of the kernel\. Flash a kernel built with engine (\S+) or newer\.$/,
+    (m, a, b, c) => "此内核内置的 NoMount 引擎（" + build(a) + "）比此 Suite（版本 " + b + "）旧。隐藏仍然有效，但较新的引擎修复没有生效，而 Suite 无法替换内核自带的引擎。请刷入内置引擎 " + c + " 或更新版本的内核。");
+  P(/^(\d+) module mount\(s\) are left alone because absorb-skip\.txt or a built-in hook path lists them\.$/,
+    "有 $1 个模块挂载不接管，因为它们列在 absorb-skip.txt 或内置的 hook 路径中。");
+  P(/^(\d+) module mount\(s\) are left alone because taking over other modules' mounts is off\.$/,
+    "有 $1 个模块挂载不接管，因为“接管其他模块的挂载”已关闭。");
+  T(/^(\d+) mount\(s\) over an app's own file: (.+)\.$/, "有 $1 个挂载覆盖在应用自己的文件上：%2。");
+  P(/^(\d+) mount\(s\) laid over the ROM are readable by any app in its own mount table\.$/,
+    "ROM 上覆盖了 $1 个挂载，任何应用都能在自己的挂载表中看到。");
+  P(/^(\d+) of them the Suite made itself \(a my_\* target is served by bind; set (\S+) to inject instead\)\.$/,
+    "其中 $1 个是 Suite 自己创建的（my_* 目标由 bind 挂载提供；创建 $2 可改为注入）。");
+  // One sentence: a name can hold a dot, not a dot and a space.
+  P(/^The rest come from ((?:(?!\. ).)+)\.$/, (m, a) => "其余" + from(a) + "。");
+  P(/^The Suite adds none of its own - these come from ((?:(?!\. ).)+)\.$/, (m, a) => "Suite 自己没有添加挂载 - 它们" + from(a) + "。");
+  P(/^Which of them the Suite made itself could not be determined: (\S+) could not be read \((.+)\)\.$/,
+    "无法确定其中哪些是 Suite 自己创建的：$1 无法读取（$2）。");
+  P(/^They serve content from ((?:(?!\. ).)+)\.$/, (m, a) => "它们提供的内容" + from(a) + "。");
+  P(/^(\d+) of them sit on a my_\* partition, which cannot be taken over while Android is running - doing that has rebooted a device\.$/,
+    "其中 $1 个位于 my_* 分区，Android 运行期间无法接管 - 这样做曾导致设备重启。");
+  P(/^The fix that always works: (.+) is re-creating it, so delete the bind from its post-fs-data\.sh and injection serves the same files with no mount at all\.$/,
+    (m, a) => "始终有效的方法：重新创建该挂载的是" + pad(owners(a)) + "，请从它的 post-fs-data.sh 中删除该 bind 挂载，之后由注入提供相同的文件，不再有挂载。");
+  P(/^All (\d+) of these mount\(s\) are the Suite's own: a my_\* target is served by a real bind unless the `my_hookless` opt-in is set, because a leaf my_\* injection can trip zygote's FD allowlist\.$/,
+    "这 $1 个挂载都是 Suite 自己的：除非开启 `my_hookless`，否则 my_* 目标由真实 bind 挂载提供，因为注入单个 my_* 文件可能触发 zygote 的 FD 白名单。");
+  P(/^The boot guard has tripped, so nothing is being injected\. Why: (.+)\. Once you know the cause, run `nomount guard rearm` and reboot\.$/,
+    (m, a) => "开机循环保护已触发，所以没有注入任何内容。原因：" + t(a) + "。查明原因后，请点“重新启用”（`nomount guard rearm`）并重启。");
+  P(/^engine did not run: no executable at (\S+) \((.+)\)$/, "引擎没有运行：$1 处没有可执行文件（$2）");
+  P(/^no boot entry point ran: (.+) is absent or stale$/, "没有运行任何开机入口：$1 缺失或已过期");
+  P(/^system_server restarted (\d+) times before boot completed \((start_count=\d+), parks at (\d+)\)$/,
+    "开机完成前 system_server 重启了 $1 次（$2，达到 $3 次即暂停）");
+  P(/^the installer's live load of the engine module never finished \((.+)\) - the kernel most likely crashed loading it$/,
+    "安装时加载引擎模块没有完成（$1）- 很可能是内核在加载时崩溃");
+  P(/^the last (\d+) boots did not finish \(boot counter (\d+), parks at (\d+)\)$/,
+    "最近 $1 次开机没有完成（开机计数 $2，达到 $3 次即暂停）");
+
+  // src/doctor.rs: the ghost cloak
+  P(/^(\d+) of (\d+) sampled path\(s\) are still visible to (.+?): they answer "exists" and "does not exist" at once, which is louder than the leak this closes\. Re-run the mount pass: (.+)$/,
+    (m, a, b, w, l) => "抽样的 " + b + " 个路径中有 " + a + " 个对" + who(w) + "仍然可见：它们同时回答“存在”和“不存在”，比要堵住的泄露更显眼。请重新运行挂载流程：" + (rows(l) || l));
+  R(/^(\d+) of (\d+) sampled path\(s\) hide from `stat` but still leak their label; the guards are compiled in and not firing on this kernel: (.+)$/,
+    "抽样的 $2 个路径中有 $1 个对 `stat` 隐藏，但仍会泄露标签；防护已编入内核，但在此内核上没有生效：$3");
+  P(/^(\d+) of (\d+) sampled path\(s\) hide from `stat`, but other calls answer them differently from a name that never existed in the same directory, so (.+?) can still tell they are there: (.+)$/,
+    (m, a, b, w, l) => "抽样的 " + b + " 个路径中有 " + a + " 个对 `stat` 隐藏，但其他调用的应答与同一目录中从未存在的名称不同，所以" + who(w) + "仍能判断它们存在：" + (rows(l) || l));
+  P(/^(\d+) of (\d+) sampled path\(s\) could not be probed at all, so the finding\(s\) above speak for (\d+) path\(s\), not the whole sample$/,
+    "抽样的 $2 个路径中有 $1 个完全无法探测，所以上面的发现只代表 $3 个路径，不是全部样本");
+  P(/^none of the (\d+) sampled path\(s\) could be probed \(the test process could not run\), so the cloak was not tested on this kernel\.$/,
+    "抽样的 $1 个路径都无法探测（测试进程无法运行），所以没有在此内核上测试 ghost 隐藏。");
+  P(/^This run carries an app's seccomp filter \(Seccomp mode (\d+)\) and so cannot drop uid at all: the manager's WebUI runs commands from a root shell spawned by an app, which inherits that app's filter\.$/,
+    "本次运行带有应用的 seccomp 过滤器（Seccomp 模式 $1），所以完全无法切换 uid：管理器的 WebUI 从应用启动的 root shell 运行命令，会继承该应用的过滤器。");
+  P(/^every sampled path \((\d+)\) is one the engine already hides from (.+?), so the cloak's own coverage was not tested: none of its paths that no rule covers could be checked\.$/,
+    (m, n, w) => "抽样的 " + n + " 个路径本来就由引擎隐藏，" + who(w) + "看不到，所以没有测试 ghost 隐藏自身的覆盖范围：没有规则覆盖的路径都无法检查。");
+  P(/^(\d+) listed entr(?:y exists|ies exist) for no one here, root included, so (?:it proves|they prove) nothing and (?:was|were) left out\.$/,
+    "列表中有 $1 个条目在这里谁都看不到，root 也不例外，不能证明什么，所以已略去。");
+  P(/^(\d+) of (\d+) sampled path\(s\) look exactly like paths that never existed, to (.+?), but (\d+) could not be probed: not a complete answer\.$/,
+    (m, a, b, w, n) => "抽样的 " + b + " 个路径中有 " + a + " 个在" + who(w) + "看来与从未存在的路径完全一样，但有 " + n + " 个无法探测：结论不完整。");
+  P(/^the engine would not list its hidden paths \((.+)\), so the existence cloak was not tested on this kernel\.$/,
+    "引擎没有列出它隐藏的路径（$1），所以没有在此内核上测试 ghost 隐藏。");
+  P(/^the engine answered `nm l g` with (\d+) byte\(s\), but no line matched the expected (`.+`) grammar, so the existence cloak was not tested\.$/,
+    (m, n, g) => "引擎对 `nm l g` 返回了 " + n + " 字节，但没有一行符合预期的格式（" + g.replace(/, /g, "、").replace(" or ", " 或 ") + "），所以没有测试 ghost 隐藏。");
+  P(/^the engine would not list its rules \((.+)\), so the cloak's own paths could not be told from the ones the engine hides by itself, and the existence cloak was not tested\.$/,
+    "引擎没有列出规则（$1），所以无法区分 ghost 隐藏自己的路径与引擎自行隐藏的路径，没有测试 ghost 隐藏。");
+  R(/^(\d+) ghostpaths entr(?:y sits|ies sit) in a folder apps can list\. The cloak answers "does not exist" for the path, but the name is still in the folder's listing, and the two disagree: (.+)$/,
+    "ghostpaths 中有 $1 个条目位于应用可以列出的文件夹中。ghost 隐藏对该路径回答“不存在”，但名称仍在文件夹列表中，两者矛盾：$2");
+  P(/^the engine returned (\d+) hidden path\(s\) and (\d+) hidden uid\(s\); both tables must be non-empty for any guard to fire, so nothing was tested; a kernel built without _ghost answers exactly the same way$/,
+    "引擎返回了 $1 个隐藏路径和 $2 个隐藏的 uid；两个表都不为空时防护才会工作，所以没有测试；没有编入 _ghost 的内核也会给出完全相同的应答");
+
+  // src/doctor.rs: plan against rules
+  P(/^(\d+) rule\(s\) the plan describes are not in the engine, so those files are not being served -- the stock ROM version is what apps see\. Run `nomount reload`; if they do not come back, the add failed\.$/,
+    "计划中有 $1 条规则不在引擎中，所以这些文件没有提供，应用看到的是原厂 ROM 版本。请点“重新加载”（`nomount reload`）；如果没有恢复，说明添加失败。");
+  P(/^(\d+) live rule\(s\) name a different source or kind than the plan resolves for the same path, so the content being served is not the content the module set implies\. Run `nomount reload`\.$/,
+    "有 $1 条生效规则与计划对同一路径给出的来源或类型不同，所以提供的内容不是模块应有的内容。请点“重新加载”（`nomount reload`）。");
+  P(/^(\d+) my_\* rule\(s\) differ from the plan\. Reload leaves my_\* paths to the boot pass, so they change at the next reboot\.$/,
+    "有 $1 条 my_* 规则与计划不同。重新加载会把 my_* 路径留给开机处理，所以它们在下次重启时更改。");
+  P(/^(\d+) my_\* rule\(s\) were planned this boot but are not live, so apps see the stock file\. boot\.log names the failure; the next boot retries them\.$/,
+    "有 $1 条 my_* 规则本次开机已计划但没有生效，所以应用看到的是原厂文件。boot.log 会说明失败原因；下次开机会重试。");
+  P(/^(\d+) rule\(s\) are live that no enabled module, durable whiteout or absorbed mount explains -- a hand-written `nomount vfs add`, or a leftover from a module removed without a reload\. `nomount reload` prunes them\.$/,
+    "有 $1 条生效规则不属于任何已启用的模块、永久隐藏或已接管的挂载：可能是手动执行的 `nomount vfs add`，或移除模块后没有重新加载而留下的。点“重新加载”（`nomount reload`）会清除它们。");
+  P(/^the engine answered its version but would not list its rules \((.+)\), so the checks that compare the plan against the live rules were skipped\. The device section reports the dump failure itself; run `nomount check --device` if you only ran the plan\.$/,
+    "引擎报告了版本，但没有列出规则（$1），所以跳过了计划与生效规则的对照。“设备”部分会报告这个问题本身；如果你只检查了计划，请运行 `nomount check --device`。");
+  P(/^(\d+) line\(s\) of the engine's listing did not parse, so the comparisons below may report rules as missing that are in fact held\.$/,
+    "引擎列表中有 $1 行无法解析，所以下面的对照可能会把实际存在的规则报告为缺失。");
+  P(/^a list of what the Suite took over cannot be read \((.+)\), so taking over module mounts can stay stopped until it can$/,
+    "无法读取 Suite 的接管记录（$1），在它恢复可读之前，可能会一直停止接管模块挂载");
+  P(/^(\/.+) is redirected wholesale -> (\/.+)$/, "$1 被整体重定向 -> $2");
+  P(/^(\/.+) \((\w+)\) masks the whole partition$/, "$1（$2）会遮住整个分区");
+  P(/^(\/.+) lives on (\/\S+): an overlay APK here aborts forkSystemServer$/, "$1 位于 $2：叠加层 APK 放在这里会使 forkSystemServer 中止");
+  P(/^zygote has (\d+) served file\(s\) mapped that your (\d+) hidden app\(s\) get stock or not found by path\.$/,
+    "zygote 映射了 $1 个由 NoMount 提供的文件，而你隐藏的 $2 个应用按路径访问时得到的是原厂文件或“找不到”。");
+  P(/^(\d+) of them replace stock fonts\/ or framework\/ files, which only engine (\S+) or newer keeps visible: this kernel's engine is older\.$/,
+    "其中 $1 个替换了原厂 fonts/ 或 framework/ 文件，只有引擎 $2 或更新版本会保持它们可见：此内核的引擎较旧。");
+  P(/^engine (\S+): (\d+) rule\(s\) Android registered are hidden from your (\d+) hidden app\(s\), so those apps get "not found" for a file Android says exists\.$/,
+    "引擎 $1：Android 已登记的 $2 条规则对你隐藏的 $3 个应用不可见，所以这些应用访问 Android 说存在的文件时会得到“找不到”。");
+  P(/^engine (\S+) is too old to exempt registered apps from hiding, so your (\d+) hidden app\(s\) get "not found" for (\d+) file\(s\) Android says exist\.$/,
+    "引擎 $1 太旧，无法把已登记的应用排除在隐藏之外，所以你隐藏的 $2 个应用访问 $3 个 Android 说存在的文件时会得到“找不到”。");
+  P(/^engine (\S+) serves stock bytes to your (\d+) hidden app\(s\) for any rule that REPLACES a ROM file, while Android advertises the module's version for it\.$/,
+    "凡是替换 ROM 文件的规则，引擎 $1 都会向你隐藏的 $2 个应用提供原厂内容，而 Android 公布的却是模块的版本。");
+  P(/^Rebuild the kernel from (\S+) >= (\d+)\.$/, "请用 $1 >= $2 重新编译内核。");
+  P(/^(.+)\. Absorbed APKs are not served until it resolves, so the apps they patch run the stock file\.$/,
+    "$1。在它恢复之前不会提供已接管的 APK，所以它们修改的应用运行的是原厂文件。");
+  P(/^engine (\S+): apkscope needs per-rule uid scopes \((\S+)\), so absorbed APK binds are left mounted\.$/,
+    "引擎 $1：apkscope 需要按规则设置 uid 范围（$2），所以 APK 的 bind 挂载会保留。");
+
+  // src/doctor.rs: hiding
+  P(/^(\d+) app\(s\) on your hide list are not hidden by the engine, so they see the modules' files\.$/,
+    "你的隐藏列表中有 $1 个应用没有被引擎隐藏，所以它们能看到模块的文件。");
+  P(/^(\d+) app\(s\) on your hide list could not be looked up\.$/, "你的隐藏列表中有 $1 个应用无法查询。");
+  P(/^the per-app hide list could not be read \((.+)\), so the checks that ask whether a hidden app is served consistently did not run\.$/,
+    "无法读取按应用的隐藏列表（$1），所以没有检查被隐藏的应用是否得到一致的结果。");
+  P(/^uidhide\.conf asks for (`\w+`), and the engine could not be asked what it actually holds, so the posture in force is unknown: (.+)$/,
+    "uidhide.conf 要求 $1，但无法向引擎查询实际的设置，所以不知道当前生效的是什么：$2");
+  P(/^uidhide\.conf asks for (`\w+`) but the engine holds (`\w+`), so the setting never took\. (`[^`]+`) pushes it again\.$/,
+    "uidhide.conf 要求 $1，但引擎中是 $2，所以设置没有生效。运行 $3 可重新写入。");
+  P(/^hiding covers the (app-zygote|platform) pool only\.$/, (m, a) => "隐藏仅覆盖" + (a === "platform" ? "平台" : " app-zygote ") + "进程池。");
+
+  // src/doctor.rs: modules
+  R(/^(.+?) and (.+) change the same (\d+) file\(s\)\. The version from (\S+) is used: (.+)$/,
+    "$1 和 $2 修改了相同的 $3 个文件。使用的是 $4 的版本：$5");
+  P(/^(\/.+?) -> (.+) is a symlink to (.+), which does not exist\. Injection serves a link's target, so this produces no rule and the path never appears: an installer that symlinks before its target lands hits this$/,
+    "$1 -> $2 是指向 $3 的符号链接，而 $3 不存在。注入提供的是链接的目标，所以没有生成规则，该路径也不会出现：安装程序在目标文件就位前创建链接时就会这样");
+  P(/^(\/.+) \(source missing\)$/, "$1（源文件缺失）");
+  P(/^(\S+) has files for (\/.+), which this phone does not have$/, (m, a, b) => a + " 有放在 " + b.split(", ").join("、") + " 的文件，但这部手机没有该分区");
+  P(/^(\S+): (\d+) entr\(ies\) the planner refused, so that content is not served and nothing else reports it\.$/,
+    "$1：有 $2 个条目被拒绝，所以这些内容没有提供，其他地方也不会报告。");
+  P(/^(\/.+ <- \S+): the path repeats a partition name, so this is serving content at a directory the ROM does not have\.$/,
+    "$1：路径中的分区名称重复，所以内容提供到了 ROM 中不存在的目录。");
+  P(/^(\S+) ships (\d+) file\(s\) under (.+) and is served by nothing: it carries a `skip_mount` marker, so the Suite leaves its tree alone\.$/,
+    "$1 在 $3 下自带 $2 个文件，但全部没有提供：它带有 `skip_mount` 标记，所以 Suite 不处理它的文件。");
+  P(/^Delete (\S+) to serve it, unless the module mounts its own content on purpose\.$/,
+    "点“提供它”（删除 $1）即可提供，除非该模块有意自行挂载内容。");
+  P(/^(\S+) ships (\d+) file\(s\) under (.+) and is served by nothing, with no disable\/remove\/skip_mount marker to explain it\.$/,
+    "$1 在 $3 下自带 $2 个文件，但全部没有提供，也没有 disable/remove/skip_mount 标记可以解释。");
+  P(/^(\S+) \(([^()]+)\): (`.+`)\.$/, "$1（$2）：$3。");
+  P(/^(\S+): (\/.+) expands to (\d+) hides, one per ROM entry it does not ship\.$/,
+    "$1：$2 展开为 $3 条隐藏规则，每个它没有自带的 ROM 条目对应一条。");
+  P(/^(.+), so NO mount check ran\. This is not "no mounts": a module mount left standing is visible to any app that reads its own (\S+)\.$/,
+    "$1，所以没有运行任何挂载检查。这不代表“没有挂载”：残留的模块挂载，任何读取自己 $2 的应用都能看到。");
+  P(/^(.+)\. Whether another namespace carries a mount this one cannot see was not established\.$/,
+    "$1。没有确定其他命名空间中是否有这里看不到的挂载。");
+  P(/^the engine module loaded, but the kernel reports a guard off, so the surfaces it closes stay open this boot: (.+)$/,
+    "引擎模块已加载，但内核报告有防护没有启用，所以它本应堵住的泄露本次开机仍然存在：$1");
+
+  // src/doctor.rs: mounts
+  P(/^(.+?) keeps (\d+) mounts? on purpose\.$/, (m, a, n) => by(a) + "有意保留了 " + n + " 个挂载。");
+  P(/^(.+?) keeps (\d+) mounts? NoMount cannot take over\.$/, (m, a, n) => by(a) + "有 " + n + " 个 NoMount 无法接管的挂载。");
+  P(/^(.+?) still has (\d+) real mounts?, and apps can see (it|them)\.$/, (m, a, n, w) => by(a) + "仍有 " + n + " 个真实挂载，应用能看到" + them(w) + "。");
+  P(/^(.+?) put (\d+) mount\(s\) into (.+) but not here, and apps can see them\.$/,
+    (m, a, n, ns) => by(a) + "在 " + ns.split(", ").join("、") + " 中有 " + n + " 个这里看不到的挂载，应用能看到它们。");
+  P(/^listed in (.+?)(\. Remove the entry to take it over)?$/, (m, a, b) => "列在" + pad(gap(t(a))) + "中" + (b ? "。删除该条目即可接管" : ""));
+  P(/^left as a normal mount on purpose: with this engine, updating or removing the app could damage \/data\. A kernel or module zip with engine (\S+) lifts this$/,
+    "有意保留为普通挂载：使用当前引擎时，更新或卸载该应用可能损坏 /data。刷入带有引擎 $1 的内核或模块 zip 后不再有此限制");
+  P(/^(\S+) ships the same file, and a my_\* path cannot change while Android runs\. Remove the mount from one of the two modules$/,
+    "$1 自带相同的文件，而 my_* 路径在 Android 运行期间无法更改。请从两个模块之一中删除该挂载");
+  P(/^(\S+) ships the same file, so taking over removes the mount and the file from \S+ is served$/,
+    "$1 自带相同的文件，所以接管会移除挂载，并提供 $1 的文件");
+  P(/^(\/.+?): (.+)\.$/, function (m, at, why) {
+    const l = rows(at), w = l && tr(why);
+    return w ? l + "：" + w + "。" : null;
+  });
+
+  // src/absorb.rs: the lines Scan and Take over show
+  P(/^(nomount: LEAK |nomount absorb: |nomount: )(.+)$/, function (m, tag, s) {
+    const z = tr(s);
+    return z === null ? null : (tag === "nomount: LEAK " ? "无法接管：" : "") + z;
+  });
+  P(/^released (\d+) absorbed rule\(s\): taking over other modules' mounts is off$/, "已释放 $1 条接管的规则：“接管其他模块的挂载”已关闭");
+  P(/^leaving the tmpfs over (\/.+) for absorb: it has files in it now$/, "保留 $1 上的 tmpfs，留待接管时处理：其中现在有文件");
+  R(/^released (\d+) absorbed rule\(s\) now on the opt-out list: (.+)$/, "已释放 $1 条现已列入不接管列表的规则：$2");
+  R(/^held (\d+) absorbed rule\(s\) now on the opt-out list: they are on a my_\* partition and the next boot releases them: (.+)$/,
+    "暂时保留 $1 条现已列入不接管列表的规则：它们位于 my_* 分区，下次开机时释放：$2");
+  R(/^dropped (\d+) stale recorded row\(s\) \(uninstalled module, or a source that no longer exists\): (.+)$/,
+    "已删除 $1 条过期记录（模块已卸载，或来源已不存在）：$2");
+  R(/^released (\d+) absorbed rule\(s\) whose module has not bound them for (\d+) boots: (.+)$/,
+    "已释放 $1 条接管的规则，它们的模块已有 $2 次开机没有挂载它们：$3");
+  R(/^dropped (\d+) absorbed row\(s\) whose module has not bound them for (\d+) boots; another writer serves the path now and its rule is left alone: (.+)$/,
+    "已删除 $1 条接管记录，它们的模块已有 $2 次开机没有挂载它们；现在由其他来源提供这些路径，其规则保持不变：$3");
+  R(/^held (\d+) absorbed rule\(s\) on a my_\* partition that have not been bound for (\d+) boots: the next boot drops them before zygote starts, because changing one on a live system has rebooted a device: (.+)$/,
+    "暂时保留 my_* 分区上的 $1 条规则，它们已有 $2 次开机没有被挂载：下次开机会在 zygote 启动前删除，因为在运行中的系统上更改曾导致设备重启：$3");
+  R(/^released (\d+) absorbed rule\(s\) on a my_\* partition whose module has not bound them for (\d+) boots: (.+)$/,
+    "已释放 my_* 分区上的 $1 条规则，它们的模块已有 $2 次开机没有挂载它们：$3");
+  T(/^not serving (\/.+?) again \((.+)\)$/, "不再提供 $1（%2）");
+  T(/^not absorbing (\/.+?) -> (\/.+?) - (.+)$/, "没有接管 $1 -> $2：%3");
+  P(/^(\S+) was updated \(now (.+?)\): dropped its absorbed rule rather than serve an APK patched for the old version; the module serves it again once its own version check passes$/,
+    "$1 已更新（现为 $2）：已删除它的接管规则，以免提供为旧版本修改的 APK；通过模块自己的版本检查后会重新提供");
+  P(/^moved (\/.+) out of whiteouts\.txt into absorb's own list: it came from (.+), so it should stop hiding when that does$/,
+    (m, a, b) => "已将 " + a + " 从 whiteouts.txt 移到接管记录：它来自" + pad(kind(b)) + "，那个挂载消失后就应停止隐藏");
+  T(/^would release the hide on (\/.+?) \((.+)\)$/, "将取消隐藏 $1（%2）");
+  T(/^released the hide on (\/.+?) \((.+)\)$/, "已取消隐藏 $1（%2）");
+  P(/^would empty (\/.+?) mountlessly \((.+) -> whiteout\)$/, (m, a, b) => "将以无挂载方式清空 " + a + "（" + gap(kind(b)) + "改为隐藏规则）");
+  P(/^restored (\/.+): nothing mounts a tmpfs there any more, so it is no longer hidden$/, "已恢复 $1：那里不再挂载 tmpfs，所以不再隐藏");
+  P(/^(\/.+) is back in whiteouts\.txt: absorb took it over from there, and the mount that made absorb hide it is gone$/,
+    "$1 已放回 whiteouts.txt：接管时从那里移出，而促成接管的挂载已不存在");
+  P(/^re-served (\d+) recorded APK rule\(s\)$/, "已重新提供 $1 条记录中的 APK 规则");
+  P(/^dropped (\d+) APK rule\(s\) for an updated app, (\d+) for an uninstalled app$/, "已删除 $1 条已更新应用的 APK 规则，$2 条已卸载应用的 APK 规则");
+  P(/^(\/.+?) \((root=.+)\) is an image mounted over a ROM partition: absorb cannot re-serve it \(there is no file source to inject\), so it stays visible in every app's mount table\. Remove it from the owning module\.$/,
+    "$1（$2）是挂载在 ROM 分区上的镜像：无法重新提供（没有可注入的文件来源），所以每个应用的挂载表中都能看到它。请从对应的模块中移除它。");
+  T(/^redundant (\/.+? <- \/.+?) \((.+)\)$/, "多余：$1（%2）");
+  T(/^unused (\/.+? <- \/.+?) \((.+)\)$/, "未使用：$1（%2）");
+  P(/^(\/.+? <- \/.+?) is redundant \(its content is already injected\) but stays mounted: re-asserting a my_\* rule at runtime has rebooted a device, and unmounting without that re-assert reverts the path to the stock file\. Delete the bind from the owning module's post-fs-data\.sh instead - the next boot then serves it by injection with nothing to absorb$/,
+    "$1 是多余的（内容已注入），但仍保持挂载：在运行时重新应用 my_* 规则曾导致设备重启，而不重新应用就卸载会让该路径恢复为原厂文件。请从对应模块的 post-fs-data.sh 中删除该 bind 挂载 - 下次开机会由注入提供，无需接管");
+  P(/^(\S+) is a hook framework$/, "$1 是 hook 框架");
+  P(/^(\S+) hooks a known path elsewhere, so all of its mounts are left alone$/, "$1 还挂载了已知的 hook 路径，所以不接管它的任何挂载");
+  T(/^skipping the tmpfs over (\/.+?) \((.+)\)$/, "已跳过 $1 上的 tmpfs（%2）");
+  T(/^skipping directory bind (\/.+? <- \/.+?) \((.+)\)$/, "已跳过目录的 bind 挂载 $1（%2）");
+  T(/^would skip directory bind (\/.+? <- \/.+?) \((.+)\)$/, "将跳过目录的 bind 挂载 $1（%2）");
+  T(/^skipping (\/.+?) in (\w+ \([^()]+\)) \((.+)\)$/, "已跳过 $2 中的 $1（%3）");
+  T(/^skipping (\/.+?) \((.+)\)$/, "已跳过 $1（%2）");
+  T(/^would drop redundant mount (\/.+?) in (\w+ \([^()]+\)) \((.+)\)$/, "将移除 $2 中多余的挂载 $1（%3）");
+  T(/^dropped redundant mount (\/.+?) in (\w+ \([^()]+\)) \((.+)\)$/, "已移除 $2 中多余的挂载 $1（%3）");
+  P(/^would drop redundant mount (\/.+? <- \/.+)$/, "将移除多余的挂载 $1");
+  P(/^would absorb (\/.+? <- \/.+)$/, "将接管 $1");
+  P(/^(\/.+? <- \/.+?) is mounted in (.+) but not in our namespace: absorb cannot see or unmount it \(replicated with nsenter\)$/,
+    "$1 挂载在 $2 中，但不在我们的命名空间中：无法看到或卸载它（通过 nsenter 复制）");
+  P(/^(\d+) mount\(s\) dropped from another namespace - an app already running keeps the copy it forked with until it is restarted$/,
+    "已从其他命名空间移除 $1 个挂载 - 正在运行的应用在重启前仍保留它启动时的副本");
+  P(/^(\d+) my_\* mount\(s\) deferred to the pre-zygote pass \(absorbing them on a live system has rebooted a device\); they are taken at the next boot if the my_hookless trial is enabled$/,
+    "$1 个 my_* 挂载推迟到 zygote 启动前处理（在运行中的系统上接管曾导致设备重启）；如果已开启 my_hookless 试验，会在下次开机时接管");
+  P(/^(\d+) ROM director\(ies\) emptied mountlessly \((\d+) failed\)$/, "已以无挂载方式清空 $1 个 ROM 目录（$2 个失败）");
+  P(/^nothing to absorb; (\d+) mount\(s\) left by design and still visible$/, "没有可接管的内容；$1 个挂载按设计保留，仍然可见");
+  P(/^nothing to absorb, but (\d+) foreign mount\(s\) remain, plus (\d+) more left by design - the posture is not clean$/,
+    "没有可接管的内容，但仍有 $1 个外部挂载，另有 $2 个按设计保留 - 状态不干净");
+  // Why a mount stays: the reason, then what follows from it.
+  const over = (s) => s.replace(/^the tmpfs over (\/.+)$/, "$1 上的 tmpfs ");
+  P(/^(the tmpfs over \/.+?|\/.+? <- \/.+?) stays mounted( and is visible to any app)?: (.+)$/, function (m, a, vis, why) {
+    const w = tr(why);
+    return w === null ? null : gap(over(a)) + "仍保持挂载" + (vis ? "，任何应用都能看到" : "") + "：" + w;
+  });
+  T(/^leaving (\/.+? <- \/.+?) mounted for now: (.+)$/, "暂时保留 $1 的挂载：%2");
+  P(/^deferring the tmpfs over (\/.+) to the early pass: it is on a my_\* partition, and unmounting one of those on a live system has rebooted a device$/,
+    "$1 上的 tmpfs 推迟到早期处理：它位于 my_* 分区，在运行中的系统上卸载曾导致设备重启");
+  T(/^(.+), so absorb cannot record the takeover and will not make one it could never expire$/, "%1，所以无法记录这次接管，也就不会做无法撤销的接管");
+  T(/^(.+), so unmounting it would only bring the stock content back$/, "%1，所以卸载它只会恢复原厂内容");
+  T(/^(.+), so the APK could not be re-served after the unmount$/, "%1，所以卸载后无法重新提供该 APK");
+  P(/^all (\d+) file\(s\) in it are refused$/, "其中的 $1 个文件全部被拒绝");
+  P(/^(\/\S+) could not be resolved \((.+)\)$/, "无法解析 $1（$2）");
+  P(/^engine (\S+) has no per-rule uid scopes \((\S+)\), which apkscope needs$/, "引擎 $1 不支持 apkscope 所需的按规则 uid 范围（$2）");
+  P(/^it (has files in it|cannot be read) so it is not the "make this directory look empty" trick a whiteout can replace -- converting it would hide content the owning module is serving$/,
+    (m, a) => (a === "cannot be read" ? "无法读取它" : "其中有文件") + "，所以不能当作“让目录看起来为空”的挂载用隐藏规则代替：否则会隐藏对应模块提供的内容");
+  P(/^(\/.+) is mounted above it, so the whiteout would resolve through that mount and land on the mounted tree instead of the ROM$/,
+    "$1 挂载在它的上层，隐藏规则会经过那个挂载，落在挂载的内容上，而不是 ROM 上");
+  P(/^(\/.+) is mounted above it, so the rule would resolve through that mount and attach to the mounted tree instead of the ROM$/,
+    "$1 挂载在它的上层，规则会经过那个挂载，作用于挂载的内容，而不是 ROM");
+  P(/^(\d+) mount\(s\) on that path are not all binds this pass absorbs, and an unmount pops whichever is on top, so it would take down a mount absorb does not own or uncover one it cannot serve$/,
+    "该路径上的 $1 个挂载并非都能接管，而卸载总是移除最上面的那个，可能会移除不该动的挂载，或露出无法提供的挂载");
+  P(/^(\/.+) is mounted over it on the same path and takes the whole stack$/, "$1 挂载在同一路径上并盖住了它，会一并处理整个挂载栈");
+  P(/^(\/.+) is mounted inside it, and unmounting it would take that mount down unserved$/, "$1 挂载在它里面，卸载它会连带移除那个挂载，而其内容得不到提供");
+  P(/^a my_\* path cannot be changed on a running system\. (\S+) ships the same file, so remove the mount from one of the two modules$/,
+    "my_* 路径无法在运行中的系统上更改。$1 自带相同的文件，请从两个模块之一中删除该挂载");
+  P(/^(\/.+) was unmounted but every entry in it was refused, so the stock content is visible there$/, "已卸载 $1，但其中每个条目都被拒绝，所以那里显示的是原厂内容");
+  const DONE_WORDS = [
+    [/^(\d+) ROM director\(ies\) emptied mountlessly$/, "以无挂载方式清空 $1 个 ROM 目录"],
+    [/^(\d+) failed$/, "失败 $1 个"],
+    [/^(\d+) directory bind\(s\) skipped$/, "跳过 $1 个目录 bind 挂载"],
+    [/^(\d+) redundant mount\(s\) dropped$/, "移除 $1 个多余的挂载"],
+    [/^(\d+) not absorbed and still mounted$/, "未接管且仍保持挂载 $1 个"],
+    [/^(\d+) my_\* mount\(s\) deferred and still mounted$/, "推迟且仍保持挂载 $1 个 my_* 挂载"],
+  ];
+  P(/^(\d+) mount\(s\) (?:(would be absorbed)|absorbed as (\d+) rule\(s\))((?:, \d+ [^,]+?)*)( \(dry run\))?$/, function (m, n, dry, r, rest) {
+    const all = rest.split(", ").slice(1).map((s) => apply(DONE_WORDS, s));
+    return all.indexOf(null) >= 0 ? null :
+      [dry ? "将接管 " + n + " 个挂载" : "已接管 " + n + " 个挂载，共 " + r + " 条规则"].concat(all).join("，") + (dry ? "（试运行）" : "");
+  });
+
+  // A text made of known sentences. Every one has to be known, or the whole stays English.
+  const SEEN = new Map();
+  function sentences(k) {
+    if (SEEN.has(k)) return SEEN.get(k);
+    let out = null;
+    for (let i = k.lastIndexOf(". "); i > 0 && out === null; i = k.lastIndexOf(". ", i - 1)) {
+      const a = whole(k.slice(0, i + 1)), b = k.slice(i + 2);
+      const z = a === null ? null : whole(b) || rows(b) || sentences(b);
+      if (z) out = a + (/[!-~]$/.test(a) ? " " : "") + z;
+    }
+    SEEN.set(k, out);
+    return out;
+  }
+  // What Take over prints is one block: each line on its own.
+  const OUTPUT = /^nomount( absorb)?: /m;
+  function lines(s) {
+    return s.trim().split("\n").map(function (l) {
+      const z = tr(l);
+      return z === null ? l : z + (/[。：]$/.test(z) ? "" : "。");
+    }).join("\n");
+  }
+
   function candNote(r) {
     return r.replace(" (by manifest only; the detector name list was unavailable)", "（仅依据清单；检测器名称列表不可用）")
       .replace(" (from the last scan; this one could not list packages)", "（来自上次扫描；本次无法列出包）");
@@ -960,9 +1761,11 @@
   H(/^(\d+|\?)<small>paused · (\d+) planned<\/small>$/, "$1<small>已暂停 · 计划 $2 个</small>");
   H(/^(\d+)<small>of (\d+) live · ([^<>]*)<\/small>$/, (m, a, b, r) =>
     a + "<small>/ " + b + " 已生效 · " + r.split(" · ").map(t).join(" · ") + "</small>");
+  const inHtml = (h) => gap(t(h.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"))
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
   H(/^([^<>]*) Open <b>Checks<\/b>: it names each one, who caused it, and what you can do about it\.$/,
-    "$1 请打开<b>检查</b>：它会列出每一项、由谁造成，以及你能怎么处理。");
-  H(/^([^<>]*) Open <b>Checks<\/b>\.$/, "$1 请打开<b>检查</b>。");
+    (m, a) => inHtml(a) + "请打开<b>检查</b>：它会列出每一项、由谁造成，以及你能怎么处理。");
+  H(/^([^<>]*) Open <b>Checks<\/b>\.$/, (m, a) => inHtml(a) + "请打开<b>检查</b>。");
   H(/^Injections and RRO overlays are both Prism \(<b>no overlayfs<\/b>, no tmpfs\)( and su is sucompat)?\. Root and apps see the <b>same<\/b> mount table, so there is no gap to flag\.(?: Mount readings from the check ([^<>]*?)\.)?(.*)$/,
     function (m, su, age, tail) {
       const rest = howTail(norm(tail));
@@ -1001,11 +1804,12 @@
     return null;
   }
 
+  const whole = (k) => has.call(ZH, k) ? ZH[k] : apply(RE, k);
   function tr(s) {
     const k = norm(s);
     if (!k || !/[A-Za-z]/.test(k)) return null;
-    if (has.call(ZH, k)) return ZH[k];
-    const v = apply(RE, k) || told(k, tr);
+    if (OUTPUT.test(s) && /\S\s*\n\s*\S/.test(s)) return lines(s);
+    const v = whole(k) || told(k, tr) || sentences(k);
     if (v !== null) return v;
     const parts = k.split(" · ");
     if (parts.length > 1) {

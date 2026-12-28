@@ -1394,6 +1394,9 @@ fn mount_reason(
                 Declined::Framework(_) => "a hook framework, and without its mounts Zygisk and Xposed \
                                            stop working"
                     .to_string(),
+                Declined::Listed(crate::absorb::BUILTIN_LIST) => {
+                    "a known hook path, which NoMount leaves alone".to_string()
+                }
                 Declined::Listed(from) => {
                     format!("listed in {from}. Remove the entry to take it over")
                 }

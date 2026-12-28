@@ -45,7 +45,7 @@
   // commands marked READ use it, several to a root shell. All commands share one queue: one at a
   // time, in the order asked. Output comes as base64, as it is handed back inside a script.
   const READ = { read: true };
-  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write)$/;
+  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write|why '[\w.]+' --json)$/;
   const SPAWN_MAX = 8;
   const SPAWN_PROBE_MS = 5000;
   let SPAWNS = null;
@@ -303,7 +303,8 @@
       " \u00b7 tap for details" : first;
     t._full = more ? full : "";
     t.className = "show " + kind;
-    const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length) : 2400;
+    const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length)
+                              : Math.min(8000, Math.max(2400, 1000 + 60 * first.length));
     clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, ms);
   }
   // "Removed X · Undo". `undo` puts back exactly what was removed.
@@ -327,22 +328,36 @@
     if (t._full) confirmAction("Details", t._full, "Close", "info");
   });
 
-  let _cfClose = null;
+  let _cfClose = null, _cfLast = Promise.resolve();
+  // A tap this soon after a pop-up appeared was meant for what it covers.
+  const CF_ARM_MS = 400;
   // kind "info" is a read-only popup: one neutral Close, no Cancel, nothing confirmed.
   // kind "ok" confirms something that is not destructive: a neutral verb, with Cancel.
+  // One at a time: a late one waits until the open one is answered.
   function confirmAction(title, body, verb, kind, noLabel) {
+    _cfLast = _cfLast.then(function () { return openConfirm(title, body, verb, kind, noLabel); });
+    return _cfLast;
+  }
+  function openConfirm(title, body, verb, kind, noLabel) {
     return new Promise(function (resolve) {
       const wrap = $("confirm"), yes = $("cfYes"), no = $("cfNo");
       if (!wrap) { resolve(false); return; }
-      if (_cfClose) _cfClose(false);
-      const info = kind === "info";
+      const info = kind === "info", shown = Date.now();
       $("cfTitle").textContent = title;
-      $("cfBody").textContent = body;
+      // A list is one paragraph each, so each can be translated on its own.
+      if (Array.isArray(body)) {
+        $("cfBody").replaceChildren(...body.map(function (s) {
+          const p = document.createElement("p");
+          p.textContent = s;
+          return p;
+        }));
+      } else $("cfBody").textContent = body;
       yes.textContent = verb;
       yes.classList.toggle("danger", !info && kind !== "ok");
       no.textContent = noLabel || "Cancel";
       no.classList.toggle("u-hide", info);
       wrap.hidden = false;
+      syncBack();
       const returnTo = document.activeElement;
       const onKey = function (e) {
         if (e.key === "Escape") { done(false); return; }
@@ -355,19 +370,21 @@
                    : first;
         try { next.focus(); } catch (err) {}
       };
-      const onWrap = function (e) { if (e.target === wrap) done(false); };
+      const tap = function (v) { if (Date.now() - shown >= CF_ARM_MS) done(v); };
+      const onWrap = function (e) { if (e.target === wrap) tap(false); };
       function done(v) {
         if (_cfClose !== done) return;
         _cfClose = null;
         wrap.hidden = true;
+        syncBack();
         yes.onclick = null; no.onclick = null; wrap.onclick = null;
         document.removeEventListener("keydown", onKey);
         try { if (returnTo && returnTo.focus) returnTo.focus(); } catch (err) {}
         resolve(v);
       }
       _cfClose = done;
-      yes.onclick = function () { done(true); };
-      no.onclick = function () { done(false); };
+      yes.onclick = function () { tap(true); };
+      no.onclick = function () { tap(false); };
       wrap.onclick = onWrap;
       document.addEventListener("keydown", onKey);
       try { (info ? yes : no).focus(); } catch (e) {}
@@ -418,6 +435,8 @@
   let GUARD_PAUSED = false;
   // A pause tapped since the last boot: everything still runs until the reboot.
   let PAUSE_NEXT = false;
+  // Re-armed or resumed in this boot, which started off: the next one serves again.
+  let REARMED = false;
   // The switch for every module: boot takes over the mounts they make. null until read.
   let TAKEOVER = null;
   // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.
