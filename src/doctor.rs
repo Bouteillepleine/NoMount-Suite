@@ -2030,6 +2030,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             // The raw plan keeps the losers, for "target claimed twice". Parked, nothing is
             // served and the guard row says so.
             let (served, _) = crate::mount::served_plan(plan.clone());
+            let served = crate::mount::keep_taken(served, &crate::absorb::live_injections(&list));
             f.extend(reconcile_plan_and_live(
                 if crate::mount::guard_tripped() { &[] } else { &served },
                 &live,

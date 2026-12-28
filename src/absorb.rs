@@ -635,7 +635,7 @@ fn shipped_by(src: &Path, target: &Path, skip: &HashSet<String>) -> Option<Strin
 
 /// The module `src` belongs to, when it is not `by`. A module may ship a base file and mount a
 /// newer one, and a source outside the modules tree names no module.
-fn other_module(src: &Path, by: &str) -> Option<String> {
+pub(crate) fn other_module(src: &Path, by: &str) -> Option<String> {
     owning_module(src).filter(|id| id != by)
 }
 
@@ -1278,6 +1278,17 @@ fn write_seen(seen: &HashMap<PathBuf, Seen>) {
     if let Err(e) = crate::statefile::write_atomic(ABSORBED_SEEN_LIST, seen_body(seen)) {
         eprintln!("nomount: could not record which absorbed binds were seen: {e:#}");
     }
+}
+
+/// target -> source of each recorded bind seen since the boot.
+pub(crate) fn taken_this_boot() -> HashMap<PathBuf, PathBuf> {
+    let (Some(boot), Ok(seen), Ok(pairs)) = (boot_id(), read_seen(), read_absorbed_pairs()) else {
+        return HashMap::new();
+    };
+    pairs
+        .into_iter()
+        .filter(|(t, s)| seen.get(t).is_some_and(|row| row.boot == boot) && s.exists())
+        .collect()
 }
 
 /// The module still makes these binds: stamp them with this boot.
@@ -3752,6 +3763,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     // Seen now: a new source at an old target must not inherit that target's misses.
     if !dry_run {
         note_seen(&fresh.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
+        crate::rulestate::replaced(&fresh);
     }
     if !dry_run {
         merge_absorbed(&mut record, fresh);

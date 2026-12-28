@@ -168,8 +168,9 @@ n absorb > "$R/tmp/log"
 check "no conflict is reported" "$(grep -c '^unused' "$R/tmp/log")" 0
 check "  and the bind goes" "$(state)" "$ADS"
 
-# Unchanged for these two: the mounted copy is served until the next reload.
+# The mounted copy is what that module wants, so it is served for the rest of the boot.
 kept() {
+	WANT="${2#"$R/data/adb/modules/"}"; WANT="${WANT#"$R"}"
 	mount --bind "$2" "$R/system/etc/hosts"
 	n absorb > "$R/tmp/log"
 	check "$1 is taken over" "$(sed -n 's,^/system/etc/hosts -> ,,p' "$R/tmp/rules") mounts=$(mounted hosts) rows=$(rows hosts)" \
@@ -177,10 +178,23 @@ kept() {
 	check "  with no conflict reported" "$(grep -c '^unused' "$R/tmp/log")" 0
 	n absorb > /dev/null
 	check "  and its row stays" "$(rows hosts)" 1
-	n reload > /dev/null; n absorb > /dev/null
-	check "  also after a reload, which serves the shipped file" "$(state)" "ads/system/etc/hosts mounts=0 rows=1"
+	n check > "$R/tmp/log"
+	check "  and nothing asks for a reload" "$(grep -c 'live rule disagrees' "$R/tmp/log")" 0
+	n reload > "$R/tmp/log"; n absorb >> "$R/tmp/log"
+	check "  also after a reload, which leaves it" "$(served) mounts=$(mounted hosts) rows=$(rows hosts) $(grep -c '+0 ~0 -0 rules' "$R/tmp/log")" \
+		"$WANT mounts=0 rows=1 1"
+	boot
+	check "  the next boot serves the shipped file until the module mounts again" "$(served)" "ads/system/etc/hosts"
+	mount --bind "$2" "$R/system/etc/hosts"; n absorb --auto > /dev/null
+	{ n reload; n absorb --auto --late; } > /dev/null
+	check "  and then the mounted one" "$(served) mounts=$(mounted hosts)" "$WANT mounts=0"
+	echo newest > "$2.new"; mv "$2.new" "$2"; n reload > "$R/tmp/log"
+	check "  a new version of it is picked up by a reload" "$(served) $(grep -c '+0 ~1 -0 rules' "$R/tmp/log")" "$WANT 1"
+	rm "$2"; n reload > /dev/null
+	check "  and without it the shipped file is back" "$(served)" "ads/system/etc/hosts"
 	sed -i '/^\/system\/etc\/hosts/d' "$N/absorbed.list"
 }
+served() { sed -n 's,^/system/etc/hosts -> ,,p' "$R/tmp/rules" | sed 's,^/data/adb/modules/,,'; }
 echo "not two modules"
 mkdir -p "$M/ads/new" "$R/data/adb/ads"
 echo newer > "$M/ads/new/hosts"; echo newer > "$R/data/adb/ads/hosts"

@@ -1243,6 +1243,20 @@ pub(crate) fn served_plan(plan: Vec<PlanEntry>) -> (Vec<PlanEntry>, Vec<Collisio
     dedupe_by_target(plan.into_iter().filter(|e| !yields_to(e, &absorbed)).collect())
 }
 
+/// A module may ship a file and then mount another over it. Once that one is taken over, it is
+/// what this boot serves: the mount that would show it is gone. `live` is target -> source.
+pub(crate) fn keep_taken(mut plan: Vec<PlanEntry>, live: &HashMap<PathBuf, PathBuf>) -> Vec<PlanEntry> {
+    let taken = crate::absorb::taken_this_boot();
+    for e in plan.iter_mut().filter(|e| e.kind == PlanKind::Inject) {
+        if let Some(src) = taken.get(&e.target).filter(|s| {
+            live.get(&e.target) == Some(*s) && crate::absorb::other_module(s, &e.module).is_none()
+        }) {
+            e.source = src.clone();
+        }
+    }
+    plan
+}
+
 fn yields_to(e: &PlanEntry, absorbed: &HashSet<PathBuf>) -> bool {
     e.kind == PlanKind::Whiteout && absorbed.contains(&e.target)
 }
@@ -1274,6 +1288,8 @@ pub fn run_plan(json: bool) -> Result<()> {
     // only the winner, with no hint that anything had been dropped. run_mount and
     // run_reload both report them.
     let (plan, collisions) = dedupe_by_target(plan);
+    let live = Nm::new().list().map(|l| crate::absorb::live_injections(&l)).unwrap_or_default();
+    let plan = keep_taken(plan, &live);
     report_absorbed_overlap(&plan);
     let kind_of = |k: &PlanKind| match k {
         PlanKind::Inject => "inject",
@@ -1491,6 +1507,7 @@ pub fn run_reload() -> Result<()> {
     let unlisted: Vec<PathBuf> =
         refused.iter().filter(|r| r.why == UNLISTABLE).map(|r| r.target.clone()).collect();
     let (plan, collisions) = dedupe_by_target(plan);
+    let plan = keep_taken(plan, &crate::absorb::live_injections(&live_txt));
     for c in &collisions {
         eprintln!(
             "nomount: {} claimed by {} -- serving {}, skipping {}",
