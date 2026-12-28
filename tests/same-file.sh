@@ -280,5 +280,33 @@ ln -s /system/lib64/gone.so "$L/app/X/lib/gone.so"; ln -s /system/etc/newdir "$L
 stock; n mount > "$R/tmp/log"; check "a link to nothing still fails" "rc=$? $(grep -c 'module file missing: .*/gone.so' "$R/tmp/log")" "rc=3 1"
 check "  and one to a folder the module adds is left out" "$(grep -c "skipping .*/dir - it is a symlink to a directory" "$R/tmp/log") $(grep -c '^/system/app/X/lib/dir ' "$R/tmp/rules")" "1 0"
 
+echo "Android's parse of a replaced system app"
+rm -r "$M" "$R/tmp/serve"; rm -f "$N/apkstate.list"; SUITE=$M/meta-nomount C=$R/data/system/package_cache/1
+mkdir -p "$M/cam/system/app/Cam" "$R/system/app/Cam" "$SUITE/bin/arm64-v8a" "$R/tmp/bin"
+echo stock > "$R/system/app/Cam/Cam.apk"; echo patched > "$M/cam/system/app/Cam/Cam.apk"
+cp "$HERE/module/lib.sh" "$HERE/module/metamount.sh" "$HERE/module/uninstall.sh" "$SUITE/"
+cp "$R/nomount" "$R/nm" "$SUITE/bin/arm64-v8a/"
+for c in sync ksud getprop; do printf '#!/bin/sh\n' > "$R/tmp/bin/$c"; chmod +x "$R/tmp/bin/$c"; done
+script() { : > "$R/tmp/rules"; PATH=/tmp/bin:$PATH chroot "$R" /bin/dash "/data/adb/modules/meta-nomount/$1" > "$R/tmp/log" 2>&1; }
+parsed() { mkdir -p "$C"; : > "$C/Cam-16--1"; : > "$C/Other-16--1"; }
+cached() { ls "$C" 2>/dev/null | tr '\n' ' '; }
+ALL="Cam-16--1 Other-16--1 "
+parsed; script metamount.sh
+check "the first boot drops the stock one" "$(cached)" "Other-16--1 "
+parsed; script metamount.sh
+check "  the next boot keeps what Android made of the module's" "$(cached)" "$ALL"
+rm "$N/apkstate.list"; n reload > /dev/null
+check "  as does a reload that lost its record" "$(cached)" "$ALL"
+touch "$N/disabled"; script metamount.sh
+check "a parked boot drops them" "$(cached) $(wc -c < "$N/apkstate.list")" " 0"
+parsed; script metamount.sh
+check "  once" "$(cached)" "$ALL"
+rm "$N/disabled"; script metamount.sh
+check "  and the boot after that the stock one again" "$(cached)" "Other-16--1 "
+parsed; script uninstall.sh
+check "removing the Suite drops them" "$(cached)$([ -e "$N" ] && echo left)" ""
+mkdir -p "$N"; parsed; script uninstall.sh
+check "  but not when it served no system app" "$(cached)" "$ALL"
+
 [ "$fails" = 0 ] && echo "same file: ok" || echo "same file: $fails failed"
 [ "$fails" = 0 ]

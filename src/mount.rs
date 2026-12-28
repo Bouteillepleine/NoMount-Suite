@@ -1809,7 +1809,7 @@ pub fn run_reload() -> Result<()> {
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
         &crate::absorb::live_pairs(&nm, &absorbed),
-    ));
+    ), false);
     crate::pmcache::add_pending(&pm);
     crate::pmcache::add_remapped(&remap);
 
@@ -2163,7 +2163,7 @@ pub fn run_mount() -> Result<()> {
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
         &crate::absorb::live_pairs(&nm, &recorded),
-    ));
+    ), true);
     crate::pmcache::clear_pending();
 
     let modules = served.len();
