@@ -764,7 +764,7 @@
     const done = busy(btn, "Taking over...");
     markDirty();
     const r = await nm("absorb");
-    const out = ((r.stdout || "") + (r.stderr || "")).trim();
+    const out = [r.stdout, r.stderr].map(function (s) { return (s || "").trim(); }).filter(Boolean).join("\n");
     $("abFound").classList.remove("u-hide");
     delete $("abFound").dataset.from;
     $("abFound").innerHTML = `<div class="empty">${esc(out || "(no output)")}</div>`;

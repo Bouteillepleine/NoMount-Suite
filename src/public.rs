@@ -86,10 +86,12 @@ pub fn run_list() -> Result<()> {
     }
     let applied = crate::pmcache::applied_public();
     let live = live_flags();
+    let absorbed = crate::absorb::absorbed_pairs();
     for p in list {
         let state = state_of(
             applied.as_ref().map(|a| a.contains(&p)),
             live.as_ref().and_then(|l| l.get(Path::new(&p)).copied()),
+            absorbed.iter().any(|(t, _)| t == Path::new(&p)),
         );
         println!("{p}\t{state}");
     }
@@ -112,11 +114,13 @@ fn live_flags() -> Option<std::collections::HashMap<std::path::PathBuf, (bool, b
 }
 
 /// `applied`: a pass has seen this entry. `live`: (public, replaces stock) of its rule.
-fn state_of(applied: Option<bool>, live: Option<(bool, bool)>) -> &'static str {
+/// `absorbed`: the rule came from a taken-over mount, which only the boot pass adds again.
+fn state_of(applied: Option<bool>, live: Option<(bool, bool)>, absorbed: bool) -> &'static str {
     match (applied, live) {
         (_, Some((false, true))) => "stays hidden: it replaces a stock file",
         (Some(true), Some((false, false))) => "not applied yet - reboot",
         (Some(true), _) => "applied",
+        (Some(false), _) if absorbed => "not applied yet - reboot",
         (Some(false), _) => "not applied yet - Reload",
         (None, _) => "saved",
     }
@@ -161,11 +165,12 @@ mod tests {
 
     #[test]
     fn an_entry_the_engine_keeps_hidden_is_not_called_applied() {
-        assert_eq!(state_of(Some(true), Some((true, false))), "applied");
-        assert_eq!(state_of(Some(true), None), "applied", "no rule, or an engine that cannot say");
-        assert!(state_of(Some(true), Some((false, true))).starts_with("stays hidden"));
-        assert!(state_of(Some(true), Some((false, false))).starts_with("not applied"));
-        assert!(state_of(Some(false), Some((false, false))).ends_with("Reload"));
+        assert_eq!(state_of(Some(true), Some((true, false)), false), "applied");
+        assert_eq!(state_of(Some(true), None, false), "applied", "no rule, or an engine that cannot say");
+        assert!(state_of(Some(true), Some((false, true)), false).starts_with("stays hidden"));
+        assert!(state_of(Some(true), Some((false, false)), false).starts_with("not applied"));
+        assert!(state_of(Some(false), Some((false, false)), false).ends_with("Reload"));
+        assert!(state_of(Some(false), Some((false, false)), true).ends_with("reboot"), "Reload never re-adds it");
     }
 
     #[test]
