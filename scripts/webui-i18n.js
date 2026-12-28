@@ -285,6 +285,8 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  'Mounts taken over · 1 failed',
+  'Nothing taken over · 3 failed · see output',
   '. FinaSU did not call NoMount: its Folk Mount setting is Built-in (Magic Mount). Set it to Automatic, then reboot.',
   '. FinaSU serves your modules itself, because the Suite has no engine for this kernel.',
   '. The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks.',

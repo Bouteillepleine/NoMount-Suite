@@ -1100,7 +1100,7 @@
       ok = rl.errno === 0;
       msg = ok ? msg.replace(/ - Reload\b.*$/, "") : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
-    toast(msg, ok ? "ok" : "bad");
+    toast(msg, ok && !(verb === "absorb" && absorbFailed(r)) ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
     done();

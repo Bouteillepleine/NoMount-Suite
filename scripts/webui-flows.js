@@ -251,6 +251,24 @@ test(async () => {
   check('Take over updates the module rows too', [before, has()], [true, false]);
 });
 test(async () => {
+  let took = 2, failed = 1;
+  const p = await page({ answers: [[/ absorb$/, () => ({ out: 'nomount absorb: ' + took + ' mount(s) absorbed as ' + took + ' rule(s), 0 ROM director(ies) emptied mountlessly, ' + failed + ' failed',
+    err: 'nomount: /system/a still has a mount on it after the unmount' })]] });
+  p.report = report([row('mounted', 'fail', { fixes: [{ label: 'Take over', args: ['absorb'], confirm: '', reload: false }] })]);
+  p.next = () => p.report;
+  await p.run('loadCheckCache')();
+  const said = () => [p.text('toast'), p.$('toast').className];
+  const fix = async () => { await p.run('runFix')(p.btn({ 'data-fix': 0 }), null, 'mounted'); await p.idle(); return said(); };
+  const button = async () => { p.run('abAbsorb')(p.btn()); await p.yes(); return said(); };
+  check('Take over that failed in part', [await fix(), await button()],
+    [['Mounts taken over · 1 failed', 'show bad'], ['Mounts taken over · 1 failed · see output', 'show bad']]);
+  took = 0; failed = 3;
+  check('  that failed whole', [await fix(), await button()],
+    [['Nothing taken over · 3 failed', 'show bad'], ['Nothing taken over · 3 failed · see output', 'show bad']]);
+  failed = 0;
+  check('  that had nothing to do', [await fix(), await button()], [['Nothing taken over', 'show ok'], ['Nothing taken over · see output', 'show ok']]);
+});
+test(async () => {
   const p = await page();
   const ms = [];
   const real = p.run('setTimeout');

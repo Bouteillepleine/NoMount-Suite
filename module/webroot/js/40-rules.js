@@ -768,8 +768,9 @@
     $("abFound").classList.remove("u-hide");
     delete $("abFound").dataset.from;
     $("abFound").innerHTML = `<div class="empty">${esc(out || "(no output)")}</div>`;
-    toast(absorbSaid(r) + (r.errno === 0 && absorbedNone(out) && !absorbDeferred(out) ? " · see output" : ""),
-          r.errno === 0 ? "ok" : "bad");
+    const failed = absorbFailed(r);
+    toast(absorbSaid(r) + (r.errno === 0 && (failed || (absorbedNone(out) && !absorbDeferred(out))) ? " · see output" : ""),
+          r.errno === 0 && !failed ? "ok" : "bad");
     forgetAbsorbScan();
     forgetStealthProbe();
     done();
@@ -785,13 +786,17 @@
   function absorbedNone(out) {
     return /nothing to absorb|nothing mounted over the ROM/.test(out) || /: 0 mount\(s\) absorbed/.test(out);
   }
+  // The summary line's own count: absorb exits 0 with it.
+  function absorbFailed(r) {
+    return Number(((r.stdout || "").match(/^nomount absorb: \d+ mount\(s\) absorbed.*, (\d+) failed\b/m) || [])[1] || 0);
+  }
   function absorbSaid(r) {
     if (r.errno !== 0) return failText(r);
-    const out = (r.stdout || "") + (r.stderr || ""), none = absorbedNone(out);
-    return absorbDeferred(out)
+    const out = (r.stdout || "") + (r.stderr || ""), none = absorbedNone(out), failed = absorbFailed(r);
+    return (absorbDeferred(out)
       ? (none ? "Deferred: my_* mounts cannot be taken over while Android is running"
               : "Taken over, with my_* mounts deferred")
-      : none ? "Nothing taken over" : "Mounts taken over";
+      : none ? "Nothing taken over" : "Mounts taken over") + (failed ? " · " + failed + " failed" : "");
   }
 
   async function woScan(btn) {

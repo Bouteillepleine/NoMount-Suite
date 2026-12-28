@@ -425,6 +425,7 @@
     "Put back · reboot to finish": "已放回 · 重启后完成",
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
+    "see output": "查看输出",
     "nothing changed": "没有变化",
     "Another NoMount built in": "内核中有另一个 NoMount",
     "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it.":
@@ -1387,6 +1388,7 @@
   P(/^Hide (\d+) selected$/, "隐藏选中的 $1 个");
   P(/^Candidates · (\d+)$/, "候选 · $1");
   P(/^(\d+) name\(s\) rejected by the name check$/, "$1 个名称未通过名称检查");
+  P(/^(\d+) failed$/, "失败 $1 个");
   P(/^(\d+) hidden, (\d+) failed(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
     "已隐藏 " + a + " 个，失败 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
   P(/^The hide run did not finish: (\d+) hidden, (\d+) not(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
