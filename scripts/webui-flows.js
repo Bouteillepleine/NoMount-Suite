@@ -328,6 +328,8 @@ test(async () => {
   check('a report without accepted rows', shown(q), [['b'], [], 0]);
   await q.run('acceptRow')(null, 'b'); await q.idle();
   check('  a refused accept moves nothing', [shown(q), q.text('toast')], [[['b'], [], 0], 'Failed: no']);
+  const named = await page({ report: report([row('module-content-not-served-My_mod.2', 'warn')]) });
+  check('  an id with a module name in it', /data-act="acceptRow" data-arg="module-content-not-served-My_mod\.2"/.test(named.$('findlist').html), true);
   await q.run('acceptRow')(null, "b'; id; '"); await q.run('acceptRow')(null, '--undo');
   check('  an odd id is never sent', q.sent(/ accept /), 1);
 });

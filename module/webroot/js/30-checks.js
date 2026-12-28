@@ -446,7 +446,7 @@
 
   // "This is fine for me" moves a finding to the accepted rows. A report made before the tap
   // does not know, so the row is moved in it until a newer one is in.
-  const ROW_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+  const ROW_ID_RE = /^[A-Za-z0-9][\w.-]*$/;
   const ACCEPTS = new Map();
   function takeReport(r) {
     if (!measuredReport(r)) return r;
