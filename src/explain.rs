@@ -491,6 +491,11 @@ fn processes_of(appid: u32, package: &str) -> Option<Vec<Proc>> {
     Some(out)
 }
 
+/// Whether the manager unmounts for an app: its own setting, then the switch for all apps.
+fn umounts(app: Option<bool>, switch: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if app? { switch() } else { Some(false) }
+}
+
 /// Files this app is served even while it is hidden.
 fn public_files(rules: &[crate::nm::LiveRule], id: u32) -> usize {
     let inject = crate::nm::LiveKind::Inject;
@@ -600,8 +605,7 @@ fn gather_why(package: &str) -> Why {
     w.on_list = on_hide_list(id, &installed);
     w.hidden = nm.uid_list_live().ok().map(|l| l.iter().any(|u| appid(*u) == id));
     w.paused = paused().contains(&id);
-    w.manager_umount = ksu_umounts_app(id)
-        .map(|on| on && crate::manager::kernel_umount_enabled() != Some(false));
+    w.manager_umount = umounts(ksu_umounts_app(id), crate::manager::kernel_umount_enabled);
     let Some(procs) = processes_of(id, package) else { return w };
     w.running = Some(!procs.is_empty());
     let Some(first) = procs.first() else { return w };
@@ -711,6 +715,15 @@ mod tests {
              /system/etc/hosts -> /data/adb/modules/m/system/etc/hosts\n"
         ));
         assert_eq!((public_files(&rules, 10123), public_files(&rules, 10456)), (1, 2));
+    }
+
+    #[test]
+    fn an_unread_umount_switch_is_not_measured() {
+        assert_eq!(umounts(Some(true), || None), None);
+        assert_eq!(umounts(Some(true), || Some(true)), Some(true));
+        assert_eq!(umounts(Some(true), || Some(false)), Some(false));
+        assert_eq!(umounts(Some(false), || None), Some(false), "off for this app either way");
+        assert_eq!(umounts(None, || Some(true)), None);
     }
 
     fn facts() -> Facts {

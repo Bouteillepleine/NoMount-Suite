@@ -383,6 +383,8 @@ test(async () => {
     [['It was open before you hid it, so it can remember what it saw. Restart it.', NOT_OURS], 'Restart app']);
   check('mounts, with Umount modules off', await ask({ mounts_seen: 2, mount_sample: ['/system/a', '/system/b'], manager_umount: 'off' }),
     [['It can see 2 module mounts: /system/a, /system/b.', 'Turn on Umount modules for it in your root manager, then restart it.', NOT_OURS], 'Close']);
+  check('mounts, Umount modules not measured: no advice to turn it on', await ask({ mounts_seen: 2, manager_umount: null }),
+    [['It can see 2 module mounts.', 'Not measured: whether Umount modules is on for it in your root manager.', NOT_OURS], 'Close']);
   check('what was not measured is said', await ask({ running: false, started_before_hiding: null, mounts_seen: null, manager_umount: null }),
     [['NoMount found nothing it can fix for this app.', 'Not measured: the mounts it can see. Open the app, then tap this again.',
       'Not measured: whether Umount modules is on for it in your root manager.', NOT_OURS], 'Close']);

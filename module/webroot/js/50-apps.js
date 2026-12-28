@@ -451,8 +451,8 @@
     if (w.mounts_seen > 0) {
       yes.push("It can see " + w.mounts_seen + " module mount" + (w.mounts_seen === 1 ? "" : "s") +
                (sample ? ": " + sample : "") + ".");
-      yes.push(w.manager_umount === "on" ? "Umount modules is on for it. Restart the app, or use Take over in Rules."
-        : "Turn on Umount modules for it in your root manager, then restart it.");
+      if (w.manager_umount === "on") yes.push("Umount modules is on for it. Restart the app, or use Take over in Rules.");
+      else if (w.manager_umount === "off") yes.push("Turn on Umount modules for it in your root manager, then restart it.");
     } else if (w.mounts_seen === null) {
       unknown.push(w.running === false ? "Not measured: the mounts it can see. Open the app, then tap this again."
                                        : "Not measured: the mounts it can see.");
