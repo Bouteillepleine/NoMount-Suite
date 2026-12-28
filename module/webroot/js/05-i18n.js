@@ -426,6 +426,10 @@
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "nothing changed": "没有变化",
+    "This is fine for me": "我可以接受",
+    "Moved to Accepted": "已移到“已接受”",
+    "Back in the findings": "已移回发现列表",
+    "accepted": "已接受",
     "NoMount comes back on at the next boot.": "NoMount 将在下次开机时恢复。",
     "NoMount comes back on": "NoMount 恢复运行",
     "your module choice is saved": "你的模块选择已保存",
@@ -820,8 +824,8 @@
     t(a) + "检查 · " + s.split(" + ").map(t).join(" + ") + (v ? " · " + t(v) : ""));
   P(/^(\d+) findings?$/, "$1 项发现");
   P(/^(\d+) not measured$/, "$1 项未测量");
-  P(/^(\d+) checks? ran across (.+)\. Nothing to report\.$/, (m, n, s) =>
-    n + " 项检查覆盖了" + s.split(" and ").map(t).join("和") + "。没有需要报告的内容。");
+  P(/^(\d+) checks? ran across (.+)\. Nothing (else )?to report\.$/, (m, n, s, e) =>
+    n + " 项检查覆盖了" + s.split(" and ").map(t).join("和") + "。没有" + (e ? "其他" : "") + "需要报告的内容。");
   P(/^(\d+) checks? had nothing to look at when this ran, so (it is|they are) not (?:a pass|passes)\. (.*)$/,
     (m, n, w, rest) => n + " 项检查运行时没有可查看的对象，所以" + them(w) + "不算通过。" + t(rest));
   P(/^Check did not run: (.*)$/, (m, a) => "检查未运行：" + a);
@@ -834,6 +838,10 @@
     const w = { added: "新增", changed: "更新", removed: "移除" };
     return w[v] + " " + n + " 个文件" + rest.replace(/, (\d+) (changed|removed)/g, (x, k, d) => "，" + w[d] + " " + k + " 个");
   });
+  P(/^Accepted \((\d+)\)$/, "已接受（$1）");
+  P(/^(\d+) accepted$/, "已接受 $1 项");
+  P(/^· (\d+) accepted$/, "· 已接受 $1 项");
+  P(/^clean, (\d+) accepted$/, "无问题，已接受 $1 项");
   P(/^(\d+) waits? for a reboot$/, "$1 个等待重启");
   P(/^(\d+) hidden paths? refused by the safety check$/, "$1 个隐藏路径被安全检查拒绝");
   P(/^Reloaded, but (\d+) rules? could not be applied$/, (m, n) => "已重新加载，但有 " + n + " 条规则无法应用");

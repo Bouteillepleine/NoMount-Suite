@@ -268,6 +268,49 @@ test(async () => {
   const q = await page({ store: { nm_reboot_note: JSON.stringify({ boot: 'another-boot', why: ['module'] }) } });
   check('  not after the reboot', q.$('rebootwarn').hidden, true);
 });
+// What a report's list shows: the open findings, then the ids under "Accepted (N)".
+function shown(p) {
+  const [open, acc] = p.$('findlist').html.split('<details class="ndet" id="accepted"');
+  const ids = (h) => [...(h || '').matchAll(/id="chk-([^"]+)"/g)].map((m) => m[1]);
+  return [ids(open), ids(acc), Number(((acc || '').match(/Accepted \((\d+)\)/) || [])[1] || 0)];
+}
+test(async () => {
+  // The engine's side: accepted ids leave `checks` for `accepted_rows`.
+  const okd = new Set(), all = () => [row('zero-mount-posture', 'warn'), row('other', 'warn'), row('broken', 'fail')];
+  const make = () => {
+    const mine = (c) => c.verdict === 'warn' && okd.has(c.id);
+    return report(all().filter((c) => !mine(c)), { accepted_rows: all().filter(mine) });
+  };
+  const p = await page({ report: make(), next: make, answers: [
+    [/ accept '[^']+'$/, (c) => { okd.add(c.match(/accept '([^']+)'$/)[1]); return 'ok'; }],
+    [/ accept --undo '[^']+'$/, (c) => { okd.delete(c.match(/--undo '([^']+)'$/)[1]); return 'ok'; }],
+  ] });
+  const offers = [...p.$('findlist').html.matchAll(/data-act="acceptRow" data-arg="([^"]+)"/g)].map((m) => m[1]);
+  check('"This is fine for me" is on warnings only', offers, ['zero-mount-posture', 'other']);
+  // A check that began before the tap ends after it, and does not know of it.
+  const old = make();
+  await p.run('acceptRow')(null, 'zero-mount-posture');
+  check('  the row moves at once', [shown(p), p.text('hlTxt'), p.sent(/ accept 'zero-mount-posture'$/)],
+    [[['broken', 'other'], ['zero-mount-posture'], 1], '2 findings worth reading · checked just now · re-checking…', 1]);
+  p.run('(r) => { CHECK = takeReport(r); renderCheck(CHECK); }')(old);
+  check('  a report from before the tap does not bring it back', shown(p)[1], ['zero-mount-posture']);
+  await p.idle();
+  check('  the new report agrees', [shown(p), p.report.accepted_rows.length], [[['broken', 'other'], ['zero-mount-posture'], 1], 1]);
+  check('  what apps can see still counts it', p.run('checkById("zero-mount-posture").verdict'), 'warn');
+  await p.run('acceptRow')(null, 'zero-mount-posture', true); await p.idle();
+  check('Undo puts it back', [shown(p), p.sent(/ accept --undo 'zero-mount-posture'$/)], [[['broken', 'zero-mount-posture', 'other'], [], 0], 1]);
+});
+test(async () => {
+  const p = await page({ report: report([row('a', 'pass')], { accepted_rows: [row('b', 'warn')] }) });
+  check('nothing else open: the accepted list still shows', [shown(p), p.text('fsub'), p.text('fchip')],
+    [[[], ['b'], 1], '1 check ran across plan and device. Nothing else to report.', '1 accepted']);
+  const q = await page({ report: report([row('a', 'pass'), row('b', 'warn')]), answers: [[/ accept 'b'$/, { rc: 1, err: 'Error: no' }]] });
+  check('a report without accepted rows', shown(q), [['b'], [], 0]);
+  await q.run('acceptRow')(null, 'b'); await q.idle();
+  check('  a refused accept moves nothing', [shown(q), q.text('toast')], [[['b'], [], 0], 'Failed: no']);
+  await q.run('acceptRow')(null, "b'; id; '"); await q.run('acceptRow')(null, '--undo');
+  check('  an odd id is never sent', q.sent(/ accept /), 1);
+});
 
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;

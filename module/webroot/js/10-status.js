@@ -364,7 +364,7 @@
       mrows.every(function (c) { return c && c.verdict !== "unmeasured"; });
     // A module mount replicated into zygote's namespace is inherited by every app, even
     // though this namespace's three mount rows pass; an unabsorbed module mount is visible.
-    const nsRows = ((CHECK && CHECK.checks) || []).filter(function (c) {
+    const nsRows = allRows(CHECK).filter(function (c) {
       return (c.name === "foreign mount in another namespace" || c.name === "module mount not absorbed") &&
         (c.verdict === "warn" || c.verdict === "fail");
     });

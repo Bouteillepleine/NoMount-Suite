@@ -150,6 +150,8 @@
     setModule: (el, ev, arg) => setModule(el, arg),
     setTakeover: (el, ev, arg) => setTakeover(el, arg),
     runFix: (el, ev, arg) => runFix(el, ev, arg),
+    acceptRow: (el, ev, arg) => acceptRow(el, arg),
+    unacceptRow: (el, ev, arg) => acceptRow(el, arg, true),
     abScan: (el) => abScan(el),
     abAbsorb: (el) => abAbsorb(el),
     addGlobs: (el) => addGlobs(el),

@@ -82,8 +82,13 @@
     return r.summary.complete !== false && !((r.summary.unmeasured || 0) > 0);
   }
 
+  // Accepted rows are still true, so what the page says about the device counts them too.
+  function allRows(r) { return ((r && r.checks) || []).concat((r && r.accepted_rows) || []); }
+  function acceptedCount(r) {
+    return ((r && r.accepted_rows) || []).length || (r && r.summary && r.summary.accepted) || 0;
+  }
   function findCheck(r, id) {
-    const cs = (r && r.checks) || [];
+    const cs = allRows(r);
     for (var i = 0; i < cs.length; i++) if (cs[i].id === id) return cs[i];
     return null;
   }
@@ -200,7 +205,8 @@
                       " had nothing to look at</span>";
     } else {
       dot.className = "hl-dot ok";
-      txt.innerHTML = "<b>Nothing found</b>" + age;
+      const okd = acceptedCount(r);
+      txt.innerHTML = "<b>Nothing found</b>" + (okd ? ' <span class="age">· ' + okd + " accepted</span>" : "") + age;
     }
     el.classList.remove("u-hide");
   }
@@ -377,7 +383,7 @@
     $("findlist").innerHTML = '<div class="empty">Checking...</div>';
     const rep = await fetchAndStamp();
     // A new report outdates the last Absorb Scan as well.
-    if (rep && !rep.error) { CHECK = rep; forgetAbsorbScan(); }
+    if (rep && !rep.error) { CHECK = takeReport(rep); forgetAbsorbScan(); }
     else toast("Check did not run: " + ((rep && rep.error) || "no output"), "bad");
     renderCheck(CHECK);
     refreshStealth(); refreshStatus().then(refreshRebootNotice); paintModuleMetric();
@@ -410,7 +416,7 @@
     try {
       const r = await fetchAndStamp();
       if (r && !r.error) {
-        CHECK = r; forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
+        CHECK = takeReport(r); forgetAbsorbScan(); renderCheck(CHECK); refreshStealth();
         refreshStatus().then(refreshRebootNotice); paintModuleMetric();
       } else toast("Check did not run: " + ((r && r.error) || "no output"), "bad");
     } catch (e) {
@@ -427,7 +433,7 @@
     ENGINE_SRC = live ? r.engine_source || null : null;
     const w = $("enginewarn");
     const c = live ? findCheck(r, "engine-build") : null;
-    const m = c && c.verdict === "warn" &&
+    const m = c && c.verdict === "warn" && r.checks.indexOf(c) >= 0 &&
       /^engine build (\S+), built into the kernel; .*released with (\S+)$/.exec(c.evidence || "");
     w.hidden = !m;
     if (m) {
@@ -438,12 +444,48 @@
     paintVersions();
   }
 
+  // "This is fine for me" moves a finding to the accepted rows. A report made before the tap
+  // does not know, so the row is moved in it until a newer one is in.
+  const ROW_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+  const ACCEPTS = new Map();
+  function takeReport(r) {
+    if (!measuredReport(r)) return r;
+    ACCEPTS.forEach(function (a, id) {
+      if (startedAfter(r, a.at)) { ACCEPTS.delete(id); return; }
+      const from = a.on ? "checks" : "accepted_rows", to = a.on ? "accepted_rows" : "checks";
+      const mine = function (c) { return c.id === id && (!a.on || c.verdict === "warn"); };
+      const rows = (r[from] || []).filter(mine), n = a.on ? rows.length : -rows.length;
+      if (!rows.length) return;
+      r[from] = r[from].filter(function (c) { return !mine(c); });
+      r[to] = (r[to] || []).concat(rows);
+      r.summary.warn = (r.summary.warn || 0) - n;
+      r.summary.accepted = (r.summary.accepted || 0) + n;
+      r.verdict = "";
+    });
+    return r;
+  }
+  async function acceptRow(btn, id, undo) {
+    if (!ROW_ID_RE.test(id || "")) return;
+    const done = busy(btn);
+    markDirty();
+    const r = undo ? await nm("accept --undo " + shq(id)) : await nm("accept " + shq(id));
+    done();
+    if (r.errno !== 0) { toast(failText(r), "bad"); return; }
+    ACCEPTS.set(id, { on: !undo, at: Date.now() });
+    CHECK = takeReport(CHECK);
+    renderCheck(CHECK);
+    refreshStatus();
+    if (undo) toast("Back in the findings", "ok");
+    else toastUndo("Moved to Accepted", "ok", function () { acceptRow(null, id, true); });
+    recheck();
+  }
+
   async function loadCheckCache() {
     if (!BOOT_ID) {
       const id = ((await exec("/system/bin/cat /proc/sys/kernel/random/boot_id", READ)).stdout || "").trim();
       if (/^[0-9a-f-]{36}$/.test(id)) BOOT_ID = id;
     }
-    CHECK = await readCheckCache();
+    CHECK = takeReport(await readCheckCache());
     renderCheck(CHECK);
   }
 
@@ -472,13 +514,17 @@
     $("auditout").textContent = redactUids(JSON.stringify(r, null, 1));
     age.classList.remove("u-hide");
     age.textContent = "Checked " + (auAge(r.ts) || "now") + " · " +
-      (r.sections && r.sections.length ? r.sections.join(" + ") : "unknown") + " · " +
-      (r.verdict || "");
+      (r.sections && r.sections.length ? r.sections.join(" + ") : "unknown") +
+      (r.verdict ? " · " + r.verdict : "");
 
     const rows = r.checks.filter(function (c) { return isShown(c.verdict); });
     const attention = rows.filter(function (c) { return isAttention(c.verdict); });
     const unmeasured = rows.filter(function (c) { return c.verdict === "unmeasured"; });
-    const down = engineDown(r);
+    const down = engineDown(r), accepted = acceptedCount(r);
+    const was = $("accepted"), okd = r.accepted_rows || [];
+    const okdHtml = !okd.length ? "" : '<details class="ndet" id="accepted"' + (was && was.open ? " open" : "") +
+      "><summary>Accepted (" + okd.length + ")</summary>" +
+      okd.map(function (c) { return checkRow(c, true); }).join("") + "</details>";
 
     if (down) { chip.textContent = "engine down"; chip.className = "chip info"; }
     else if (guardTripped(r)) { chip.textContent = GUARD_PAUSED ? "paused" : "guard tripped"; chip.className = "chip info"; }
@@ -495,15 +541,16 @@
     // never at whether there were any to begin with. paintModuleMetric in 40-rules.js
     // already reasons this way; this ladder did not.
     else if (!measuredReport(r)) { chip.textContent = "not measured"; chip.className = "chip"; }
-    else { chip.textContent = "all clear"; chip.className = "chip ok"; }
+    else { chip.textContent = accepted ? accepted + " accepted" : "all clear"; chip.className = "chip ok"; }
 
     const s = r.summary || {};
     const clean = (s.pass || 0) + (s.not_applicable || 0) + (s.note || 0);
 
+    const oneRow = function (c) { return checkRow(c); };
     const group = function (title, gr) {
       return gr.length
         ? '<div class="fgroup">' + title + ' <span class="cnt">' + gr.length + "</span></div>" +
-          gr.map(checkRow).join("")
+          gr.map(oneRow).join("")
         : "";
     };
     const groups = function (gr) {
@@ -539,8 +586,8 @@
         return;
       }
       sub.textContent = clean + " check" + (clean === 1 ? "" : "s") +
-        " ran across " + (r.sections || []).join(" and ") + ". Nothing to report.";
-      list.innerHTML = "";
+        " ran across " + (r.sections || []).join(" and ") + ". Nothing " + (accepted ? "else " : "") + "to report.";
+      list.innerHTML = okdHtml;
       return;
     }
 
@@ -576,11 +623,11 @@
     list.innerHTML = head +
       groups(attention) +
       (unmeasured.length ? '<div class="fgroup">Not measured <span class="cnt">' +
-        unmeasured.length + "</span></div>" + unmHead + unmeasured.map(checkRow).join("")
-        : unmHead);
+        unmeasured.length + "</span></div>" + unmHead + unmeasured.map(oneRow).join("")
+        : unmHead) + okdHtml;
   }
 
-  function checkRow(c) {
+  function checkRow(c, accepted) {
     const b = [];
     b.push('<div class="frow" id="chk-' + esc(c.id) + '">');
     // Lead with the plain-English meaning the backend already writes for 65 of these, and keep
@@ -596,17 +643,23 @@
       b.push('<div class="fmean"><b>Next:</b> reboot to finish this one.</div>');
     }
     if (c.owner) b.push('<div class="fowner">From: <b>' + esc(c.owner) + "</b></div>");
-    b.push('<div class="fmeta"><span class="tag ' + (c.verdict === "note" ? "off" : "info") + '">' +
-           esc(verdictLabel(c)) + "</span>" +
+    b.push('<div class="fmeta"><span class="tag ' + (accepted || c.verdict === "note" ? "off" : "info") + '">' +
+           (accepted ? "accepted" : esc(verdictLabel(c))) + "</span>" +
            (detectorSees(c) ? '<span class="tag info">a detector can see this</span>' : "") +
            '<span class="tag off">' + esc(c.section || "") + "</span>" +
            (c.verdict === "reboot"
              ? '<button class="act u-btn-end" data-act="rebootDevice">Reboot</button>' : "") +
            "</div>");
-    if (c.fixes && c.fixes.length) {
-      b.push('<div class="fmeta">' + c.fixes.map(function (f, i) {
-        return '<button class="act ' + (i ? "u-btn-mid" : "u-btn-end") + '" data-act="runFix" ' +
-               'data-arg="' + esc(c.id) + '" data-fix="' + i + '">' + esc(f.label) + "</button>";
+    const acts = accepted ? [] : (c.fixes || []).map(function (f, i) {
+      return ['data-act="runFix" data-arg="' + esc(c.id) + '" data-fix="' + i + '"', f.label];
+    });
+    if (ROW_ID_RE.test(c.id || "") && (accepted || c.verdict === "warn")) {
+      acts.push(['data-act="' + (accepted ? "unacceptRow" : "acceptRow") + '" data-arg="' + esc(c.id) + '"',
+                 accepted ? "Undo" : "This is fine for me"]);
+    }
+    if (acts.length) {
+      b.push('<div class="fmeta">' + acts.map(function (a, i) {
+        return '<button class="act ' + (i ? "u-btn-mid" : "u-btn-end") + '" ' + a[0] + ">" + esc(a[1]) + "</button>";
       }).join("") + "</div>");
     }
     b.push('<details><summary>What was measured</summary><div class="ev">' +
@@ -703,6 +756,7 @@
         (s.unmeasured || 0) + " unmeasured, " + (s.warn || 0) + " warnings, " +
         (s.pass || 0) + " passed, " + (s.not_applicable || 0) + " n/a, " + (s.note || 0) + " notes",
       "verdict: " + (CHECK.verdict || "?"),
+      "accepted: " + ((CHECK.accepted_rows || []).map(function (c) { return c.name; }).join(", ") || acceptedCount(CHECK)),
       ""
     ];
     (CHECK.checks || []).forEach(function (c) {

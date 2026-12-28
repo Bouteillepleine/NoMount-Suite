@@ -283,6 +283,11 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  'Accepted (2)',
+  '2 accepted',
+  '· 2 accepted',
+  'clean, 2 accepted',
+  '15 checks ran across plan and device. Nothing else to report.',
   'NoMount comes back on',
 ];
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);

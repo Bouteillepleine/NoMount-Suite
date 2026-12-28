@@ -56,7 +56,7 @@
     // The check already works out which modules ship files nobody serves
     // and names the owner. Say it on the row, not only in the count.
     const unservedBy = Object.create(null);
-    ((CHECK && !otherBoot(CHECK) && CHECK.checks) || []).forEach(function (c) {
+    (otherBoot(CHECK) ? [] : allRows(CHECK)).forEach(function (c) {
       if (c.name === "module content not served" && c.owner) unservedBy[c.owner] = c;
     });
     const rows = out.split("\n").filter(Boolean);
@@ -645,7 +645,7 @@
     // this bug. See check.rs's `ran()`, which cannot tell clean from absent.
     const measured = !!(CHECK && Array.isArray(CHECK.checks) && !otherBoot(CHECK));
     const unserved = measured
-      ? CHECK.checks.filter(function (c) { return c.name === "module content not served"; }).length
+      ? allRows(CHECK).filter(function (c) { return c.name === "module content not served"; }).length
       : -1;
     // the bare number needs its word, or "4 0 unserved" reads as two figures
     const rest = [];
