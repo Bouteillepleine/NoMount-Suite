@@ -215,9 +215,12 @@ test(async () => {
     say(said('+0 ~0 -0 rules, +2 -1 binds, 0 failed, 0 skipped')),
     say(said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 my_* change(s) apply at the next boot')),
     say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~1 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 left to another writer, 2 saved whiteout(s) refused by the safety check')),
+    say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 5 skipped')),
+    say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 5 skipped, 2 my_* change(s) apply at the next boot')),
     say('something else'),
   ], ['Reloaded · nothing changed', 'Reloaded · 1 file added, 2 changed, 3 removed', 'Reloaded · 2 files added, 1 removed',
-    'Reloaded · 1 waits for a reboot', 'Reloaded · 1 file changed · 2 hidden paths refused by the safety check', 'Reloaded']);
+    'Reloaded · 1 waits for a reboot', 'Reloaded · 1 file changed · 1 waits for a reboot · 2 hidden paths refused by the safety check',
+    'Reloaded · 1 waits for a reboot', 'Reloaded · 3 wait for a reboot', 'Reloaded']);
   check('  a partial one names what failed', say('', 3, 'nomount: WARNING 2 rule(s)\nnomount: failed /system/a'), 'Reloaded, but 2 rules could not be applied\n/system/a');
 });
 test(async () => {

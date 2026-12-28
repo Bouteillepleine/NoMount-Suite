@@ -949,7 +949,8 @@
     const num = function (re) { return Number((out.match(re) || [])[1] || 0); };
     const did = [[Number(m[1]) + Number(m[4]), "added"], [Number(m[2]), "changed"],
                  [Number(m[3]) + Number(m[5]), "removed"]].filter(function (x) { return x[0] > 0; });
-    const wait = num(/, (\d+) my_\* change\(s\) apply at the next boot/);
+    const wait = num(/, (\d+) my_\* change\(s\) apply at the next boot/) +
+      num(/^nomount: (\d+) public\.txt change\(s\) on absorbed paths apply at the next boot/m);
     const refused = num(/, (\d+) saved whiteout\(s\) refused by the safety check/);
     return ["Reloaded", did.length ? did.map(function (x, i) {
       return x[0] + (i ? " " : x[0] === 1 ? " file " : " files ") + x[1];
