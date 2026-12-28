@@ -491,6 +491,13 @@ fn processes_of(appid: u32, package: &str) -> Option<Vec<Proc>> {
     Some(out)
 }
 
+/// Files this app is served even while it is hidden.
+fn public_files(rules: &[crate::nm::LiveRule], id: u32) -> usize {
+    let inject = crate::nm::LiveKind::Inject;
+    let kept = rules.iter().filter(|r| r.public && r.kind == inject && r.serves(id));
+    kept.map(|r| &r.target).collect::<std::collections::HashSet<_>>().len()
+}
+
 /// Mounts of module files in a mount table, as (mount id, path).
 fn module_mounts(rows: &[crate::absorb::MountRow]) -> Vec<(u32, PathBuf)> {
     let roots = crate::absorb::fs_roots(rows);
@@ -560,15 +567,12 @@ fn gather_why(package: &str) -> Why {
     let nm = crate::nm::Nm::new();
     let mut w = Why { package: package.into(), engine_ok: nm.version().is_ok(), ..Why::default() };
     let rules = nm.list_retry().ok().map(|l| crate::nm::parse_list(&l));
-    w.public_files = rules.map(|rs| {
-        let kept = rs.into_iter().filter(|r| r.public && r.kind == crate::nm::LiveKind::Inject);
-        kept.map(|r| r.target).collect::<std::collections::HashSet<_>>().len()
-    });
     let Some(installed) = crate::blocklist::installed_packages() else { return w };
     let id = installed.iter().find(|(p, _)| p == package).map(|(_, u)| appid(*u));
     w.installed = Some(id.is_some());
     w.uid = id;
     let Some(id) = id else { return w };
+    w.public_files = rules.map(|rs| public_files(&rs, id));
     w.on_list = on_hide_list(id, &installed);
     w.hidden = nm.uid_list_live().ok().map(|l| l.iter().any(|u| appid(*u) == id));
     w.paused = paused().contains(&id);
@@ -648,6 +652,17 @@ mod tests {
                   41 31 254:86 /user/0/com.bank /data/data/com.bank rw - f2fs /dev/block/dm-86 rw\n";
         let v = module_mounts(&crate::absorb::parse_mountinfo(mi));
         assert_eq!(v, [(40, PathBuf::from("/my_product/a"))]);
+    }
+
+    #[test]
+    fn a_public_file_the_app_is_left_out_of_does_not_count() {
+        let a = "/data/adb/modules/m/product/overlay";
+        let rules = crate::nm::parse_list(&format!(
+            "/product/overlay/A.apk -> {a}/A.apk (public) [SCOPE: 0-4294967295] [DENY: 10123]\n\
+             /product/overlay/B.apk -> {a}/B.apk (public)\n\
+             /system/etc/hosts -> /data/adb/modules/m/system/etc/hosts\n"
+        ));
+        assert_eq!((public_files(&rules, 10123), public_files(&rules, 10456)), (1, 2));
     }
 
     fn facts() -> Facts {
