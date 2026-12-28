@@ -118,6 +118,12 @@ if [ "$_ran" = 0 ]; then
 fi
 unset _abi _nmbin _nmcli _urc _ran
 
+# Android keeps its parse of a system app's APK. Those of the modules' APKs have to go with
+# them: nothing is left after this that would drop them.
+if [ -s /data/adb/nomount/apkstate.list ]; then
+    rm -rf /data/system/package_cache/*
+fi
+
 _nmlog "removal - dropping the state directory"
 rm -rf /data/adb/nomount.bak
 # There is no next boot to retry anything, so keep the one thing binds.list is for where an

@@ -387,10 +387,58 @@ pub(crate) fn needs_unmount_before_serving(kind: PlanKind) -> bool {
 }
 
 pub(crate) fn apply_order(plan: &[PlanEntry]) -> Vec<&PlanEntry> {
+    let links = links_out(plan);
+    let held: HashSet<&Path> = links.iter().map(|e| e.target.as_path()).collect();
     plan.iter()
-        .filter(|e| e.kind == PlanKind::Inject)
+        .filter(|e| e.kind == PlanKind::Inject && !held.contains(e.target.as_path()))
+        .chain(links.iter().copied())
         .chain(plan.iter().filter(|e| e.kind == PlanKind::Whiteout))
         .collect()
+}
+
+/// The path a module's link names, unless it ends inside the module's own folder. Only its
+/// parent is followed: the file there may be one this pass has yet to add.
+fn link_out(e: &PlanEntry) -> Option<PathBuf> {
+    if e.kind != PlanKind::Inject || !fs::symlink_metadata(&e.source).ok()?.file_type().is_symlink() {
+        return None;
+    }
+    let own = Path::new(MODULES_DIR).join(&e.module);
+    if fs::canonicalize(&e.source).is_ok_and(|end| end.starts_with(own)) {
+        return None;
+    }
+    let to = e.source.parent()?.join(fs::read_link(&e.source).ok()?);
+    let dir = to.parent().and_then(|d| fs::canonicalize(d).ok());
+    Some(dir.zip(to.file_name()).map_or(to.clone(), |(d, name)| d.join(name)))
+}
+
+/// The engine follows a link when its rule is added, so these go after every file they may lead
+/// to: the plan's other injects, then the links those links name.
+fn links_out(plan: &[PlanEntry]) -> Vec<&PlanEntry> {
+    let mut left: Vec<(&PlanEntry, PathBuf)> =
+        plan.iter().filter_map(|e| Some((e, link_out(e)?))).collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let names: HashSet<&Path> = left.iter().map(|(e, _)| e.target.as_path()).collect();
+        let (wait, now): (Vec<_>, Vec<_>) =
+            left.iter().cloned().partition(|(_, at)| names.contains(at.as_path()));
+        // Links in a circle: they fail whatever the order.
+        let (now, wait) = if now.is_empty() { (wait, now) } else { (now, wait) };
+        out.extend(now.into_iter().map(|(e, _)| e));
+        left = wait;
+    }
+    out
+}
+
+/// A link that led nowhere when the plan was made may lead to a folder by now.
+fn link_refused(e: &PlanEntry) -> bool {
+    let why = match e.kind {
+        PlanKind::Inject => absorb_refusal(&e.source),
+        _ => None,
+    };
+    if let Some(why) = why {
+        eprintln!("nomount: {}: skipping {} - {why}", e.module, e.source.display());
+    }
+    why.is_some()
 }
 
 pub(crate) fn path_is_representable(p: &Path) -> Result<(), &'static str> {
@@ -1243,6 +1291,20 @@ pub(crate) fn served_plan(plan: Vec<PlanEntry>) -> (Vec<PlanEntry>, Vec<Collisio
     dedupe_by_target(plan.into_iter().filter(|e| !yields_to(e, &absorbed)).collect())
 }
 
+/// A module may ship a file and then mount another over it. Once that one is taken over, it is
+/// what this boot serves: the mount that would show it is gone. `live` is target -> source.
+pub(crate) fn keep_taken(mut plan: Vec<PlanEntry>, live: &HashMap<PathBuf, PathBuf>) -> Vec<PlanEntry> {
+    let taken = crate::absorb::taken_this_boot();
+    for e in plan.iter_mut().filter(|e| e.kind == PlanKind::Inject) {
+        if let Some(src) = taken.get(&e.target).filter(|s| {
+            live.get(&e.target) == Some(*s) && crate::absorb::other_module(s, &e.module).is_none()
+        }) {
+            e.source = src.clone();
+        }
+    }
+    plan
+}
+
 fn yields_to(e: &PlanEntry, absorbed: &HashSet<PathBuf>) -> bool {
     e.kind == PlanKind::Whiteout && absorbed.contains(&e.target)
 }
@@ -1274,15 +1336,21 @@ pub fn run_plan(json: bool) -> Result<()> {
     // only the winner, with no hint that anything had been dropped. run_mount and
     // run_reload both report them.
     let (plan, collisions) = dedupe_by_target(plan);
+    let live = Nm::new().list().map(|l| crate::absorb::live_injections(&l)).unwrap_or_default();
+    let plan = keep_taken(plan, &live);
     report_absorbed_overlap(&plan);
     let kind_of = |k: &PlanKind| match k {
         PlanKind::Inject => "inject",
         PlanKind::Whiteout => "whiteout",
         PlanKind::Bind => "bind",
     };
+    let targets: HashSet<&Path> = plan.iter().map(|e| e.target.as_path()).collect();
+    let dead = |e: &PlanEntry| {
+        !source_resolves(e) && !link_out(e).is_some_and(|at| targets.contains(at.as_path()))
+    };
     // (note for text, the same as a word for JSON)
     let note_of = |e: &PlanEntry| {
-        if !source_resolves(e) {
+        if dead(e) {
             ("  << UNSERVABLE: source does not resolve, no rule will be created", "unservable")
         } else if e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target) {
             ("  << applied, but the parent's size/nlink still count it (multi-block erofs)", "hole")
@@ -1291,7 +1359,7 @@ pub fn run_plan(json: bool) -> Result<()> {
         }
     };
     let binds = plan.iter().filter(|e| e.kind == PlanKind::Bind).count();
-    let dead = plan.iter().filter(|e| !source_resolves(e)).count();
+    let dead = plan.iter().filter(|e| dead(e)).count();
     let declined = plan.iter()
         .filter(|e| e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target))
         .count();
@@ -1491,6 +1559,7 @@ pub fn run_reload() -> Result<()> {
     let unlisted: Vec<PathBuf> =
         refused.iter().filter(|r| r.why == UNLISTABLE).map(|r| r.target.clone()).collect();
     let (plan, collisions) = dedupe_by_target(plan);
+    let plan = keep_taken(plan, &crate::absorb::live_injections(&live_txt));
     for c in &collisions {
         eprintln!(
             "nomount: {} claimed by {} -- serving {}, skipping {}",
@@ -1542,6 +1611,8 @@ pub fn run_reload() -> Result<()> {
     let mut remap: Vec<PathBuf> = Vec::new();
     for e in apply_order(&plan) {
         let t = e.target.as_path();
+        // Its rule holds the file that was there before this pass put another one.
+        let link_moved = || !remap.is_empty() && link_out(e).is_some_and(|at| remap.contains(&at));
         let up_to_date = match live.get(&(t.to_path_buf(), 0)) {
             Some(PassRule::Inject(src)) => {
                 e.kind == PlanKind::Inject
@@ -1549,7 +1620,7 @@ pub fn run_reload() -> Result<()> {
                         src,
                         &e.source,
                         crate::pmcache::public_changed(applied_public.as_ref(), t),
-                        crate::rulestate::is_stale(&last_served, t, &e.source),
+                        crate::rulestate::is_stale(&last_served, t, &e.source) || link_moved(),
                     )
             }
             Some(PassRule::Whiteout) => e.kind == PlanKind::Whiteout,
@@ -1569,6 +1640,9 @@ pub fn run_reload() -> Result<()> {
         if !source_resolves(e) {
             fails.add(&e.target, format_args!("module file missing: {}", e.source.display()));
             keep_identity_of(&mut kept_identity, e);
+            continue;
+        }
+        if link_refused(e) {
             continue;
         }
         if !unmount_before_serving(&mounted, &e.target) {
@@ -1735,7 +1809,7 @@ pub fn run_reload() -> Result<()> {
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
         &crate::absorb::live_pairs(&nm, &absorbed),
-    ));
+    ), false);
     crate::pmcache::add_pending(&pm);
     crate::pmcache::add_remapped(&remap);
 
@@ -1987,12 +2061,17 @@ pub fn run_mount() -> Result<()> {
     let mut injects: Vec<(&Path, &Path)> = Vec::new();
     let mounted = crate::absorb::mounted_targets().unwrap_or(mounted);
 
+    let links = links_out(&plan);
+    let held: HashSet<&Path> = links.iter().map(|e| e.target.as_path()).collect();
     let mut blocked: std::collections::HashSet<&Path> = std::collections::HashSet::new();
     for e in &plan {
         // `durable` is the sentinel run_mount uses for whiteout rows read off disk, not
         // an installed module; counting it inflates the boot line's module total.
         if e.module != "durable" {
             served.insert(e.module.as_str());
+        }
+        if e.kind == PlanKind::Inject && held.contains(e.target.as_path()) {
+            continue;
         }
         if e.kind == PlanKind::Inject && !source_resolves(e) {
             fails.add(&e.target, format_args!("module file missing: {}", e.source.display()));
@@ -2018,6 +2097,26 @@ pub fn run_mount() -> Result<()> {
                 st.applied += 1;
                 applied_apks.push(((*t).to_path_buf(), (*r).to_path_buf()));
             }
+        }
+    }
+    for e in links {
+        if !source_resolves(e) {
+            fails.add(&e.target, format_args!("module file missing: {}", e.source.display()));
+            continue;
+        }
+        if link_refused(e) {
+            continue;
+        }
+        if !unmount_before_serving(&mounted, &e.target) {
+            fails.add(&e.target, "a mount on it could not be taken down first");
+            continue;
+        }
+        match nm.add(&e.target, &e.source) {
+            Ok(()) => {
+                st.applied += 1;
+                applied_apks.push((e.target.clone(), e.source.clone()));
+            }
+            Err(why) => fails.add(&e.target, format_args!("{why:#}")),
         }
     }
     for e in &plan {
@@ -2064,7 +2163,7 @@ pub fn run_mount() -> Result<()> {
     let pm = crate::pmcache::sync(&served_apks_applied(
         &applied_apks,
         &crate::absorb::live_pairs(&nm, &recorded),
-    ));
+    ), true);
     crate::pmcache::clear_pending();
 
     let modules = served.len();
@@ -2291,6 +2390,37 @@ mod tests {
         assert!(
             !needs_unmount_before_serving(PlanKind::Bind),
             "binding over a live mount strands nothing; stealing another module's bind does"
+        );
+    }
+
+    #[test]
+    fn a_link_goes_after_the_file_it_names_and_before_the_whiteouts() {
+        let d = tempfile::tempdir().unwrap();
+        let link = |target: &str, to: &str| {
+            let source = d.path().join(target.replace('/', "_"));
+            std::os::unix::fs::symlink(to, &source).unwrap();
+            entry("m", target, source.to_str().unwrap())
+        };
+        let mut plan = vec![
+            link("/nowhere/a/two.so", "/nowhere/app/one.so"),
+            link("/nowhere/app/one.so", "/nowhere/lib/real.so"),
+            link("/nowhere/c/x", "/nowhere/c/y"),
+            link("/nowhere/c/y", "/nowhere/c/x"),
+            entry("m", "/nowhere/hidden", "/data/adb/modules/m/hidden"),
+            entry("m", "/nowhere/lib/real.so", "/data/adb/modules/m/lib/real.so"),
+        ];
+        plan[4].kind = PlanKind::Whiteout;
+        let order: Vec<_> = apply_order(&plan).iter().map(|e| e.target.to_str().unwrap()).collect();
+        assert_eq!(
+            order,
+            [
+                "/nowhere/lib/real.so",
+                "/nowhere/app/one.so",
+                "/nowhere/a/two.so",
+                "/nowhere/c/x",
+                "/nowhere/c/y",
+                "/nowhere/hidden",
+            ]
         );
     }
 

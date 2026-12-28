@@ -48,5 +48,9 @@ if nm_guard_bump "magisk post-fs-data path"; then
     else
         nm_incident_missing_binary "magisk post-fs-data path"
     fi
+elif [ -s "$NMDIR/apkstate.list" ]; then
+    # As metamount.sh: stock APKs this boot, so Android's parses of the modules' ones go.
+    rm -rf /data/system/package_cache/*
+    : > "$NMDIR/apkstate.list"
 fi
 exit 0

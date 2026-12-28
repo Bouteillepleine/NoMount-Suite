@@ -584,6 +584,43 @@ pub fn set_paused(id: u32, on: bool) -> Result<()> {
     crate::statefile::write_atomic(PAUSED_PATH, body).with_context(|| format!("write {PAUSED_PATH}"))
 }
 
+/// When the engine was told to hide an app, this boot: the boot id, then `<appid> <seconds since
+/// boot>` per line. An app started before that has seen the modules' files.
+const SINCE_PATH: &str = "/data/adb/nomount/uidsince";
+
+fn parse_since(raw: &str, boot: &str) -> BTreeMap<u32, f64> {
+    let mut l = raw.lines();
+    if boot.is_empty() || l.next() != Some(boot) {
+        return BTreeMap::new();
+    }
+    l.filter_map(|x| x.split_once(' ').and_then(|(u, t)| Some((u.parse().ok()?, t.parse().ok()?))))
+        .collect()
+}
+
+fn read_since() -> BTreeMap<u32, f64> {
+    let Ok(raw) = fs::read_to_string(SINCE_PATH) else { return BTreeMap::new() };
+    parse_since(&raw, &crate::absorb::boot_id().unwrap_or_default())
+}
+
+/// None: hidden before this record began, or not hidden.
+pub fn hidden_since(id: u32) -> Option<f64> {
+    read_since().get(&id).copied()
+}
+
+/// Only for `nomount why`, so a record that cannot be written stops nothing.
+pub fn note_hidden(uids: &[u32]) {
+    let now = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+    let (Some(now), Some(boot), false) = (now, crate::absorb::boot_id(), uids.is_empty()) else {
+        return;
+    };
+    let mut since = read_since();
+    since.extend(uids.iter().map(|u| (appid(*u), now)));
+    let body = since.iter().fold(boot, |b, (u, t)| format!("{b}\n{u} {t}")) + "\n";
+    let _ = crate::statefile::write_atomic(SINCE_PATH, body);
+}
+
 /// Keys the Suite writes to `uidhide.conf`. A read-modify-write keeps the others,
 /// so setting one knob cannot silently reset another.
 pub const KSU_KEY_PREFIX: &str = "ksu:";
@@ -733,7 +770,16 @@ fn umount_in_any_user(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cache, resolve_appid_list_in, umount_in_any_user, DENY_MAX};
+    use super::{parse_cache, parse_since, resolve_appid_list_in, umount_in_any_user, DENY_MAX};
+
+    #[test]
+    fn when_an_app_was_hidden_counts_only_for_this_boot() {
+        let raw = "b1\n10123 81.25\nodd\n10456 7\n";
+        let v = parse_since(raw, "b1");
+        assert_eq!((v.len(), v.get(&10123), v.get(&10456)), (2, Some(&81.25), Some(&7.0)));
+        assert!(parse_since(raw, "b2").is_empty(), "another boot's times say nothing");
+        assert!(parse_since("\n10123 1\n", "").is_empty(), "the boot id could not be read");
+    }
 
     #[test]
     fn a_denylist_entry_on_a_secondary_users_copy_hides_the_app() {

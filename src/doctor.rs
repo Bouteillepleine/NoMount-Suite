@@ -1,5 +1,5 @@
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -453,6 +453,8 @@ fn reconcile_plan_and_live(
         .collect();
 
     let mut missing: Vec<String> = Vec::new();
+    let mut missing_of: BTreeSet<&str> = BTreeSet::new();
+    let mut boot_failed_of: BTreeSet<&str> = BTreeSet::new();
     let mut wrong: Vec<String> = Vec::new();
     // Reload leaves these to the boot pass, so "run reload" would be the wrong advice.
     let mut at_boot: Vec<String> = Vec::new();
@@ -476,6 +478,7 @@ fn reconcile_plan_and_live(
                     .is_some_and(|k| boot_tried.contains(&(k, t.to_path_buf(), e.source.clone())));
                 if tried {
                     boot_failed.push(row);
+                    boot_failed_of.insert(&e.module);
                 } else {
                     at_boot.push(row);
                 }
@@ -483,7 +486,10 @@ fn reconcile_plan_and_live(
             continue;
         }
         match global.get(t) {
-            None => missing.push(format!("{} (from {})", t.display(), e.module)),
+            None => {
+                missing.push(format!("{} (from {})", t.display(), e.module));
+                missing_of.insert(&e.module);
+            }
             Some(r) => {
                 let agrees = match (e.kind, r.kind) {
                     (PlanKind::Inject, crate::nm::LiveKind::Inject) => {
@@ -545,12 +551,15 @@ fn reconcile_plan_and_live(
             if more > 0 { format!(", and {more} more") } else { String::new() }
         )
     };
+    let modules = |of: BTreeSet<&str>| {
+        Some(first_few(&of.into_iter().map(str::to_string).collect::<Vec<_>>(), 3))
+    };
     if !missing.is_empty() {
         missing.sort();
         out.push(Finding {
-            owner: None,
+            owner: modules(missing_of),
             level: Level::Warn,
-            check: "planned rule not live",
+            check: NOT_LIVE,
             detail: format!(
                 "{} rule(s) the plan describes are not in the engine, so those files are not \
                  being served -- the stock ROM version is what apps see. Run `nomount reload`; \
@@ -592,7 +601,7 @@ fn reconcile_plan_and_live(
     if !boot_failed.is_empty() {
         boot_failed.sort();
         out.push(Finding {
-            owner: None,
+            owner: modules(boot_failed_of),
             level: Level::Warn,
             check: "my_* rule the boot pass could not apply",
             detail: format!(
@@ -702,6 +711,7 @@ impl Incompat {
 fn rom_path_vars(script: &str) -> std::collections::HashMap<String, String> {
     const PARTS: &[&str] = crate::pmcache::ROM_PARTITIONS;
     let mut out = std::collections::HashMap::new();
+    let mut other: HashSet<String> = HashSet::new();
     for line in script.lines() {
         let t = line.trim();
         if t.starts_with('#') {
@@ -715,8 +725,12 @@ fn rom_path_vars(script: &str) -> std::collections::HashMap<String, String> {
         let val = t[eq + 1..].trim().trim_matches(['"', '\'']);
         if PARTS.iter().any(|p| val.starts_with(&format!("/{p}/"))) {
             out.insert(name.to_string(), val.to_string());
+        } else if !val.is_empty() {
+            other.insert(name.to_string());
         }
     }
+    // Also set to something else: nobody can say which one a later line means.
+    out.retain(|n, _| !other.contains(n));
     out
 }
 
@@ -812,6 +826,48 @@ fn unresolved_rom_self_mount(body: &str, vars: &HashMap<String, String>) -> Opti
 
 fn b_at(s: &str, i: usize) -> u8 {
     s.as_bytes()[i]
+}
+
+/// `[ -e "$(magisk --path)/.magisk/mirror/x" ]`: the script asks whether there is a mirror and
+/// has another way when there is none.
+fn tests_for_a_mirror(t: &str) -> bool {
+    t.split("[ ").skip(1).any(|c| {
+        let c = c.split(" ]").next().unwrap_or(c).trim_start_matches("! ");
+        c.starts_with('-') && c.contains("mirror/")
+    })
+}
+
+/// The ROM paths a line names, without quotes and redirections.
+fn rom_words(t: &str) -> Vec<&str> {
+    t.split([' ', '\t', '"', '\'', '>', '<', ';'])
+        .filter(|w| crate::pmcache::ROM_PARTITIONS.iter().any(|p| w.starts_with(&format!("/{p}/"))))
+        .collect()
+}
+
+/// The first line of each kind in a module's script.
+fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat, String)> {
+    let mut out: Vec<(Incompat, String)> = Vec::new();
+    // Folders the script covered with a tmpfs of its own: a write there works.
+    let mut own_tmpfs: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with('#') || t.is_empty() {
+            continue;
+        }
+        let full = expand_rom_vars(t, vars);
+        if full.contains("mount -t tmpfs") {
+            own_tmpfs.extend(rom_words(&full).first().map(|w| w.trim_end_matches('/').to_string()));
+        }
+        let Some(k) = classify_incompat_line(&full) else { continue };
+        let words = rom_words(&full);
+        let on_tmpfs = !words.is_empty()
+            && words.iter().all(|w| own_tmpfs.iter().any(|d| Path::new(w).starts_with(d)));
+        if (k == Incompat::RomWrite && on_tmpfs) || out.iter().any(|(seen, _)| *seen == k) {
+            continue;
+        }
+        out.push((k, t.chars().take(90).collect()));
+    }
+    out
 }
 
 fn classify_incompat_line(t: &str) -> Option<Incompat> {
@@ -921,6 +977,8 @@ fn classify_incompat_line(t: &str) -> Option<Incompat> {
             }));
     if writes_into_rom {
         Some(Incompat::RomWrite)
+    } else if tests_for_a_mirror(t) {
+        None
     } else if t.contains(".magisk/mirror/")
         || (t.contains("MAGISKTMP") && t.contains("/mirror/"))
         || t.contains("mirror/system")
@@ -1146,22 +1204,10 @@ fn scan_module_incompat() -> Vec<(String, String, Incompat, String)> {
             let script = script.as_str();
             let Ok(body) = std::fs::read_to_string(mdir.join(script)) else { continue };
             let vars = rom_path_vars(&body);
-            for line in body.lines() {
-                let t = line.trim();
-                if t.starts_with('#') || t.is_empty() {
-                    continue;
-                }
-                let kind = classify_incompat_line(&expand_rom_vars(t, &vars));
-                if let Some(k) = kind {
-                    if !seen.contains(&k) {
-                        seen.push(k);
-                        out.push((
-                            id.clone(),
-                            script.to_string(),
-                            k,
-                            t.chars().take(90).collect(),
-                        ));
-                    }
+            for (k, line) in classify_script(&body, &vars) {
+                if !seen.contains(&k) {
+                    seen.push(k);
+                    out.push((id.clone(), script.to_string(), k, line));
                 }
             }
             if !seen.contains(&Incompat::SelfMount) {
@@ -1226,6 +1272,10 @@ fn subject_of(f: &Finding) -> Option<&str> {
     fn numeric(t: &str) -> bool {
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
     }
+    // A changing sample of paths: naming one would change the row's id from run to run.
+    if f.check.starts_with("ghost cloak") || f.check == STILL_LISTED {
+        return None;
+    }
     let head = trim(f.detail.split([' ', ':']).next().unwrap_or(""));
     if !head.is_empty() && !numeric(head) && head.len() <= 128 {
         return Some(head);
@@ -1237,15 +1287,24 @@ fn subject_of(f: &Finding) -> Option<&str> {
 }
 
 
+/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id.
+fn id_part(owner: &str) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    owner.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// accepted.list names rows by these ids, so they are made of what the row is about, never of
+/// a count or of the row's place in the report.
 fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     findings
         .into_iter()
         .map(|x| {
             let owner = x.owner.clone();
-            let base = match subject_of(&x) {
-                Some(s) => format!("{}-{}", slug(x.check), slug(s)),
-                None => slug(x.check),
+            let base = match (&owner, subject_of(&x)) {
+                (Some(o), _) => format!("{}-{}", slug(x.check), id_part(o)),
+                (None, Some(s)) => format!("{}-{}", slug(x.check), slug(s)),
+                (None, None) => slug(x.check),
             };
             let n = seen.entry(base.clone()).or_insert(0);
             *n += 1;
@@ -1266,6 +1325,233 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
         .collect()
 }
 
+/// Up to `max` of them, then how many more.
+fn first_few(v: &[String], max: usize) -> String {
+    match v.len().saturating_sub(max) {
+        0 => v.join(", "),
+        more => format!("{} and {more} more", v[..max].join(", ")),
+    }
+}
+
+/// One row for each set of modules, naming the one that wins. Modules that only hide the same
+/// path agree, so they get none.
+fn claimed_twice(plan: &[PlanEntry], collisions: Vec<crate::mount::Collision>) -> Vec<Finding> {
+    let shipped: HashSet<&Path> =
+        plan.iter().filter(|e| e.kind != PlanKind::Whiteout).map(|e| e.target.as_path()).collect();
+    let mut sets: BTreeMap<(String, Vec<String>), Vec<String>> = BTreeMap::new();
+    for c in collisions {
+        let mut losers = c.losers;
+        losers.retain(|l| *l != c.winner);
+        losers.sort();
+        losers.dedup();
+        if !losers.is_empty() && shipped.contains(c.target.as_path()) {
+            sets.entry((c.winner, losers)).or_default().push(c.target.display().to_string());
+        }
+    }
+    sets.into_iter()
+        .map(|((winner, losers), mut at)| {
+            at.sort();
+            Finding {
+                owner: Some(format!("{winner}, {}", losers.join(", "))),
+                level: Level::Warn,
+                check: "target claimed twice",
+                detail: format!(
+                    "{winner} and {} change the same {} file(s). The version from {winner} is \
+                     used: {}",
+                    losers.join(", "),
+                    at.len(),
+                    first_few(&at, 3)
+                ),
+            }
+        })
+        .collect()
+}
+
+const NOT_LIVE: &str = "planned rule not live";
+const NOT_ABSORBED: &str = "module mount not absorbed";
+const LEFT: &str = "module mount left by design";
+const CANNOT_TAKE: &str = "foreign mount absorb cannot take";
+const ELSEWHERE: &str = "foreign mount in another namespace";
+
+/// The module a mount's files come from.
+fn mount_owner(source: &Path) -> Option<String> {
+    crate::absorb::module_dir_of(source)?.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// Which row a mount belongs to and why it is still there.
+fn mount_reason(
+    s: &crate::absorb::Surveyed,
+    takeover_off: bool,
+) -> (Level, &'static str, String) {
+    use crate::absorb::{Declined, Disposition, APP_MOUNT_LEFT};
+    let my = |p: &Path| crate::absorb::on_my_partition(p);
+    let not_absorbed = |why: String| (Level::Warn, NOT_ABSORBED, why);
+    match &s.disposition {
+        Disposition::Declined(d) => (
+            Level::Info,
+            LEFT,
+            match d {
+                Declined::Framework(_) => "a hook framework, and without its mounts Zygisk and Xposed \
+                                           stop working"
+                    .to_string(),
+                Declined::Listed(from) => {
+                    format!("listed in {from}. Remove the entry to take it over")
+                }
+                Declined::HooksElsewhere(_) => "the module also mounts a known hook path, so all its \
+                                                mounts are left alone"
+                    .to_string(),
+                Declined::MustBind => "a my_* path needs a real mount, since serving it any other way can \
+                                       stop the phone from starting"
+                    .to_string(),
+            },
+        ),
+        Disposition::Leaking(APP_MOUNT_LEFT) => (Level::Info, LEFT, APP_MOUNT_LEFT.to_string()),
+        _ if takeover_off && s.source.starts_with("/data/adb") => (
+            Level::Info,
+            LEFT,
+            "taking over other modules' mounts is off. `nomount module takeover on` turns it back on"
+                .to_string(),
+        ),
+        Disposition::Leaking(why) => (Level::Warn, CANNOT_TAKE, why.to_string()),
+        Disposition::Redundant if my(&s.target) => not_absorbed(
+            "NoMount already serves the same files, but a my_* path cannot change while Android \
+             runs. Remove the mount from the module's scripts"
+                .to_string(),
+        ),
+        Disposition::Redundant => not_absorbed(
+            "NoMount already serves the same files, so taking over only removes the mount. The \
+             module makes it again at every boot"
+                .to_string(),
+        ),
+        Disposition::Shadowed(w) if my(&s.target) || my(&w.at) => not_absorbed(format!(
+            "{} ships the same file, and a my_* path cannot change while Android runs. Remove \
+             the mount from one of the two modules",
+            w.by
+        )),
+        Disposition::Shadowed(w) => not_absorbed(format!(
+            "{} ships the same file, so taking over removes the mount and the file from {} is \
+             served",
+            w.by, w.by
+        )),
+        Disposition::Absorb if my(&s.target) => not_absorbed(
+            "a my_* path cannot change while Android runs, so it is taken over at the next boot"
+                .to_string(),
+        ),
+        Disposition::Absorb if crate::absorb::is_hiding_bind(&s.source) => not_absorbed(
+            "an empty folder, mounted to hide what the ROM has there. Taking over hides it without \
+             a mount"
+                .to_string(),
+        ),
+        Disposition::Absorb if s.source.is_dir() => not_absorbed(
+            "a mounted folder. Only `nomount absorb --include-dirs` takes it over, and files the \
+             module adds later are then missed"
+                .to_string(),
+        ),
+        Disposition::Absorb => not_absorbed(
+            "can be taken over. That also runs at boot, so boot.log may say why it did not work"
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether a plain `nomount absorb` on a running system takes this mount.
+fn taken_by_absorb(s: &crate::absorb::Surveyed) -> bool {
+    use crate::absorb::{is_hiding_bind, on_my_partition, Disposition};
+    match &s.disposition {
+        _ if on_my_partition(&s.target) => false,
+        Disposition::Absorb => !s.source.is_dir() || is_hiding_bind(&s.source),
+        Disposition::Shadowed(w) => !on_my_partition(&w.at),
+        Disposition::Redundant => true,
+        _ => false,
+    }
+}
+
+/// One row for each module and kind, with every reason and a few of the paths.
+fn mount_findings(
+    surveyed: &[crate::absorb::Surveyed],
+    takeover_off: bool,
+) -> Vec<Finding> {
+    type Whys = BTreeMap<String, Vec<String>>;
+    let mut rows: BTreeMap<(&str, Option<String>), (Level, Whys)> = BTreeMap::new();
+    for s in surveyed {
+        let (level, check, why) = mount_reason(s, takeover_off);
+        let owner = mount_owner(&s.source);
+        let at = match owner {
+            Some(_) => s.target.display().to_string(),
+            None => format!("{} <- {}", s.target.display(), s.source.display()),
+        };
+        let row = rows.entry((check, owner)).or_insert_with(|| (level, BTreeMap::new()));
+        row.1.entry(why).or_default().push(at);
+    }
+    rows.into_iter()
+        .map(|((check, owner), (level, whys))| {
+            let n: usize = whys.values().map(Vec::len).sum();
+            let (mounts, them) = if n == 1 { ("mount", "it") } else { ("mounts", "them") };
+            let who = owner.as_deref().unwrap_or("Something outside your modules");
+            let lead = match check {
+                LEFT => format!("{who} keeps {n} {mounts} on purpose. Apps can see {them}."),
+                CANNOT_TAKE => format!(
+                    "{who} keeps {n} {mounts} NoMount cannot take over. Apps can see {them}.{}",
+                    if owner.is_some() { " Turn the module off if that matters." } else { "" }
+                ),
+                _ => format!("{who} still has {n} real {mounts}, and apps can see {them}."),
+            };
+            let whys: Vec<String> = whys
+                .into_iter()
+                .map(|(why, mut at)| {
+                    at.sort();
+                    format!("{}: {why}.", first_few(&at, 3))
+                })
+                .collect();
+            Finding { level, check, detail: format!("{lead} {}", whys.join(" ")), owner }
+        })
+        .collect()
+}
+
+/// Mounts only another namespace has, one row for each module.
+fn elsewhere_findings(
+    elsewhere: &[crate::absorb::Elsewhere],
+    takeover_off: bool,
+) -> Vec<Finding> {
+    use crate::absorb::{Disposition, APP_MOUNT_LEFT};
+    const OFF: &str = "taking over other modules' mounts is off";
+    type Lists = [Vec<String>; 2];
+    // Keyed by why it is left alone, None when it is not.
+    let mut rows: BTreeMap<(Option<&str>, Option<String>), Lists> = BTreeMap::new();
+    for e in elsewhere {
+        let m = &e.mount;
+        let left = match m.disposition {
+            Disposition::Leaking(APP_MOUNT_LEFT) => Some(APP_MOUNT_LEFT),
+            _ if takeover_off && m.source.starts_with("/data/adb") => Some(OFF),
+            _ => None,
+        };
+        let [at, seen] = rows.entry((left, mount_owner(&m.source))).or_default();
+        at.push(format!("{} (from {})", m.target.display(), m.source.display()));
+        if !seen.contains(&e.seen_in) {
+            seen.push(e.seen_in.clone());
+        }
+    }
+    rows.into_iter()
+        .map(|((left, owner), [mut at, seen])| {
+            at.sort();
+            let why = left.unwrap_or("NoMount cannot take over what it cannot see");
+            Finding {
+                level: if left.is_some() { Level::Info } else { Level::Warn },
+                check: ELSEWHERE,
+                detail: format!(
+                    "{} put {} mount(s) into {} but not here, and apps can see them. {}: {why}.",
+                    owner.as_deref().unwrap_or("Something outside your modules"),
+                    at.len(),
+                    seen.join(", "),
+                    first_few(&at, 3)
+                ),
+                owner,
+            }
+        })
+        .collect()
+}
+
+const STILL_LISTED: &str = "hidden name still listed in its folder";
 const UNAPPLIED: &str = "hidden apps not applied";
 
 /// Installed apps on the saved hide list that the engine is not hiding. `appids_of`: None when
@@ -1354,9 +1640,15 @@ fn zygote_inherited(live: &[LiveRule], mapped: &HashSet<PathBuf>) -> Vec<PathBuf
 const UNSERVED: &str = "module content not served";
 const ZYGOTE_MAPPED: &str = "zygote maps a rule hidden apps are not served";
 
-/// The doctor's own advice on two rows, as commands the WebUI offers. `visible` are the added
-/// files zygote maps; `marked` the modules a skip_mount marker leaves unserved.
-fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
+/// The doctor's own advice on a row, as commands the WebUI offers. `visible` are the added
+/// files zygote maps; `marked` the modules a skip_mount marker leaves unserved; `takeable`
+/// whose mounts a plain `nomount absorb` takes.
+fn attach_fixes(
+    checks: &mut [Check],
+    visible: &[PathBuf],
+    marked: &[String],
+    takeable: &[Option<String>],
+) {
     let s = |v: &str| v.to_string();
     for c in checks {
         if c.name == ZYGOTE_MAPPED && !visible.is_empty() {
@@ -1378,6 +1670,22 @@ fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
                 label: "Hide them now",
                 args: vec![s("uid"), s("apply")],
                 confirm: String::new(),
+                reload: false,
+            });
+        } else if c.name == NOT_LIVE {
+            c.fixes.push(Fix {
+                label: "Reload",
+                args: vec![s("reload")],
+                confirm: String::new(),
+                reload: false,
+            });
+        } else if c.name == NOT_ABSORBED && takeable.contains(&c.owner) {
+            c.fixes.push(Fix {
+                label: "Take over",
+                args: vec![s("absorb")],
+                confirm: "NoMount serves these files itself and removes the mounts, for every \
+                          module where it can. An open app keeps what it saw until it restarts."
+                    .into(),
                 reload: false,
             });
         } else if c.name == UNSERVED && c.owner.as_ref().is_some_and(|o| marked.contains(o)) {
@@ -1408,14 +1716,9 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     let mut marked: Vec<String> = Vec::new();
     let (plan, skipped, refused) = collect_plan()?;
 
-    let mut by_target: HashMap<&Path, Vec<&str>> = HashMap::new();
     let mut holes: HashMap<&str, Vec<&Path>> = HashMap::new();
+    let mut no_partition: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for e in &plan {
-        by_target
-            .entry(e.target.as_path())
-            .or_default()
-            .push(e.module.as_str());
-
         if e.kind == PlanKind::Whiteout && crate::mount::whiteout_leaves_hole(&e.target) {
             holes.entry(e.module.as_str()).or_default().push(e.target.as_path());
         }
@@ -1442,15 +1745,19 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
 
         if let Some(part) = partition_of(&e.target) {
             if !Path::new(&format!("/{part}")).is_dir() {
-                f.push(Finding {
-                    owner: Some(e.module.to_string()),
-                    level: Level::Warn,
-                    check: "no such partition",
-                    detail: format!("{} targets /{} which does not exist", e.module, part),
-                });
+                no_partition.entry(e.module.as_str()).or_default().insert(format!("/{part}"));
             }
         }
     }
+    f.extend(no_partition.into_iter().map(|(module, parts)| Finding {
+        owner: Some(module.to_string()),
+        level: Level::Warn,
+        check: "no such partition",
+        detail: format!(
+            "{module} has files for {}, which this phone does not have",
+            parts.into_iter().collect::<Vec<_>>().join(", ")
+        ),
+    }));
 
     {
         let served_under: std::collections::HashSet<(&str, &Path)> = plan
@@ -1730,27 +2037,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         });
     }
 
-    let mut collisions: Vec<(&Path, Vec<&str>)> = by_target
-        .into_iter()
-        .filter(|(_, m)| {
-            let mut u: Vec<&&str> = m.iter().collect();
-            u.sort_unstable();
-            u.dedup();
-            u.len() > 1
-        })
-        .collect();
-    collisions.sort_by_key(|(t, _)| *t);
-    for (target, mods) in &collisions {
-        let mut m = mods.clone();
-        m.sort_unstable();
-        m.dedup();
-        f.push(Finding {
-            owner: None,
-            level: Level::Warn,
-            check: "target claimed twice",
-            detail: format!("{} <- {}", target.display(), m.join(", ")),
-        });
-    }
+    f.extend(claimed_twice(&plan, crate::mount::served_plan(plan.clone()).1));
 
     if let (Ok(raw), Ok(hide)) = (
         std::fs::read_to_string("/data/adb/nomount/blocklist"),
@@ -2030,6 +2317,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             // The raw plan keeps the losers, for "target claimed twice". Parked, nothing is
             // served and the guard row says so.
             let (served, _) = crate::mount::served_plan(plan.clone());
+            let served = crate::mount::keep_taken(served, &crate::absorb::live_injections(&list));
             f.extend(reconcile_plan_and_live(
                 if crate::mount::guard_tripped() { &[] } else { &served },
                 &live,
@@ -2367,7 +2655,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     f.push(Finding {
                         owner: None,
                         level: Level::Warn,
-                        check: "hidden name still listed in its folder",
+                        check: STILL_LISTED,
                         detail: format!(
                             "{} ghostpaths entr{} in a folder apps can list. The cloak answers \
                              \"does not exist\" for the path, but the name is still in the \
@@ -2506,145 +2794,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         });
     }
     let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
-    for s in surveyed.unwrap_or_default() {
-        let (level, check, detail) = match &s.disposition {
-            crate::absorb::Disposition::Absorb
-            | crate::absorb::Disposition::Redundant
-            | crate::absorb::Disposition::Shadowed(_)
-            | crate::absorb::Disposition::Leaking(_)
-                if takeover_off && s.source.starts_with("/data/adb") =>
-            (
-                Level::Info,
-                "module mount left by design",
-                format!(
-                    "{} <- {} stays mounted and apps can see it: taking over other modules' \
-                     mounts is off. `nomount module takeover on` turns it back on",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Declined(crate::absorb::Declined::Framework(id)) => (
-                Level::Info,
-                "module mount left by design",
-                format!(
-                    "{} <- {}: {id} is a hook framework; absorb leaves it alone",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Declined(crate::absorb::Declined::Listed(from)) => (
-                Level::Info,
-                "module mount left by design",
-                format!(
-                    "{} <- {} stays mounted: listed in {from}. Remove its entry to absorb it",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Declined(crate::absorb::Declined::HooksElsewhere(id)) => (
-                Level::Info,
-                "module mount left by design",
-                format!(
-                    "{} <- {} stays mounted: {id} also mounts a known hook path, so absorb \
-                     leaves everything it owns alone",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Declined(crate::absorb::Declined::MustBind) => (
-                Level::Info,
-                "module mount left by design",
-                format!(
-                    "{} <- {} stays mounted: a my_* target is served by a real bind, so \
-                     absorbing it into an injection would bootloop zygote",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Leaking(why) => (
-                Level::Warn,
-                "foreign mount absorb cannot take",
-                format!(
-                    "{} <- {} is a real mount visible to any app, and absorb cannot convert \
-                     it: {why}",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Redundant => (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is still a real mount and visible to any app, but its content is already served by live injections, so the mount is redundant; `nomount absorb` just unmounts it. The owning module is bind-mounting content NoMount already injects; dropping that bind from its post-fs-data.sh stops it coming back at boot",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Shadowed(w)
-                if crate::absorb::on_my_partition(&s.target)
-                    || crate::absorb::on_my_partition(&w.at) =>
-            (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
-                     file, and a my_* path cannot be changed on a running system, so remove the \
-                     mount from one of the two modules",
-                    s.target.display(),
-                    s.source.display(),
-                    w.by
-                ),
-            ),
-            crate::absorb::Disposition::Shadowed(w) => (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is still a real mount and visible to any app. {} ships the same \
-                     file, so `nomount absorb` takes the mount down and that module's file is \
-                     served",
-                    s.target.display(),
-                    s.source.display(),
-                    w.by
-                ),
-            ),
-            crate::absorb::Disposition::Absorb if crate::absorb::is_hiding_bind(&s.source) => (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is a directory bind that carries no files, so it is hiding \
-                     what the ROM ships there rather than serving anything. Absorb empties the \
-                     directory mountlessly instead of unmounting it (automatically, on every \
-                     pass), so this is only still here if absorb has not run since the bind was",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Absorb if s.source.is_dir() => (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is a directory bind, still a real mount and visible to any \
-                     app. A plain `nomount absorb` skips it, because injecting a directory \
-                     snapshots its listing and would miss files the module adds later; \
-                     `nomount absorb --include-dirs` takes it anyway",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-            crate::absorb::Disposition::Absorb => (
-                Level::Warn,
-                "module mount not absorbed",
-                format!(
-                    "{} <- {} is still a real mount and visible to any app, and nothing \
-                     declined it. Run `nomount absorb` (it runs at boot, so this usually \
-                     means it failed)",
-                    s.target.display(),
-                    s.source.display()
-                ),
-            ),
-        };
-        f.push(Finding { level, check, detail, owner: None });
-    }
+    let surveyed = surveyed.unwrap_or_default();
+    let takeable: Vec<Option<String>> = surveyed
+        .iter()
+        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s))
+        .map(|s| mount_owner(&s.source))
+        .collect();
+    f.extend(mount_findings(&surveyed, takeover_off));
 
     let elsewhere = match crate::absorb::survey_elsewhere() {
         Ok(v) => v,
@@ -2661,20 +2817,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             Vec::new()
         }
     };
-    for e in elsewhere {
-        f.push(Finding {
-            owner: None,
-            level: if takeover_off && e.mount.source.starts_with("/data/adb") { Level::Info } else { Level::Warn },
-            check: "foreign mount in another namespace",
-            detail: format!(
-                "{} (from {}) is mounted in {} but not here, so absorb cannot see or unmount \
-                 it. It was replicated with nsenter, and apps can see it.",
-                e.mount.target.display(),
-                e.mount.source.display(),
-                e.seen_in
-            ),
-        });
-    }
+    f.extend(elsewhere_findings(&elsewhere, takeover_off));
 
     let mut holes: Vec<(&str, Vec<&Path>)> = holes.into_iter().collect();
     holes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
@@ -2722,7 +2865,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     ];
 
     let mut checks = to_checks(f);
-    attach_fixes(&mut checks, &visible, &marked);
+    attach_fixes(&mut checks, &visible, &marked, &takeable);
     Ok((checks, facts))
 }
 
@@ -3768,6 +3911,176 @@ uid=10123
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    fn on(target: &str, module: &str, disposition: crate::absorb::Disposition) -> crate::absorb::Surveyed {
+        crate::absorb::Surveyed {
+            target: target.into(),
+            source: format!("/data/adb/modules/{module}/f").into(),
+            disposition,
+        }
+    }
+
+    #[test]
+    fn one_module_with_many_mounts_is_one_row() {
+        use crate::absorb::Disposition;
+        // Issue 101: 16 rows with the same sentence.
+        let mut v: Vec<_> = (0..16)
+            .map(|i| on(&format!("/apex/com.android.tzdata/{i}"), "tzroller", Disposition::Leaking("not a ROM partition")))
+            .collect();
+        v.push(on("/system/etc/a", "other", Disposition::Redundant));
+        v.push(on("/system/etc/b", "tzroller", Disposition::Absorb));
+        let f = mount_findings(&v, false);
+        let rows: Vec<(&str, Option<&str>)> = f.iter().map(|x| (x.check, x.owner.as_deref())).collect();
+        assert_eq!(rows, [(CANNOT_TAKE, Some("tzroller")), (NOT_ABSORBED, Some("other")), (NOT_ABSORBED, Some("tzroller"))]);
+        let d = &f[0].detail;
+        assert!(d.starts_with("tzroller keeps 16 mounts NoMount cannot take over. Apps can see them."), "{d}");
+        assert!(d.contains("/apex/com.android.tzdata/0, ") && d.contains("and 13 more"), "{d}");
+    }
+
+    #[test]
+    fn an_app_file_an_older_engine_leaves_mounted_is_a_note() {
+        use crate::absorb::{Disposition, APP_MOUNT_LEFT};
+        let apk = "/data/app/~~a==/com.yt-b==/base.apk";
+        let app = |old: bool| {
+            on(apk, "rvx", if old { Disposition::Leaking(APP_MOUNT_LEFT) } else { Disposition::Absorb })
+        };
+        let f = mount_findings(&[app(true), on("/system/etc/a", "rvx", Disposition::Absorb)], true);
+        assert_eq!(f.len(), 1, "two reasons, one row");
+        assert!(f[0].detail.contains(APP_MOUNT_LEFT), "takeover off is not why: {}", f[0].detail);
+        let rows = |old| {
+            let f = mount_findings(&[app(old), on("/system/etc/a", "rvx", Disposition::Absorb)], false);
+            f.iter().map(|x| (x.check, verdict_of(&x.level), x.detail.contains(apk))).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(true), [(LEFT, Verdict::Note, true), (NOT_ABSORBED, Verdict::Warn, false)]);
+        assert_eq!(rows(false), [(NOT_ABSORBED, Verdict::Warn, true)], "a newer engine takes both");
+        let there = |old| {
+            let e = crate::absorb::Elsewhere { seen_in: "zygote64 (pid 7)".into(), pid: "7".into(), mount: app(old) };
+            let f = elsewhere_findings(&[e], false).remove(0);
+            (verdict_of(&f.level), f.detail.contains(APP_MOUNT_LEFT))
+        };
+        assert_eq!((there(true), there(false)), ((Verdict::Note, true), (Verdict::Warn, false)));
+    }
+
+    #[test]
+    fn two_modules_with_the_same_files_are_one_row_that_names_the_winner() {
+        let e = |t: &str, m: &str, kind| PlanEntry {
+            kind,
+            target: t.into(),
+            source: format!("/data/adb/modules/{m}{t}").into(),
+            module: m.into(),
+        };
+        let c = |t: &str, winner: &str, losers: &[&str]| crate::mount::Collision {
+            target: t.into(),
+            winner: winner.into(),
+            losers: losers.iter().map(|l| l.to_string()).collect(),
+        };
+        let mut plan = Vec::new();
+        let mut hits = Vec::new();
+        for i in 0..200 {
+            let t = format!("/system/fonts/{i:03}.ttf");
+            plan.push(e(&t, "font_a", PlanKind::Inject));
+            plan.push(e(&t, "font_b", PlanKind::Inject));
+            hits.push(c(&t, "font_b", &["font_a", "font_a"]));
+        }
+        for m in ["debloat_a", "debloat_b"] {
+            plan.push(e("/system/app/X", m, PlanKind::Whiteout));
+        }
+        hits.push(c("/system/app/X", "debloat_b", &["debloat_a"]));
+        let f = claimed_twice(&plan, hits);
+        assert_eq!(f.len(), 1, "one pair, and two modules that hide the same path agree");
+        assert_eq!(f[0].owner.as_deref(), Some("font_b, font_a"));
+        assert!(f[0].detail.starts_with("font_b and font_a change the same 200 file(s). The version from font_b is used"), "{}", f[0].detail);
+        assert!(f[0].detail.ends_with("and 197 more"), "{}", f[0].detail);
+    }
+
+    #[test]
+    fn reload_and_take_over_are_buttons_where_they_settle_the_row() {
+        use crate::absorb::Disposition;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("f"), "x").unwrap();
+        let mut folder = on("/product/etc/d", "folders", Disposition::Absorb);
+        folder.source = d.path().into();
+        assert!(!taken_by_absorb(&folder), "needs --include-dirs");
+        assert!(!taken_by_absorb(&on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
+        assert!(!taken_by_absorb(&on("/apex/x", "m", Disposition::Leaking("no"))));
+        assert!(taken_by_absorb(&on("/system/etc/x", "m", Disposition::Absorb)));
+
+        let row = |name, owner: &str| Check::new(Section::Plan, "x", name, Verdict::Warn, "e").owner(owner);
+        let mut c = vec![row(NOT_LIVE, "a"), row(NOT_ABSORBED, "m"), row(NOT_ABSORBED, "folders"), row(CANNOT_TAKE, "m")];
+        attach_fixes(&mut c, &[], &[], &[Some("m".to_string())]);
+        let got: Vec<Vec<(&str, String)>> =
+            c.iter().map(|c| c.fixes.iter().map(|f| (f.label, f.args.join(" "))).collect()).collect();
+        assert_eq!(got, [vec![("Reload", "reload".to_string())], vec![("Take over", "absorb".to_string())], vec![], vec![]]);
+        assert!(!c[1].fixes[0].confirm.is_empty());
+    }
+
+    #[test]
+    fn a_rows_id_follows_the_module_not_its_place_in_the_report() {
+        let row = |check, owner: &str, detail: &str| Finding {
+            owner: Some(owner.into()),
+            level: Level::Warn,
+            check,
+            detail: detail.into(),
+        };
+        let ids = |f: Vec<Finding>| to_checks(f).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let (a, b) = ("my_mod", "my-mod");
+        let both = ids(vec![row(UNSERVED, a, "3 file(s)"), row(UNSERVED, b, "9 file(s)")]);
+        assert_eq!(both, ["module-content-not-served-my_mod", "module-content-not-served-my-mod"]);
+        assert_eq!(ids(vec![row(UNSERVED, b, "10 file(s)")]), both[1..], "the other row is gone");
+        let pair = |o| ids(vec![row("target claimed twice", o, "x")]).remove(0);
+        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b-font_a");
+        assert_ne!(pair("font_b, font_a"), pair("font_a, font_b"), "the other one wins");
+        let sampled = |p: &str| {
+            ids(vec![Finding {
+                owner: None,
+                level: Level::Warn,
+                check: "ghost cloak answers unlike a missing name",
+                detail: format!("2 of 16 sampled path(s) hide from `stat`: {p}"),
+            }])
+        };
+        assert_eq!(sampled("/data/adb/a"), sampled("/data/adb/b"));
+    }
+
+    fn kinds_in(script: &str) -> Vec<Incompat> {
+        classify_script(script, &rom_path_vars(script)).into_iter().map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn a_script_that_asks_for_the_mirror_does_not_need_it() {
+        // Sui and sensitive_props, word for word.
+        for t in [
+            "if [ ! -e \"$(magisk --path)/.magisk/mirror/sepolicy.rules/$MODULE_ID/sepolicy.rule\" ]; then",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d\" ] && cp -Tf \"$MODPATH/oem.rc\" \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d/oem.rc\"",
+        ] {
+            assert_eq!(kinds_in(t), [], "{t}");
+        }
+        let reads = "cp -af $(magisk --path)/.magisk/mirror/system/etc/x $MODDIR/x";
+        assert_eq!(kinds_in(reads), [Incompat::MagiskMirror]);
+        assert_eq!(kinds_in("[ -f $MODDIR/on ] && cp $MAGISKTMP/mirror/system/etc/x /data/x"), [Incompat::MagiskMirror]);
+    }
+
+    #[test]
+    fn a_variable_set_to_two_places_is_not_read_as_the_rom_one() {
+        // bindhosts: the ROM path belongs to another function.
+        let bindhosts = "a() {\n\ttarget_hostsfile=\"/system/etc/hosts\"\n}\nb() {\n\
+                         \ttarget_hostsfile=\"/data/adb/hosts\"\n\
+                         \tcat /system/etc/hosts > $target_hostsfile\n}\n";
+        assert_eq!(kinds_in(bindhosts), []);
+        assert_eq!(kinds_in("F=\nF=/system/etc/hosts\necho x > $F\n"), [Incompat::RomWrite], "an empty start is no other place");
+    }
+
+    #[test]
+    fn a_write_onto_the_scripts_own_tmpfs_is_not_a_rom_write() {
+        // AlwaysTrustUserCerts.
+        let certs = "SYS_CERT_DIR=/system/etc/security/cacerts\n\
+                     mount -t tmpfs tmpfs $SYS_CERT_DIR\n\
+                     cp $MODDIR$SYS_CERT_DIR/* $SYS_CERT_DIR/\n";
+        assert_eq!(kinds_in(certs), []);
+        let late = "cp $M/x /system/etc/security/cacerts/\nmount -t tmpfs tmpfs /system/etc/security/cacerts\n";
+        assert_eq!(kinds_in(late), [Incompat::RomWrite], "written before the tmpfs");
+        let beside = "mount -t tmpfs tmpfs /system/etc/security\ncp $M/x /system/etc/security2/x\n";
+        assert_eq!(kinds_in(beside), [Incompat::RomWrite], "another folder");
+    }
+
     #[test]
     fn plan_findings_never_share_an_id() {
         let f = vec![
@@ -3946,14 +4259,14 @@ uid=10123
             }
         };
         let mut c = vec![row(ZYGOTE_MAPPED, None), row(UNSERVED, Some("m")), row(UNSERVED, Some("other"))];
-        attach_fixes(&mut c, &[PathBuf::from("/system/lib64/a.so")], &["m".to_string()]);
+        attach_fixes(&mut c, &[PathBuf::from("/system/lib64/a.so")], &["m".to_string()], &[]);
         assert_eq!(c[0].fixes[0].args, ["public", "add", "/system/lib64/a.so"]);
         assert!(c[0].fixes[0].reload && !c[0].fixes[0].confirm.is_empty());
         let a: Vec<String> = c[1].fixes.iter().map(|f| f.args.join(" ")).collect();
         assert_eq!(a, ["module serve m", "module skip m"]);
         assert!(c[2].fixes.is_empty(), "no skip_mount marker, nothing to offer");
         let mut z = vec![row(ZYGOTE_MAPPED, None)];
-        attach_fixes(&mut z, &[], &[]);
+        attach_fixes(&mut z, &[], &[], &[]);
         assert!(z[0].fixes.is_empty(), "only replaced files, which the engine keeps hidden");
     }
 }

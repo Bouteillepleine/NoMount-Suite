@@ -257,9 +257,11 @@ fn identity(source: &Path) -> Option<String> {
     Some(format!("{}\t{}", m.mtime(), m.size()))
 }
 
-pub fn sync(served: &[(PathBuf, PathBuf)]) -> Vec<PathBuf> {
+/// `boot`: before Android starts. With no record yet, its parses there are of the stock APKs and
+/// have to go; later they can already be of the served ones.
+pub fn sync(served: &[(PathBuf, PathBuf)], boot: bool) -> Vec<PathBuf> {
     let (previous, seeding) = match read_state() {
-        Some(p) => (p, !Path::new(STATE).exists()),
+        Some(p) => (p, !boot && !Path::new(STATE).exists()),
         None => {
             eprintln!(
                 "nomount: pmcache: {STATE} exists but could not be read - adopting what is \

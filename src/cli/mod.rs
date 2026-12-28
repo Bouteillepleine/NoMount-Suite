@@ -160,6 +160,32 @@ root-only.")]
         #[arg(long)]
         json: bool,
     },
+    /// Mark a warning of `nomount check` as fine for you, so it no longer counts
+    #[command(after_help = "\
+Only warnings can be accepted. `nomount check` prints each one's id.
+
+  nomount accept target-claimed-twice-font_b-font_a
+  nomount accept --undo target-claimed-twice-font_b-font_a")]
+    Accept {
+        /// The id of the warning
+        #[arg(value_name = "ROW_ID")]
+        id: String,
+        /// Count it again
+        #[arg(long)]
+        undo: bool,
+    },
+    /// What one app still sees of the modules, and what was not measured
+    #[command(after_help = "\
+Facts only, never \"all good\": most of what an app can look at is not NoMount's job.
+
+  nomount why com.bank.app")]
+    Why {
+        /// A package name
+        package: String,
+        /// One JSON document instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Save your settings (hide list, hidden paths, skip lists...) to one file, or load them
     Config {
         #[command(subcommand)]
@@ -464,6 +490,8 @@ pub fn serves_injections(cmd: &Commands) -> bool {
         | Commands::Module { .. }
         | Commands::Public { .. }
         | Commands::Explain { .. }
+        | Commands::Why { .. }
+        | Commands::Accept { .. }
         | Commands::Config { .. }
         | Commands::Version => false,
     }
@@ -515,6 +543,8 @@ pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
         | Commands::Module { .. }
         | Commands::Public { .. }
         | Commands::Explain { .. }
+        | Commands::Why { .. }
+        | Commands::Accept { .. }
         | Commands::Config { .. }
         | Commands::Version => false,
     }
@@ -581,6 +611,8 @@ mod tests {
             Commands::Guard { action: GuardAction::Resume },
             Commands::Public { action: PublicAction::Add { paths: vec!["/x".into()] } },
             Commands::Explain { path: "/x".into(), as_pkg: None, json: false },
+            Commands::Why { package: "com.a".into(), json: false },
+            Commands::Accept { id: "x".into(), undo: false },
             Commands::Config { action: ConfigAction::Import { file: "/x".into(), dry_run: false, force: false } },
             Commands::Version,
         ] {

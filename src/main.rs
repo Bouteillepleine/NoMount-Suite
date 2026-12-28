@@ -1,4 +1,5 @@
 mod absorb;
+mod accept;
 mod audit;
 mod bind;
 mod check;
@@ -52,6 +53,7 @@ fn main() -> Result<()> {
         Commands::Check { plan, device, json, write, strict } => {
             check::run_check(plan, device, json, write, strict)
         }
+        Commands::Accept { id, undo } => accept::run(&id, undo),
         Commands::Plan { json } => mount::run_plan(json),
         Commands::Reload => mount::run_reload(),
         Commands::Absorb { dry_run, include_dirs, early, late, auto } => {
@@ -105,6 +107,7 @@ fn main() -> Result<()> {
             cli::ConfigAction::Import { file, dry_run, force } => config::run_import(&file, dry_run, force),
         },
         Commands::Explain { path, as_pkg, json } => explain::run(&path, as_pkg.as_deref(), json),
+        Commands::Why { package, json } => explain::run_why(&package, json),
         Commands::Module { action } => match action {
             cli::ModuleAction::List => modskip::run_list(),
             cli::ModuleAction::Skip { id } => modskip::run_skip(&id),

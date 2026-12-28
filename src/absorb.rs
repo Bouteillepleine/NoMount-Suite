@@ -51,17 +51,27 @@ pub(crate) struct Kept {
     pub off: bool,
     skips: Vec<String>,
     hookers: HashSet<String>,
+    /// Mounts over an app's APK stay: see APP_MOUNT_LEFT.
+    apps: bool,
 }
 
 impl Kept {
     pub(crate) fn read(rows: &[MountRow], roots: &HashMap<String, PathBuf>) -> Self {
         let (skips, _, _) = skip_list();
         let hookers = hooking_modules(rows, roots, &skips);
-        Self { off: !auto_takeover().unwrap_or(true), skips, hookers }
+        let apps = rows.iter().any(|r| is_app_apk(&r.target))
+            && Nm::new().app_rules_unsafe() == Some(true);
+        Self { off: !auto_takeover().unwrap_or(true), skips, hookers, apps }
+    }
+
+    /// Left because of the engine, not by a setting.
+    pub(crate) fn for_engine(&self, target: &Path) -> bool {
+        self.apps && is_app_apk(target)
     }
 
     pub(crate) fn covers(&self, src: &Path, target: &Path) -> bool {
         self.off
+            || self.for_engine(target)
             || is_skipped(src, target, &self.skips)
             || module_dir_of(src)
                 .and_then(|d| Some(self.hookers.contains(d.file_name()?.to_str()?)))
@@ -513,7 +523,9 @@ pub fn survey_elsewhere() -> Result<Vec<Elsewhere>> {
         if !seen_ns.insert(ns) {
             continue;
         }
-        for m in survey_with(&format!("/proc/{pid}/mountinfo"), &live).unwrap_or_default() {
+        let mut found = survey_with(&format!("/proc/{pid}/mountinfo"), &live).unwrap_or_default();
+        leave_app_mounts(&mut found, app_rules_unsafe);
+        for m in found {
             if !ours.contains(&(m.target.clone(), m.source.clone())) {
                 out.push(Elsewhere {
                     seen_in: format!("{name} (pid {pid})"),
@@ -623,7 +635,7 @@ fn shipped_by(src: &Path, target: &Path, skip: &HashSet<String>) -> Option<Strin
 
 /// The module `src` belongs to, when it is not `by`. A module may ship a base file and mount a
 /// newer one, and a source outside the modules tree names no module.
-fn other_module(src: &Path, by: &str) -> Option<String> {
+pub(crate) fn other_module(src: &Path, by: &str) -> Option<String> {
     owning_module(src).filter(|id| id != by)
 }
 
@@ -691,7 +703,35 @@ pub fn survey() -> Result<Vec<Surveyed>> {
 }
 
 pub fn survey_of(mountinfo: &str) -> Result<Vec<Surveyed>> {
-    survey_with(mountinfo, &engine_rules_for_survey()?)
+    let mut out = survey_with(mountinfo, &engine_rules_for_survey()?)?;
+    leave_app_mounts(&mut out, app_rules_unsafe);
+    Ok(out)
+}
+
+/// Why a mount over an installed app's APK stays on an engine before `caps::SAFE_APP_DELETE`.
+pub(crate) const APP_MOUNT_LEFT: &str = "left as a normal mount on purpose: with this engine, \
+    updating or removing the app could damage /data. A kernel or module zip with engine 1.36.18 \
+    lifts this";
+
+/// An engine that does not say is taken as unsafe.
+fn app_rules_unsafe() -> bool {
+    Nm::new().app_rules_unsafe().unwrap_or(true)
+}
+
+fn leave_app_mounts(surveyed: &mut [Surveyed], app_rules_unsafe: impl FnOnce() -> bool) {
+    let mut apps: Vec<&mut Surveyed> = surveyed
+        .iter_mut()
+        .filter(|s| is_app_apk(&s.target))
+        .filter(|s| {
+            matches!(
+                s.disposition,
+                Disposition::Absorb | Disposition::Redundant | Disposition::Shadowed(_)
+            )
+        })
+        .collect();
+    if !apps.is_empty() && app_rules_unsafe() {
+        apps.iter_mut().for_each(|s| s.disposition = Disposition::Leaking(APP_MOUNT_LEFT));
+    }
 }
 
 /// A failed list is not "no live rules": every bind would read as not yet served, and absorb
@@ -1240,6 +1280,17 @@ fn write_seen(seen: &HashMap<PathBuf, Seen>) {
     }
 }
 
+/// target -> source of each recorded bind seen since the boot.
+pub(crate) fn taken_this_boot() -> HashMap<PathBuf, PathBuf> {
+    let (Some(boot), Ok(seen), Ok(pairs)) = (boot_id(), read_seen(), read_absorbed_pairs()) else {
+        return HashMap::new();
+    };
+    pairs
+        .into_iter()
+        .filter(|(t, s)| seen.get(t).is_some_and(|row| row.boot == boot) && s.exists())
+        .collect()
+}
+
 /// The module still makes these binds: stamp them with this boot.
 fn note_seen(targets: &[PathBuf]) {
     if targets.is_empty() {
@@ -1630,7 +1681,9 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
     }
     let (mut n, mut failed) = (0u32, 0u32);
     let mut seen: Vec<PathBuf> = Vec::new();
+    // Rows to forget: another writer's rule serves the target, or the mount stays.
     let mut foreign: Vec<&Path> = Vec::new();
+    let leave_apps = pairs.iter().any(|(t, _)| is_app_apk(t)) && app_rules_unsafe();
     let scopes = read_seen().unwrap_or_default();
     for (target, source) in pairs {
         if !source.exists() || !target.exists() {
@@ -1678,9 +1731,14 @@ fn reapply_pairs(nm: &Nm, pairs: &[(PathBuf, PathBuf)], early: bool) -> (u32, u3
                 foreign.push(target);
                 continue;
             }
-            if apk_scope_current(target, live_deny) {
+            // A live one stays until the reboot: without it the app falls back to stock.
+            if (leave_apps && is_app_apk(target)) || apk_scope_current(target, live_deny) {
                 continue;
             }
+        } else if leave_apps && is_app_apk(target) {
+            println!("not serving {} again ({APP_MOUNT_LEFT})", target.display());
+            foreign.push(target);
+            continue;
         }
         if !reassertable_now(target, early) {
             eprintln!(
@@ -2459,6 +2517,9 @@ fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<Str
         if r.root.starts_with("/adb/modules/") || r.root.starts_with("/data/adb/modules/") {
             continue;
         }
+        if rom_over_rom(r, rows) {
+            continue;
+        }
         let subtree_bind = r.root != "/";
         let off_userdata = data_dev.as_deref() == Some(r.dev.as_str());
         let loop_image = is_loop_dev(&r.dev);
@@ -2471,6 +2532,20 @@ fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<Str
         }
     }
     hits
+}
+
+/// A ROM file or folder mounted over another one. Motorola, OnePlus and Realme do this from
+/// init to pick a region's files.
+pub(crate) fn rom_over_rom(r: &MountRow, rows: &[MountRow]) -> bool {
+    let on_rom = |t: &Path| ROM_ROOTS_SEEN.iter().any(|root| format!("{}/", t.display()).starts_with(root));
+    r.root != "/"
+        && on_rom(&r.target)
+        && !is_loop_dev(&r.dev)
+        && r.superopts.split(',').next() == Some("ro")
+        && rows.iter().any(|o| {
+            let partition = o.target.components().count() == 2 && on_rom(&o.target);
+            o.dev == r.dev && o.root == "/" && (o.target == Path::new("/") || partition)
+        })
 }
 
 /// Overlays laid over a ROM path with a layer that is not ROM content, each with that layer.
@@ -3256,6 +3331,10 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
                 "skipping {} (my_* is served by a real bind; injecting one bootloops zygote)",
                 s.target.display()
             ),
+            Disposition::Leaking(APP_MOUNT_LEFT) => {
+                declined += 1;
+                println!("skipping {} ({APP_MOUNT_LEFT})", s.target.display());
+            }
             Disposition::Leaking(why) => {
                 leaking += 1;
                 eprintln!(
@@ -3282,6 +3361,11 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
         }
     }
     for e in elsewhere {
+        if matches!(e.mount.disposition, Disposition::Leaking(APP_MOUNT_LEFT)) {
+            declined += 1;
+            println!("skipping {} in {} ({APP_MOUNT_LEFT})", e.mount.target.display(), e.seen_in);
+            continue;
+        }
         // Zygote's namespace is the one every app inherits, so a bind there is in every app's
         // own mount table no matter how clean ours is. Only a mount a live injection already
         // serves can be dropped from it: unmounting anything else would take away content the
@@ -3696,6 +3780,7 @@ pub fn run_absorb(dry_run: bool, include_dirs: bool, early: bool, late: bool, au
     // Seen now: a new source at an old target must not inherit that target's misses.
     if !dry_run {
         note_seen(&fresh.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
+        crate::rulestate::replaced(&fresh);
     }
     if !dry_run {
         merge_absorbed(&mut record, fresh);
@@ -3867,6 +3952,25 @@ mod tests {
         assert_eq!(layers, ["/mnt/img/etc"]);
     }
 
+    #[test]
+    fn a_rom_file_bound_over_another_rom_file_by_init_is_stock() {
+        let mi = "58 1 254:24 / / ro,relatime - erofs /dev/block/dm-24 ro,seclabel\n\
+                  20 58 254:86 / /data rw,nosuid - f2fs /dev/block/dm-86 rw,seclabel\n\
+                  70 58 254:5 / /odm ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                  71 70 254:5 /overlay/prj_19825/odm/firmware/tfa98xx.cnt /odm/firmware/tfa98xx.cnt ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                  72 58 254:86 /local/tmp/x /product/etc/x rw - f2fs /dev/block/dm-86 rw,seclabel\n\
+                  73 58 8:9 /x /product/etc/y rw - ext4 /dev/block/sda9 rw,seclabel\n\
+                  74 58 7:8 /x /product/etc/z ro - erofs /dev/block/loop1 ro,seclabel\n\
+                  75 58 254:9 /x /product/etc/w ro - erofs /dev/block/dm-9 ro,seclabel\n\
+                  76 58 0:40 / /product/etc/t rw - tmpfs tmpfs ro,seclabel\n\
+                  77 58 0:40 /x /product/etc/v rw - tmpfs tmpfs ro,seclabel\n";
+        let rows = super::parse_mountinfo(mi);
+        let hits = super::foreign_rom_mounts(&rows);
+        let targets: Vec<&str> = hits.iter().filter_map(|h| h.split(' ').next()).collect();
+        let foreign = ["/product/etc/x", "/product/etc/y", "/product/etc/z", "/product/etc/w", "/product/etc/v"];
+        assert_eq!(targets, foreign, "{hits:?}");
+    }
+
     /// Issue 115, HyperOS on 6.6 with no such module: mi_ext laid over the ROM from /, the ROM
     /// layer relative. Only the bottom layer, naming the target itself, may be relative.
     #[test]
@@ -3932,6 +4036,38 @@ mod tests {
         assert!(apk_blocks(true, Ok(&[]), v - 2).is_none(), "no apkscope: an unscoped add");
         assert!(apk_blocks(true, Ok(&[10123]), v).is_none());
         assert!(apk_blocks(false, Ok(&[10123]), v - 2).is_none(), "not under /data/app");
+    }
+
+    #[test]
+    fn an_unsafe_engine_leaves_every_mount_over_an_app_apk() {
+        use super::{leave_app_mounts, Declined, Disposition, Surveyed, APP_MOUNT_LEFT};
+        let survey = || -> Vec<Surveyed> {
+            [
+                ("/data/app/~~a==/com.foo-b==/base.apk", Disposition::Absorb),
+                ("/data/app/~~a==/com.foo-b==/split_x.apk", Disposition::Redundant),
+                ("/data/app/~~a==/com.bar-b==/base.apk", Disposition::Declined(Declined::Listed("x"))),
+                ("/system/app/X/X.apk", Disposition::Absorb),
+            ]
+            .into_iter()
+            .map(|(t, disposition)| Surveyed {
+                target: t.into(),
+                source: "/data/adb/modules/m/x.apk".into(),
+                disposition,
+            })
+            .collect()
+        };
+        let mut s = survey();
+        leave_app_mounts(&mut s, || true);
+        assert!(matches!(s[0].disposition, Disposition::Leaking(APP_MOUNT_LEFT)));
+        assert!(matches!(s[1].disposition, Disposition::Leaking(APP_MOUNT_LEFT)));
+        assert!(matches!(s[2].disposition, Disposition::Declined(_)), "the user's own choice");
+        assert!(matches!(s[3].disposition, Disposition::Absorb), "not an installed app");
+        let mut s = survey();
+        leave_app_mounts(&mut s, || false);
+        assert!(matches!(s[0].disposition, Disposition::Absorb));
+        assert!(matches!(s[1].disposition, Disposition::Redundant));
+        leave_app_mounts(&mut s[3..], || panic!("no app mount, nothing to ask the engine"));
+        assert!(APP_MOUNT_LEFT.contains(crate::nm::caps::SAFE_APP_DELETE));
     }
 
     #[test]

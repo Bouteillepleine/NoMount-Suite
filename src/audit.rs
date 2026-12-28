@@ -395,7 +395,9 @@ fn check_zero_mount() -> Check {
     let known = binds.is_ok();
     let own: std::collections::HashSet<_> = binds.unwrap_or_default().into_iter().collect();
     let kept = crate::absorb::Kept::read(&rows, &roots);
-    let (chosen, leaked): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, src)| {
+    let (app_files, rest): (Vec<_>, Vec<_>) =
+        rest.into_iter().partition(|(r, _)| kept.for_engine(&r.target));
+    let (mut chosen, leaked): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, src)| {
         known && !own.contains(&(r.target.clone(), src.clone())) && kept.covers(src, &r.target)
     });
     let show = |v: &[&(&crate::absorb::MountRow, std::path::PathBuf)]| -> String {
@@ -416,15 +418,28 @@ fn check_zero_mount() -> Check {
     };
     let oracle = "any app can read /proc/self/mountinfo and see a module mounted over the ROM in \
                   this namespace";
-    let chosen_why = format!(
-        "{} module mount(s) are left alone because {}. Any app can see them in its own mount table.",
-        chosen.len(),
-        if kept.off {
-            "taking over other modules' mounts is off"
-        } else {
-            "absorb-skip.txt or a built-in hook path lists them"
-        }
-    );
+    let mut chosen_why = Vec::new();
+    if !chosen.is_empty() {
+        chosen_why.push(format!(
+            "{} module mount(s) are left alone because {}.",
+            chosen.len(),
+            if kept.off {
+                "taking over other modules' mounts is off"
+            } else {
+                "absorb-skip.txt or a built-in hook path lists them"
+            }
+        ));
+    }
+    if !app_files.is_empty() {
+        chosen_why.push(format!(
+            "{} mount(s) over an app's own file: {}.",
+            app_files.len(),
+            crate::absorb::APP_MOUNT_LEFT
+        ));
+        chosen.extend(app_files);
+    }
+    chosen_why.push("Any app can see them in its own mount table.".to_string());
+    let chosen_why = chosen_why.join(" ");
     if leaked.is_empty() && !chosen.is_empty() {
         let all: Vec<_> = by_design.iter().chain(&chosen).copied().collect();
         return chk(
@@ -987,13 +1002,13 @@ fn ours_under(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> u64 {
 /// `lib/` under `/product/priv-app/Mms` on a CPH2449 - still sits on a filesystem that has
 /// issued numbers to stock directories elsewhere, and a filtered find runs over that whole
 /// mount. Climb while the ancestor is on the same device, so the mount root is the last
-/// one tried, and take the first stock range found.
+/// one tried, and take the first stock range found, with the folder it was read under.
 fn ancestor_stock_range(
     parent: &Path,
     dev: u64,
     engine_dirs: &[PathBuf],
     cache: &mut HashMap<PathBuf, Option<AncestorRange>>,
-) -> Option<AncestorRange> {
+) -> Option<(PathBuf, AncestorRange)> {
     let mut cur = parent.parent();
     while let Some(a) = cur {
         if dev_ino_of(a).map(|(d, _)| d) != Some(dev) {
@@ -1008,8 +1023,8 @@ fn ancestor_stock_range(
                 ours: ours_under(a, dev, engine_dirs),
             })
         });
-        if r.is_some() {
-            return r;
+        if let Some(r) = r {
+            return Some((a.to_path_buf(), r));
         }
         cur = a.parent();
     }
@@ -1087,6 +1102,7 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
         let mut ranged = false;
         for (p, d, i) in dirs {
             let own = ours_per_dev.get(&d).copied().unwrap_or(0);
+            let mut read = parent.clone();
             let (lo, sm, complete, slack) = match (stock_max.get(&d), subtree.get(&d)) {
                 (Some(&sm), _) => {
                     (stock_min.get(&d).copied().unwrap_or(0), sm, subtree_complete, own)
@@ -1094,7 +1110,10 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
                 (None, Some(&(a, b))) => (a, b, subtree_complete, own),
                 (None, None) => {
                     match ancestor_stock_range(&parent, d, engine_dirs, &mut ancestors) {
-                        Some(r) => (r.lo, r.hi, r.complete, r.ours),
+                        Some((folder, r)) => {
+                            read = folder;
+                            (r.lo, r.hi, r.complete, r.ours)
+                        }
                         None => {
                             unranged.push(format!("{} dev {d}", p.display()));
                             continue;
@@ -1116,9 +1135,10 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
                 Some((side, dist)) => {
                     ranged = true;
                     outliers.push(format!(
-                        "{} ino={i} is {dist} {side} every stock directory on dev {d} \
+                        "{} ino={i} is {dist} {side} every stock directory under {} \
                          ({lo}..{hi}), so one filtered find returns it alone",
-                        p.display()
+                        p.display(),
+                        read.display()
                     ));
                 }
             }
@@ -2030,8 +2050,27 @@ fn check_no_foreign_rom_mount() -> Check {
         return unmeasured(N_FOREIGN_MOUNT, "cannot read /proc/self/mountinfo".into())
             .meaning("Could not read the mount table, so whether anything foreign is mounted over the ROM is unknown.");
     };
-    let hits = crate::absorb::foreign_rom_mounts(&crate::absorb::parse_mountinfo_bytes(&mi));
-    if hits.is_empty() {
+    foreign_mount_row(&crate::absorb::parse_mountinfo_bytes(&mi))
+}
+
+fn foreign_mount_row(rows: &[crate::absorb::MountRow]) -> Check {
+    let hits = crate::absorb::foreign_rom_mounts(rows);
+    let stock: Vec<String> = rows
+        .iter()
+        .filter(|r| crate::absorb::rom_over_rom(r, rows))
+        .map(|r| format!("{} (root={}, dev={})", r.target.display(), r.root, r.dev))
+        .collect();
+    if hits.is_empty() && !stock.is_empty() {
+        chk(
+            N_FOREIGN_MOUNT,
+            Verdict::Note,
+            format!("{} ROM file(s) mounted over other ROM files: {}", stock.len(), stock.join(", ")),
+        )
+        .meaning(
+            "Some phones do this themselves at boot, to pick the files for a region. NoMount did \
+             not make these mounts and they carry no module's files.",
+        )
+    } else if hits.is_empty() {
         pass(N_FOREIGN_MOUNT, "no non-/data/adb bind or image mounted over a ROM partition".into())
             .meaning("Nothing outside the module system is mounted over a read-only ROM partition.")
     } else {
@@ -2066,16 +2105,6 @@ fn check_engine() -> Vec<Check> {
     rows
 }
 
-/// `a` older than `b`, both dotted numbers. `None` when either is not one.
-fn build_older(a: &str, b: &str) -> Option<bool> {
-    let parts = |s: &str| s.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
-    let (mut a, mut b) = (parts(a)?, parts(b)?);
-    let n = a.len().max(b.len());
-    a.resize(n, 0);
-    b.resize(n, 0);
-    Some(a < b)
-}
-
 /// A boot loads this Suite's module unless none fits the kernel or the user placed their own,
 /// so an older one is a finding as much as an older kernel engine. `None` when the builds cannot be compared, which is not a finding.
 ///
@@ -2090,7 +2119,7 @@ fn engine_build_row(
     let want = want?;
     // An engine that sends no build predates the build number.
     let older = match build {
-        Some(b) => build_older(b, want)?,
+        Some(b) => crate::nm::build_older(b, want)?,
         None => true,
     };
     let have = build.unwrap_or("unnumbered");
@@ -2214,9 +2243,12 @@ fn check_xattr_agrees_when_hidden(
             .meaning("None of the injected files could be opened even as root, so the question this check asks could not be put.");
     }
 
+    let stock = replaced_files();
+    use std::os::unix::fs::PermissionsExt;
+    let no_app_may = |p: &Path| p.metadata().is_ok_and(|m| m.permissions().mode() & 0o004 == 0);
     let counts = probe_as_uid(appid, || {
         let (mut leaked, mut inverse, mut denied) = (0u32, 0u32, 0u32);
-        let (mut other, mut served_ours) = (0u32, 0u32);
+        let (mut other, mut served_ours, mut twin, mut stock_view) = (0u32, 0u32, 0u32, 0u32);
         let mut same = [0u32; 3];
         for (i, (p, root_view)) in files.iter().enumerate() {
             let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else {
@@ -2240,23 +2272,29 @@ fn check_xattr_agrees_when_hidden(
                     if xattr_answered {
                         leaked += 1;
                     }
-                } else {
+                } else if !no_app_may(p) {
                     other += 1;
                 }
             } else if !xattr_answered {
                 inverse += 1;
             } else if theirs.is_none() {
                 other += 1;
-            } else if !public.contains(*p) && theirs == *root_view {
+            } else if public.contains(*p) {
+                // Meant to be seen.
+            } else if theirs != *root_view {
+                stock_view += 1;
+            } else if stock.as_ref().and_then(|m| m.get(*p)) == Some(&true) {
+                twin += 1;
+            } else {
                 if let Some(slot) = same.get_mut(served_ours as usize) {
                     *slot = i as u32 + 1;
                 }
                 served_ours += 1;
             }
         }
-        [leaked, inverse, denied, other, served_ours, same[0], same[1], same[2]]
+        [leaked, inverse, denied, other, served_ours, twin, stock_view, same[0], same[1], same[2]]
     });
-    let [leaked, inverse, denied, other, served_ours, s0, s1, s2] = match counts {
+    let [leaked, inverse, denied, other, served_ours, twin, stock_view, s0, s1, s2] = match counts {
         Ok(c) => c,
         Err(e) => return e.into_check(NAME),
     };
@@ -2266,14 +2304,33 @@ fn check_xattr_agrees_when_hidden(
         .map(|(p, _)| p.display().to_string())
         .collect();
     let who = hidden_uid_label(appid, crate::blocklist::redact_hide_list());
-    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours], &same)
+    let replaced = stock.map(|_| [twin, stock_view]);
+    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours], replaced, &same)
+}
+
+/// Which live rules replace a ROM file. None when the engine cannot say.
+fn replaced_files() -> Option<std::collections::HashMap<PathBuf, bool>> {
+    // The oldest engine known to send the flag. Without it every rule would read as an added file.
+    const STOCK_FLAG_WIRE: u32 = 26;
+    let nm = Nm::new();
+    nm.version().is_ok_and(|v| v >= STOCK_FLAG_WIRE).then(|| nm.stock_rules()).flatten()
 }
 
 /// `n` = [leaked, inverse, denied, other, served_ours]: hidden files that answered xattr,
 /// opened files that refused it, files hidden (ENOENT), files that failed some other way,
 /// and files that opened with root's bytes on a non-public rule.
-fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check {
+///
+/// `replaced` = [same bytes as root, other bytes], for files that replace a ROM file. The first
+/// are then not in served_ours. None: the engine did not say which files those are.
+fn xattr_verdict(
+    who: &str,
+    files: usize,
+    n: [u32; 5],
+    replaced: Option<[u32; 2]>,
+    same: &[String],
+) -> Check {
     let [leaked, inverse, denied, other, served_ours] = n;
+    let [twin, stock_view] = replaced.unwrap_or_default();
     const NAME: &str = N_XATTR_HIDDEN;
     if leaked > 0 {
         return fail(
@@ -2309,14 +2366,22 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
              xattr, which is the same disagreement with the signs swapped, and a stock file \
              never behaves that way. The two surfaces have to agree in both directions.",
         )
-        .owner("the kernel engine");
+        .owner("the kernel engine")
+        .kind("xattr-refused");
     }
-    if denied == 0 && other == 0 && served_ours == 0 {
+    // The engine decides by app and rule, never by file: one file it kept from this app shows
+    // that a replaced file reading the same as root's is the ROM's own content.
+    let reached = denied > 0 || (replaced.is_some() && stock_view > 0);
+    let unchanged = match twin {
+        0 => String::new(),
+        n => format!("; {n} are the same as the ROM's own"),
+    };
+    if denied == 0 && other == 0 && served_ours == 0 && (twin == 0 || reached) {
         return na(
             NAME,
             format!(
                 "{who}: all {files} injected file(s) opened for the app as the stock file, or \
-                 are public - nothing is hidden from it to compare"
+                 are public - nothing is hidden from it to compare{unchanged}"
             ),
         )
         .meaning(
@@ -2333,8 +2398,24 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
     } else {
         format!(" ({})", same.join(", "))
     };
+    if !reached && other == 0 && served_ours == 0 && twin == 1 {
+        return chk(
+            NAME,
+            Verdict::Note,
+            format!(
+                "{who}: 1 of {files} injected file(s) could be compared, and it is the same as \
+                 the ROM's own"
+            ),
+        )
+        .meaning(
+            "A module replaces one ROM file with an identical copy, for example a hosts file \
+             without entries yet. The app you hid reads the same content either way, so this \
+             check cannot tell more. Nothing to fix.",
+        );
+    }
     // One such file can be an unedited hosts file; more than one is worth a look.
-    if denied == 0 && served_ours < 2 {
+    let too_few = if replaced.is_some() { served_ours == 0 && twin < 2 } else { served_ours < 2 };
+    if !reached && too_few {
         return unmeasured(
             NAME,
             format!(
@@ -2349,6 +2430,8 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
              the module's copy is identical to stock. Not tested.",
         );
     }
+    let kind = if served_ours > 0 { "added-file" } else { "same-content" };
+    let served_ours = if reached { served_ours } else { served_ours + twin };
     if served_ours > 0 {
         return soft(
             NAME,
@@ -2364,12 +2447,13 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
              when the module's copy is identical to stock (a hosts file not yet edited, a \
              folder copied whole). If the module changed them, hiding is not applying to them.",
         )
-        .owner("the module, or the kernel engine");
+        .owner("the module, or the kernel engine")
+        .kind(kind);
     }
     pass(
         NAME,
         format!(
-            "{who}: {denied} of {files} injected file(s) were hidden, and none of them answered xattr either"
+            "{who}: {denied} of {files} injected file(s) were hidden, and none of them answered xattr either{unchanged}"
         ),
     )
     .meaning("Every file hidden from an app you hid stayed hidden on the xattr surface too.")
@@ -2455,7 +2539,6 @@ pub fn device_checks() -> (Vec<Check>, Option<usize>, Option<usize>) {
             ),
         );
     }
-    apply_accepted(&mut checks, &accepted_rows(fs::read_to_string(ACCEPTED_PATH).ok().as_deref()));
     (checks, Some(targets.len()), Some(parents.len()))
 }
 
@@ -2467,7 +2550,7 @@ pub(crate) const ACCEPTED_PATH: &str = "/data/adb/nomount/accepted.list";
 /// Silence has to be ASKED for. A read that failed must never produce it, which is the same
 /// rule the fail-open reads in ghost.rs and blocklist.rs follow: not being able to tell is
 /// not permission.
-fn accepted_rows(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn accepted_rows(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or_default()
         .lines()
         .map(|l| l.split('#').next().unwrap_or_default().trim())
@@ -2488,21 +2571,45 @@ fn accepted_rows(raw: Option<&str>) -> Vec<String> {
 /// Deliberately only Warn. An Unmeasured row cannot be accepted away, because "I know" is
 /// not something you can say about a thing that was never measured, and Fail/Reboot are
 /// about the Suite being broken rather than visible.
-fn apply_accepted(checks: &mut Vec<Check>, accepted: &[String]) {
-    if accepted.is_empty() {
-        return;
+///
+/// Returns the rows taken out. `all_ran`: every row was looked for, so a line that names none
+/// of them can be reported.
+pub(crate) fn apply_accepted(
+    checks: &mut Vec<Check>,
+    accepted: &[String],
+    all_ran: bool,
+) -> Vec<Check> {
+    let names = |c: &Check, a: &String| *a == c.id || *a == c.name;
+    let (rows, kept): (Vec<Check>, Vec<Check>) = std::mem::take(checks)
+        .into_iter()
+        .partition(|c| c.verdict == Verdict::Warn && accepted.iter().any(|a| names(c, a)));
+    *checks = kept;
+    // A row that was not measured this time says nothing about its line.
+    let untested = |a: &String| {
+        checks.iter().any(|c| c.verdict == Verdict::Unmeasured && (names(c, a) || a.starts_with(&c.id)))
+    };
+    let unused: Vec<&str> = accepted
+        .iter()
+        .filter(|a| !rows.iter().any(|c| names(c, a)) && !untested(a))
+        .map(String::as_str)
+        .collect();
+    if all_ran && !unused.is_empty() {
+        checks.push(
+            chk(
+                "accepted line without a warning",
+                Verdict::Note,
+                format!("{} line(s) in {ACCEPTED_PATH}: {}", unused.len(), unused.join(", ")),
+            )
+            .meaning(
+                "These lines match no warning now. Either the problem is gone, or the line is \
+                 misspelled. Only warnings can be accepted.",
+            ),
+        );
     }
-    let mut taken: Vec<String> = Vec::new();
-    checks.retain(|c| {
-        let hit = c.verdict == Verdict::Warn && accepted.iter().any(|a| a == &c.id || a == &c.name);
-        if hit {
-            taken.push(format!("{} ({})", c.name, c.evidence));
-        }
-        !hit
-    });
-    if taken.is_empty() {
-        return;
+    if rows.is_empty() {
+        return rows;
     }
+    let taken: Vec<String> = rows.iter().map(|c| format!("{} ({})", c.name, c.evidence)).collect();
     // One line, and it is not optional. Dropping a row the audit MEASURED without saying so
     // is the false-clean bug this whole ladder exists to prevent -- the report would name no
     // oracle and read clean while one was live. Accepting a trade is the owner's to make;
@@ -2515,10 +2622,11 @@ fn apply_accepted(checks: &mut Vec<Check>, accepted: &[String]) {
         )
         .meaning(
             "These were measured and are still true; you have marked them as trades you \
-             have chosen, so they are kept out of the findings. Remove a line from that \
-             file to hear about one again.",
+             have chosen, so they are kept out of the findings. `nomount accept --undo` with \
+             the row's id brings one back.",
         ),
     );
+    rows
 }
 
 #[cfg(test)]
@@ -2809,6 +2917,7 @@ mod tests {
         }
         assert!(row(false, Some("1.36.14"), None).is_none(), "no stamp, nothing to compare");
         assert!(row(false, Some("dev"), Some("1.36.15")).is_none());
+        use crate::nm::build_older;
         assert_eq!(build_older("1.36.9", "1.36.15"), Some(true), "numbers, not text");
         assert_eq!(build_older("1.36", "1.36.0"), Some(false));
     }
@@ -2887,6 +2996,7 @@ mod tests {
         let row = unmeasured(N_RULE_DUMP, "1 line(s) ... could not be read".into());
         assert!(!crate::check::Tally::of(std::slice::from_ref(&row)).complete());
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -2941,7 +3051,7 @@ mod tests {
         // permission to go quiet -- that is the bug this audit opened with.
         assert!(accepted_rows(None).is_empty());
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(None));
+        apply_accepted(&mut v, &accepted_rows(None), false);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].verdict.tag(), "WARN", "silence must be asked for");
 
@@ -2953,7 +3063,7 @@ mod tests {
             mk_unmeasured(),
             pass(N_INODE_BAND, "every injected inode shares a bucket".into()),
         ];
-        apply_accepted(&mut v, &acc);
+        apply_accepted(&mut v, &acc, false);
         assert!(
             !v.iter().any(|c| c.id == id),
             "the accepted row must not stay in the findings"
@@ -2969,16 +3079,16 @@ mod tests {
         assert!(v.iter().any(|c| c.verdict.tag() == "PASS"));
         let u_id = mk_unmeasured().id;
         let mut only_u = vec![mk_unmeasured()];
-        apply_accepted(&mut only_u, &accepted_rows(Some(&format!("{u_id}\n"))));
+        apply_accepted(&mut only_u, &accepted_rows(Some(&format!("{u_id}\n"))), false);
         assert_eq!(only_u.len(), 1, "no disclosure row, because nothing was accepted");
         assert_eq!(only_u[0].verdict.tag(), "UNMEASURED");
 
         // By display name too; an unknown name is inert and adds no Note.
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(Some(&format!("{N_SYNTH_DIR_INO}\n"))));
+        apply_accepted(&mut v, &accepted_rows(Some(&format!("{N_SYNTH_DIR_INO}\n"))), false);
         assert!(v.iter().any(|c| c.name == N_ACCEPTED));
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(Some("no-such-check\n")));
+        apply_accepted(&mut v, &accepted_rows(Some("no-such-check\n")), false);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].verdict.tag(), "WARN");
     }
@@ -3007,6 +3117,7 @@ mod tests {
         assert_eq!(by_design.verdict.tag(), "NOTE");
         assert_eq!(by_design.verdict.severity(), "info");
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -3126,12 +3237,42 @@ mod tests {
         let at_root = AncestorRange { lo: want.0, hi: want.1, complete: true, ours: 2 };
         let mut cache = HashMap::new();
         // arm64's parent is lib: Mms has nothing stock, the level above does.
-        assert_eq!(ancestor_stock_range(&lib, dev, &ours, &mut cache), Some(at_root));
+        assert_eq!(
+            ancestor_stock_range(&lib, dev, &ours, &mut cache),
+            Some((root.to_path_buf(), at_root))
+        );
         // lib's parent is Mms: the first ancestor tried already has the range.
-        assert_eq!(ancestor_stock_range(&mms, dev, &ours, &mut cache), Some(at_root));
+        assert_eq!(
+            ancestor_stock_range(&mms, dev, &ours, &mut cache),
+            Some((root.to_path_buf(), at_root))
+        );
         // An ancestor on another device ends the climb: that is where the mount stops.
         assert_eq!(ancestor_stock_range(&lib, dev + 1, &ours, &mut cache), None);
         assert_eq!(stock_range_on_dev(root, dev + 1, &ours, STOCK_SCAN_CAP), (None, true));
+    }
+
+    #[test]
+    fn an_odd_folder_number_names_the_folder_it_was_compared_under() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("fw");
+        fs::create_dir_all(root.join("Mms")).unwrap();
+        let mut made: Vec<PathBuf> = (0..4).map(|i| root.join(format!("s{i}"))).collect();
+        made.iter().for_each(|p| fs::create_dir(p).unwrap());
+        made.push(root.join("Mms"));
+        // The lowest number of all is ours, so it is outside the others' range on any filesystem.
+        let lowest = made.iter().min_by_key(|p| fs::metadata(p).unwrap().ino()).unwrap().clone();
+        let says = |ours: PathBuf| {
+            let c = check_synth_dir_ino(&[], &[ours]);
+            assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
+            let want = format!("below every stock directory under {} (", root.display());
+            assert!(c.evidence.contains(&want), "{}", c.evidence);
+        };
+        says(lowest.clone());
+        // Alone in its parent: the range comes from further up, and so does the name.
+        let parent = made.iter().find(|p| **p != lowest).unwrap();
+        fs::rename(&lowest, parent.join("lib")).unwrap();
+        says(parent.join("lib"));
     }
 
     #[test]
@@ -3183,23 +3324,86 @@ mod tests {
     #[test]
     fn a_measured_xattr_disagreement_is_reported_even_when_nothing_was_hidden() {
         let who = "uid 10384 (hidden)";
-        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0], &[]);
+        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0], None, &[]);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("3 of 40"), "{}", c.evidence);
 
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0], &[]).verdict.tag(), "PASS");
-        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0], &[]).verdict.tag(), "WARN");
-        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0], &[]).verdict.tag(), "FAIL");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0], None, &[]).verdict.tag(), "PASS");
+        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0], None, &[]).verdict.tag(), "WARN");
+        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0], None, &[]).verdict.tag(), "FAIL");
     }
 
     #[test]
     fn a_hidden_app_served_the_modules_bytes_is_not_a_pass() {
         let who = "uid 10384 (hidden)";
         let same = ["/system/etc/hosts".to_string()];
-        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2], &same);
+        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2], None, &same);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
         assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn the_phone_makers_own_file_mounts_are_a_note() {
+        let odm = "70 58 254:5 / /odm ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                   71 70 254:5 /overlay/prj_1/x.cnt /odm/firmware/x.cnt ro - erofs /dev/block/dm-5 ro,seclabel\n";
+        let row = |mi: &str| foreign_mount_row(&crate::absorb::parse_mountinfo(mi));
+        let c = row(odm);
+        assert_eq!(c.verdict, Verdict::Note, "{}", c.evidence);
+        assert!(c.evidence.contains("/odm/firmware/x.cnt"), "{}", c.evidence);
+        assert_eq!(row(odm.lines().next().unwrap()).verdict, Verdict::Pass);
+        let module = format!("{odm}73 58 8:9 /x /product/etc/y rw - ext4 /dev/block/sda9 rw,seclabel\n");
+        assert_eq!(row(&module).verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn unchanged_copies_of_rom_files_are_no_warning_once_hiding_is_shown_to_work() {
+        let v = |n, r| xattr_verdict("uid 10384 (hidden)", 40, n, Some(r), &[]);
+        // GT8 Pro: 19 unchanged copies beside files kept from the app, or seen as stock.
+        let c = v([0, 0, 5, 0, 0], [19, 0]);
+        assert_eq!(c.verdict.tag(), "PASS", "{}", c.evidence);
+        assert!(c.evidence.contains("19 are the same as the ROM's own"), "{}", c.evidence);
+        assert_eq!(v([0; 5], [19, 21]).verdict.tag(), "N/A");
+        // Nothing at all kept from the app: hiding may not work.
+        assert_eq!(v([0; 5], [2, 0]).verdict.tag(), "WARN");
+        // An added file the app can read, even one.
+        assert_eq!(v([0, 0, 0, 0, 1], [0, 0]).verdict.tag(), "WARN");
+        assert_eq!(v([0, 0, 5, 0, 1], [19, 21]).verdict.tag(), "WARN");
+    }
+
+    #[test]
+    fn accepting_one_kind_of_xattr_warning_leaves_the_others() {
+        let id = |n, r| xattr_verdict("uid 10384 (hidden)", 40, n, Some(r), &[]).id;
+        let ids = [id([0; 5], [2, 0]), id([0, 0, 5, 0, 1], [0, 0]), id([0, 3, 5, 0, 0], [0, 0])];
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2], "{ids:?}");
+        assert_eq!(id([0; 5], [2, 0]), id([0; 5], [9, 0]), "a count is no part of it");
+    }
+
+    #[test]
+    fn lines_that_match_no_warning_are_named() {
+        let warn = || soft(N_SYNTH_DIR_INO, "e".into(), "o");
+        let failed = || fail(N_ZERO_MOUNT, "e".into(), "o");
+        let acc = accepted_rows(Some("synthesized-dir-inode-range\nzero-mount-posture\ntypo\n"));
+        let mut v = vec![warn(), failed()];
+        let rows = apply_accepted(&mut v, &acc, true);
+        assert_eq!(rows.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["synthesized-dir-inode-range"]);
+        assert!(v.iter().any(|c| c.verdict == Verdict::Fail), "a FAIL cannot be accepted");
+        let unused = v.iter().find(|c| c.id == "accepted-line-without-a-warning").unwrap();
+        assert!(unused.evidence.ends_with("zero-mount-posture, typo"), "{}", unused.evidence);
+        let mut v = vec![unmeasured(N_SYNTH_DIR_INO, "e".into())];
+        apply_accepted(&mut v, &accepted_rows(Some("synthesized-dir-inode-range\n")), true);
+        assert_eq!(v.len(), 1, "not measured, so its line may still be right");
+        let mut v = vec![warn()];
+        apply_accepted(&mut v, &acc, false);
+        assert!(!v.iter().any(|c| c.id == "accepted-line-without-a-warning"), "only half the rows ran");
+    }
+
+    #[test]
+    fn one_unedited_hosts_file_is_a_note() {
+        let v = |n, r| xattr_verdict("uid 10384 (hidden)", 1, n, r, &[]);
+        assert_eq!(v([0; 5], Some([1, 0])).verdict.tag(), "NOTE");
+        assert_eq!(v([0, 0, 0, 1, 0], Some([1, 0])).verdict.tag(), "UNMEASURED", "one could not be opened");
+        assert_eq!(v([0, 0, 0, 0, 1], None).verdict.tag(), "UNMEASURED", "an engine that does not say");
     }
 
     #[test]
@@ -3237,12 +3441,12 @@ mod tests {
     #[test]
     fn nothing_hidden_from_the_app_reads_na_only_when_every_file_opened_as_stock() {
         let who = "uid 10384 (hidden)";
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0], &[]).verdict.tag(), "N/A");
-        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0], &[]);
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0], None, &[]).verdict.tag(), "N/A");
+        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0], None, &[]);
         assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
         assert!(c.evidence.contains("2 failed to open"), "{}", c.evidence);
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], &[]).verdict.tag(), "UNMEASURED");
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 2], &[]).verdict.tag(), "WARN");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], None, &[]).verdict.tag(), "UNMEASURED");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 2], None, &[]).verdict.tag(), "WARN");
     }
 
     #[test]
@@ -3269,8 +3473,9 @@ mod tests {
         let warn = soft(N_SYNTH_DIR_INO, "ino=89750657".into(), "a filtered find");
         let id = warn.id.clone();
         let mut v = vec![warn, pass(N_SURFACES, "none".into())];
-        apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))));
+        apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))), false);
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,

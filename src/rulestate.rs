@@ -72,6 +72,27 @@ pub fn write_keeping(
     }
 }
 
+/// Absorb put these rules on. A target the plan serves too keeps its row, now naming the file
+/// the engine holds; one without a row gets none, since a row says the plan serves it.
+pub fn replaced(by: &[(PathBuf, PathBuf)]) {
+    let mut now = read();
+    let before = now.clone();
+    adopt(&mut now, by);
+    if now == before {
+        return;
+    }
+    let keep: Vec<PathBuf> = now.keys().cloned().collect();
+    write_keeping(&[], &now, &keep);
+}
+
+fn adopt(now: &mut HashMap<PathBuf, String>, by: &[(PathBuf, PathBuf)]) {
+    for (t, s) in by {
+        if let (Some(row), Some(id)) = (now.get_mut(t), identity(s)) {
+            *row = id;
+        }
+    }
+}
+
 fn rows(
     served: &[(PathBuf, PathBuf)],
     previous: &HashMap<PathBuf, String>,
@@ -132,6 +153,20 @@ mod tests {
         fs::write(&other, b"v2").unwrap();
         fs::rename(&other, &src).unwrap();
         assert!(is_stale(&recorded, &target, &src));
+    }
+
+    #[test]
+    fn a_file_absorb_put_on_a_planned_target_is_not_stale() {
+        let d = tempdir();
+        let (base, newer) = (d.join("base"), d.join("newer"));
+        fs::write(&base, b"base").unwrap();
+        fs::write(&newer, b"newer").unwrap();
+        let t = PathBuf::from("/system/etc/x");
+        let mut rec = HashMap::from([(t.clone(), identity(&base).unwrap())]);
+        assert!(is_stale(&rec, &t, &newer));
+        adopt(&mut rec, &[(t.clone(), newer.clone()), ("/system/etc/y".into(), newer.clone())]);
+        assert!(!is_stale(&rec, &t, &newer));
+        assert_eq!(rec.len(), 1, "a target the plan does not serve gets no row");
     }
 
     #[test]
