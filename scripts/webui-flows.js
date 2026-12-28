@@ -65,7 +65,7 @@ class Node {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   closest() { return null; }
-  focus() {} select() {} blur() {} click() {} remove() {} scrollIntoView() {}
+  focus() {} select() {} blur() {} click() {} remove() {} scrollIntoView() {} scrollTo() {}
 }
 
 const JSONOF = (o) => JSON.stringify(o);

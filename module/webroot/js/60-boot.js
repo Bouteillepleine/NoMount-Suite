@@ -72,8 +72,9 @@
     $("ver").title = staged
       ? pv + " is installed but not live yet: its files are in modules_update and swap in on the next reboot. This page, and everything it reports, is still " + SUITE_VERSION + "."
       : "Suite " + SUITE_VERSION + " · " + engFull + ". Two independent numbers: the engine runs in the kernel, the Suite is this module.";
-    $("footver").textContent = "Suite " + suiteId + prof + " · " + engFull +
+    const foot = "Suite " + suiteId + prof + " · " + engFull +
       (staged ? " · " + pv + " staged, reboot to activate" : "");
+    document.querySelectorAll(".footver").forEach(function (f) { f.textContent = foot; });
   }
   async function refreshPass() {
     RULES = null;
@@ -116,7 +117,7 @@
   }
 
   const ACTIONS = {
-    showTab: (el, ev, arg) => showTab(arg, el),
+    showTab: (el, ev, arg) => showTab(arg, el, true),
     chooseApps: () => {
       showTab("hiding", $("nb-hiding"));
       expandCard("cardPerUID");
@@ -236,6 +237,7 @@
     let t = null;
     try { t = sessionStorage.getItem("nm_tab"); } catch (e) {}
     if (t && document.getElementById("tab-" + t)) showTab(t, document.getElementById("nb-" + t));
+    tabRest();
   })();
   syncNavSeg();
   movePill(false);
