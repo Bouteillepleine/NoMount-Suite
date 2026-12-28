@@ -1378,20 +1378,12 @@ fn mount_owner(source: &Path) -> Option<String> {
     crate::absorb::module_dir_of(source)?.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
-/// An app's own file that this engine leaves mounted on purpose.
-fn app_file_left(s: &crate::absorb::Surveyed, app_files_stay: bool) -> bool {
-    app_files_stay && s.source.starts_with("/data/adb") && crate::absorb::is_app_apk(&s.target)
-}
-
-const APP_FILE_WHY: &str = "an app's own file, which NoMount takes over only with engine 1.36.18 or newer";
-
 /// Which row a mount belongs to and why it is still there.
 fn mount_reason(
     s: &crate::absorb::Surveyed,
     takeover_off: bool,
-    app_files_stay: bool,
 ) -> (Level, &'static str, String) {
-    use crate::absorb::{Declined, Disposition};
+    use crate::absorb::{Declined, Disposition, APP_MOUNT_LEFT};
     let my = |p: &Path| crate::absorb::on_my_partition(p);
     let not_absorbed = |why: String| (Level::Warn, NOT_ABSORBED, why);
     match &s.disposition {
@@ -1413,7 +1405,7 @@ fn mount_reason(
                     .to_string(),
             },
         ),
-        _ if app_file_left(s, app_files_stay) => (Level::Info, LEFT, APP_FILE_WHY.to_string()),
+        Disposition::Leaking(APP_MOUNT_LEFT) => (Level::Info, LEFT, APP_MOUNT_LEFT.to_string()),
         _ if takeover_off && s.source.starts_with("/data/adb") => (
             Level::Info,
             LEFT,
@@ -1478,12 +1470,11 @@ fn taken_by_absorb(s: &crate::absorb::Surveyed) -> bool {
 fn mount_findings(
     surveyed: &[crate::absorb::Surveyed],
     takeover_off: bool,
-    app_files_stay: bool,
 ) -> Vec<Finding> {
-    let mut rows: BTreeMap<(&str, Option<String>), (Level, BTreeMap<String, Vec<String>>)> =
-        BTreeMap::new();
+    type Whys = BTreeMap<String, Vec<String>>;
+    let mut rows: BTreeMap<(&str, Option<String>), (Level, Whys)> = BTreeMap::new();
     for s in surveyed {
-        let (level, check, why) = mount_reason(s, takeover_off, app_files_stay);
+        let (level, check, why) = mount_reason(s, takeover_off);
         let owner = mount_owner(&s.source);
         let at = match owner {
             Some(_) => s.target.display().to_string(),
@@ -1521,28 +1512,34 @@ fn mount_findings(
 fn elsewhere_findings(
     elsewhere: &[crate::absorb::Elsewhere],
     takeover_off: bool,
-    app_files_stay: bool,
 ) -> Vec<Finding> {
-    let mut rows: BTreeMap<(bool, Option<String>), (Vec<String>, Vec<String>)> = BTreeMap::new();
+    use crate::absorb::{Disposition, APP_MOUNT_LEFT};
+    const OFF: &str = "taking over other modules' mounts is off";
+    type Lists = [Vec<String>; 2];
+    // Keyed by why it is left alone, None when it is not.
+    let mut rows: BTreeMap<(Option<&str>, Option<String>), Lists> = BTreeMap::new();
     for e in elsewhere {
         let m = &e.mount;
-        let left = app_file_left(m, app_files_stay)
-            || (takeover_off && m.source.starts_with("/data/adb"));
-        let (at, seen) = rows.entry((left, mount_owner(&m.source))).or_default();
+        let left = match m.disposition {
+            Disposition::Leaking(APP_MOUNT_LEFT) => Some(APP_MOUNT_LEFT),
+            _ if takeover_off && m.source.starts_with("/data/adb") => Some(OFF),
+            _ => None,
+        };
+        let [at, seen] = rows.entry((left, mount_owner(&m.source))).or_default();
         at.push(format!("{} (from {})", m.target.display(), m.source.display()));
         if !seen.contains(&e.seen_in) {
             seen.push(e.seen_in.clone());
         }
     }
     rows.into_iter()
-        .map(|((left, owner), (mut at, seen))| {
+        .map(|((left, owner), [mut at, seen])| {
             at.sort();
+            let why = left.unwrap_or("NoMount cannot take over what it cannot see");
             Finding {
-                level: if left { Level::Info } else { Level::Warn },
+                level: if left.is_some() { Level::Info } else { Level::Warn },
                 check: ELSEWHERE,
                 detail: format!(
-                    "{} put {} mount(s) into {} but not here, so NoMount cannot take over what \
-                     it cannot see. Apps can see them: {}.",
+                    "{} put {} mount(s) into {} but not here, and apps can see them. {}: {why}.",
                     owner.as_deref().unwrap_or("Something outside your modules"),
                     at.len(),
                     seen.join(", "),
@@ -2797,14 +2794,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
         });
     }
     let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
-    let app_files_stay = crate::audit::app_files_stay_mounted();
     let surveyed = surveyed.unwrap_or_default();
     let takeable: Vec<Option<String>> = surveyed
         .iter()
-        .filter(|s| mount_reason(s, takeover_off, app_files_stay).1 == NOT_ABSORBED && taken_by_absorb(s))
+        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s))
         .map(|s| mount_owner(&s.source))
         .collect();
-    f.extend(mount_findings(&surveyed, takeover_off, app_files_stay));
+    f.extend(mount_findings(&surveyed, takeover_off));
 
     let elsewhere = match crate::absorb::survey_elsewhere() {
         Ok(v) => v,
@@ -2821,7 +2817,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
             Vec::new()
         }
     };
-    f.extend(elsewhere_findings(&elsewhere, takeover_off, app_files_stay));
+    f.extend(elsewhere_findings(&elsewhere, takeover_off));
 
     let mut holes: Vec<(&str, Vec<&Path>)> = holes.into_iter().collect();
     holes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
@@ -3932,7 +3928,7 @@ uid=10123
             .collect();
         v.push(on("/system/etc/a", "other", Disposition::Redundant));
         v.push(on("/system/etc/b", "tzroller", Disposition::Absorb));
-        let f = mount_findings(&v, false, false);
+        let f = mount_findings(&v, false);
         let rows: Vec<(&str, Option<&str>)> = f.iter().map(|x| (x.check, x.owner.as_deref())).collect();
         assert_eq!(rows, [(CANNOT_TAKE, Some("tzroller")), (NOT_ABSORBED, Some("other")), (NOT_ABSORBED, Some("tzroller"))]);
         let d = &f[0].detail;
@@ -3942,23 +3938,26 @@ uid=10123
 
     #[test]
     fn an_app_file_an_older_engine_leaves_mounted_is_a_note() {
-        use crate::absorb::Disposition;
+        use crate::absorb::{Disposition, APP_MOUNT_LEFT};
         let apk = "/data/app/~~a==/com.yt-b==/base.apk";
-        let v = [on(apk, "rvx", Disposition::Absorb), on("/system/etc/a", "rvx", Disposition::Absorb)];
-        let f = mount_findings(&v, false, true);
-        assert_eq!(f.iter().map(|x| (x.check, verdict_of(&x.level))).collect::<Vec<_>>(),
-            [(LEFT, Verdict::Note), (NOT_ABSORBED, Verdict::Warn)]);
-        assert!(f[0].detail.contains("1.36.18") && f[0].detail.contains(apk), "{}", f[0].detail);
-        assert!(!f[1].detail.contains(apk));
-        assert_eq!(mount_findings(&v, false, false).len(), 1, "a newer engine takes both");
-        let listed = Disposition::Declined(crate::absorb::Declined::Listed("rules.list"));
-        let why = mount_reason(&on(apk, "rvx", listed), false, true).2;
-        assert!(why.starts_with("listed in rules.list"), "the user's own line comes first: {why}");
-        let there = |stay| {
-            let e = crate::absorb::Elsewhere { seen_in: "zygote64 (pid 7)".into(), pid: "7".into(), mount: on(apk, "rvx", Disposition::Absorb) };
-            verdict_of(&elsewhere_findings(&[e], false, stay)[0].level)
+        let app = |old: bool| {
+            on(apk, "rvx", if old { Disposition::Leaking(APP_MOUNT_LEFT) } else { Disposition::Absorb })
         };
-        assert_eq!((there(true), there(false)), (Verdict::Note, Verdict::Warn));
+        let f = mount_findings(&[app(true), on("/system/etc/a", "rvx", Disposition::Absorb)], true);
+        assert_eq!(f.len(), 1, "two reasons, one row");
+        assert!(f[0].detail.contains(APP_MOUNT_LEFT), "takeover off is not why: {}", f[0].detail);
+        let rows = |old| {
+            let f = mount_findings(&[app(old), on("/system/etc/a", "rvx", Disposition::Absorb)], false);
+            f.iter().map(|x| (x.check, verdict_of(&x.level), x.detail.contains(apk))).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(true), [(LEFT, Verdict::Note, true), (NOT_ABSORBED, Verdict::Warn, false)]);
+        assert_eq!(rows(false), [(NOT_ABSORBED, Verdict::Warn, true)], "a newer engine takes both");
+        let there = |old| {
+            let e = crate::absorb::Elsewhere { seen_in: "zygote64 (pid 7)".into(), pid: "7".into(), mount: app(old) };
+            let f = elsewhere_findings(&[e], false).remove(0);
+            (verdict_of(&f.level), f.detail.contains(APP_MOUNT_LEFT))
+        };
+        assert_eq!((there(true), there(false)), ((Verdict::Note, true), (Verdict::Warn, false)));
     }
 
     #[test]
