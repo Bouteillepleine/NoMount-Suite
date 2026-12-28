@@ -82,7 +82,7 @@ jobs:
           sudo apt-get install -y shellcheck >/dev/null 2>&1 || true
           shellcheck -x -s sh -S info -f gcc module/*.sh
           shellcheck -s bash -S info -f gcc scripts/package.sh scripts/gate-sweep.sh
-          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh
+          shellcheck -s sh -S info -f gcc hookless/*.sh scripts/ci-apt.sh scripts/engine-label-gate.sh scripts/engine-label-bump.sh scripts/update-notes.sh
 
       - name: Workflow lint and release wiring
         run: |
@@ -104,8 +104,14 @@ jobs:
       - name: Showing a hidden app until the reboot
         run: bash tests/hide-pause.sh
 
+      - name: The install log, and what a boot without an engine tells the user
+        run: bash tests/install-log.sh
+
       - name: Turning a module off after a bootloop
         run: bash tests/bootloop.sh
+
+      - name: Installing, booting and removing the zip
+        run: bash tests/install-boot.sh
 
       - name: Overlay layout check against shifted layouts
         run: sh tests/ovl-layout-check.sh
@@ -129,10 +135,15 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/busybox" "$BB_URL"
           echo "$BB_SHA256  $RUNNER_TEMP/busybox" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/busybox"
+          bash tests/install-log.sh "$RUNNER_TEMP/busybox"
           sh tests/busybox-pass.sh "$RUNNER_TEMP/busybox"
+          bash tests/install-boot.sh "" "$RUNNER_TEMP/busybox"
 
       - name: Packaging gates
         run: sh tests/package-gates.sh
+
+      - name: Text of the update window
+        run: sh tests/update-notes.sh
 
       - name: Engine config-gate sweep
         run: bash scripts/gate-sweep.sh
@@ -845,6 +856,16 @@ jobs:
         with:
           path: release/release
           key: smoke-zip-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # A refused save is only a warning, and "Re-run failed jobs" skips a job that passed.
+      - name: Check that the test zip was saved
+        if: ${{ !inputs.release }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release/release
+          key: smoke-zip-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
 
   # Every shipped engine module, loaded as a phone loads it - ko-loader, on Google's own GKI
   # build of its KMI - and then driven like the built-in engine in hookless-matrix's smoke

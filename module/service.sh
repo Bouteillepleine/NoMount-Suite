@@ -105,13 +105,12 @@ unset _soft _parked _ssc _ssc_base
 sleep 10
 
 if [ "$_hookran" = 0 ]; then
-    _mmo=$(nm_metamodule_holder)
-    if [ -n "$_mmo" ]; then
-        nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too. Another metamodule ($_mmo) holds the metamodule slot, so the manager never calls NoMount's metamount.sh: remove it, or reinstall NoMount."
+    _nec=$(nm_no_entry_cause)
+    if [ "$_nec" != support ]; then
+        nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too. $(nm_no_entry_note "$_nec")"
     else
         nmlog "⛔ the mount pass never ran this boot - nothing was injected, and the post-boot reload, absorb and whiteouts are skipped too: serving after zygote has preloaded the stock files is itself something an app can see. On KernelSU this means the manager has no metamodule support (metamount.sh is never invoked); on Magisk it means post-fs-data.sh did not run."
     fi
-    unset _mmo
 fi
 [ "$_hookran" = 0 ] && nm_incident_no_entry
 
@@ -197,10 +196,14 @@ nm_svc_card() {
             ok|ok:*|unchecked*|"") _consbad=0 ;;
             *) _consbad=1 ;;
         esac
-        if [ "${_hookran:-1}" = 0 ] || [ "$_armed" = 0 ]; then
+        if [ "${_nec:-}" = folk ]; then
+            _health="⛔ FinaSU did not call NoMount - set Folk Mount to Automatic, then reboot"
+        elif [ "${_nec:-}" = engine ]; then
+            _health=$(nm_engine_card)
+        elif [ "${_hookran:-1}" = 0 ] || [ "$_armed" = 0 ]; then
             _health="⛔ mount pass never ran - see the WebUI"
         elif [ "$(_health_get engine)" = "down" ] && nm_lkm_zip; then
-            _health="⛔ engine module did not load on this kernel - see the WebUI"
+            _health=$(nm_engine_card)
         elif [ "$(_health_get engine)" = "down" ]; then
             _health="⛔ your kernel has no NoMount driver - flash a NoMount kernel, then reboot"
         elif [ "${_rl_rc:-0}" -eq 3 ]; then
@@ -260,7 +263,7 @@ nm_svc_card() {
             _mul=""
         fi
         if [ "${_hookran:-1}" = 0 ] || [ "$_armed" = 0 ] || [ "$(_health_get engine)" = "down" ]; then _mark="⛔"
-        elif [ "$_health" = healthy ] && [ "${_nmlrc:-0}" -eq 0 ] && [ "${_rules:-0}" -gt 0 ] 2>/dev/null; then _mark="✅"
+        elif [ "${_health%%,*}" = healthy ] && [ "${_nmlrc:-0}" -eq 0 ] && [ "${_rules:-0}" -gt 0 ] 2>/dev/null; then _mark="✅"
         else _mark="ℹ️"; _health=${_health#ℹ️ }; fi
         [ "${_wo:-0}" -gt 0 ] 2>/dev/null && _wof=" · $_wo hidden" || _wof=""
         if [ "${_nmlrc:-0}" -ne 0 ]; then

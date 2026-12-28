@@ -2694,9 +2694,31 @@ mod tests {
                  falls back at once instead of waiting out its timeout",
             ),
             (
+                "run: bash tests/install-log.sh",
+                "the install log on supported and unsupported kernels, and what a boot without \
+                 an engine or a mount pass tells the user, FinaSU included",
+            ),
+            (
+                "bash tests/install-log.sh \"$RUNNER_TEMP/busybox\"",
+                "the same under the busybox a root manager runs them with",
+            ),
+            (
                 "run: sh tests/guard-reset.sh",
                 "the bootloop guard across simulated boots: a late-pass panic still parks the \
                  Suite, two quick reboots do not",
+            ),
+            (
+                "run: bash tests/install-boot.sh",
+                "the packaged zip on a throwaway phone: the installer, a KernelSU and a \
+                 Magisk boot, the action button and the uninstaller",
+            ),
+            (
+                "bash tests/install-boot.sh \"\" \"$RUNNER_TEMP/busybox\"",
+                "the same under the busybox a root manager runs them with",
+            ),
+            (
+                "run: sh tests/update-notes.sh",
+                "the text of a manager's update window: the last three versions, no hashes",
             ),
             (
                 "run: node scripts/webui-loadorder.js",

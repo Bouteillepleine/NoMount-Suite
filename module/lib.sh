@@ -185,15 +185,20 @@ nm_stage() {
     unset _st_cur _st_b _st_s
 }
 
+# The last stage of the boot before this one, whether or not this one wrote its own yet.
+nm_stage_last() {
+    _sl_boot=""; _sl_stage=""
+    [ -f "$NMDIR/stage" ] && read -r _sl_boot _sl_stage < "$NMDIR/stage"
+    if [ "$_sl_boot" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
+        _sl_boot=""; _sl_stage=""
+        [ -f "$NMDIR/stage.prev" ] && read -r _sl_boot _sl_stage < "$NMDIR/stage.prev"
+    fi
+}
+
 # Called once per boot when the guard counts it: the previous boot's last stage and why
 # the device restarted, capped at five lines, so a park shows a pattern rather than a count.
 nm_stage_history() {
-    _sh_boot=""; _sh_stage=""
-    [ -f "$NMDIR/stage" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage"
-    if [ "$_sh_boot" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
-        _sh_boot=""; _sh_stage=""
-        [ -f "$NMDIR/stage.prev" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage.prev"
-    fi
+    nm_stage_last
     _sh_panic=no
     grep -qsE 'Kernel panic|Internal error|BUG:|watchdog' /sys/fs/pstore/console-ramoops* \
         /sys/fs/pstore/dmesg-ramoops* 2>/dev/null && _sh_panic=yes
@@ -201,9 +206,9 @@ nm_stage_history() {
     [ -n "$_sh_why" ] || cat "$NM_BOOT_ID" > "$NMDIR/.history_reason" 2>/dev/null
     {
         tail -n 4 "$NMDIR/guard.history" 2>/dev/null
-        echo "boot $1: the boot before reached ${_sh_stage:-no recorded stage}; bootreason=${_sh_why:-?}; kernel panic in pstore: $_sh_panic"
+        echo "boot $1: the boot before reached ${_sl_stage:-no recorded stage}; bootreason=${_sh_why:-?}; kernel panic in pstore: $_sh_panic"
     } > "$NMDIR/guard.history.nm$$" 2>/dev/null && mv -f "$NMDIR/guard.history.nm$$" "$NMDIR/guard.history"
-    unset _sh_boot _sh_stage _sh_panic _sh_why
+    unset _sl_boot _sl_stage _sh_panic _sh_why
 }
 
 # The OP11 sets ro.boot.bootreason only after post-fs-data, so this boot's history line
@@ -363,6 +368,47 @@ nm_lkm_save_guards() {
     unset _lg
 }
 
+# FinaSU leaves the modules to a metamodule that has bin/nm, so the link is there only while
+# our engine can run: without one, FinaSU's own NoMount has to be free to take over.
+nm_fina_link() {
+    if [ "$1" = on ]; then
+        [ -x "$NM_BIN" ] && [ ! -e "$MODDIR/bin/nm" ] && ln -sf "${NM_BIN#"$MODDIR/bin/"}" "$MODDIR/bin/nm" 2>/dev/null
+    elif [ -L "$MODDIR/bin/nm" ]; then
+        rm -f "$MODDIR/bin/nm" && [ -f "$NM_FOLK/mount_mode" ] &&
+            nmlog "the Suite has no engine for this kernel: FinaSU may serve the modules with its own"
+    fi
+    return 0
+}
+
+# Why no engine answers this boot, in .lkm.why as "<boot id> <word>": builtin (another NoMount
+# in the kernel), pruned (reinstall the zip), generation (update the Suite), nomodule (the zip
+# has none for this kernel) or refused (it has one and the kernel took none).
+nm_engine_why() {
+    _eb=""; _ew=""
+    [ -f "$NMDIR/.lkm.why" ] && read -r _eb _ew < "$NMDIR/.lkm.why"
+    [ -n "$_eb" ] && [ "$_eb" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] && echo "$_ew"
+    unset _eb _ew
+}
+
+nm_engine_fix() {
+    case "$1" in
+        builtin) echo "use a kernel without the other NoMount" ;;
+        pruned) echo "reinstall the Suite zip, then reboot" ;;
+        generation) echo "update the Suite" ;;
+        nomodule) echo "use a kernel with NoMount built in" ;;
+    esac
+}
+
+nm_engine_card() {
+    _ec=$(nm_engine_why)
+    case "$_ec" in
+        builtin) echo "⛔ another NoMount is built into this kernel - $(nm_engine_fix "$_ec")" ;;
+        pruned|generation|nomodule) echo "⛔ no engine module for this kernel - $(nm_engine_fix "$_ec")" ;;
+        *) echo "⛔ engine module did not load on this kernel - see the WebUI" ;;
+    esac
+    unset _ec
+}
+
 nm_lkm_boot_load() {
     [ -f "$MODDIR/lkm-load.sh" ] || return 0
     nm_stage lkm-load
@@ -406,6 +452,8 @@ nm_lkm_boot_load() {
     . "$MODDIR/lkm-load.sh" 2>/dev/null || return 0
 
     if nm_lkm_probe; then
+        nm_fina_link on
+        rm -f "$NMDIR/.lkm.why"
         # One caller of a boot says it, and not over a module metamount.sh loaded first.
         [ "${NMLOG_TAG:-}" = post-fs-data ] &&
             [ "$(cat "$NMDIR/.lkm.boot" 2>/dev/null)" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ] &&
@@ -427,7 +475,20 @@ nm_lkm_boot_load() {
                 echo "$_lgid" > "$NMDIR/.lkm.boot" 2>/dev/null
                 echo "$_lgid $(sed -n 's/^engineBuild=//p' "$MODDIR/module.prop" 2>/dev/null)" > "$NMDIR/.lkm.build" 2>/dev/null
             fi
-            nm_lkm_save_guards ;;
+            nm_lkm_save_guards
+            nm_fina_link on
+            rm -f "$NMDIR/.lkm.why" ;;
+        *)
+            # A refused socket is not a missing engine, and one may be live behind it.
+            case "$("$NM_BIN" v 2>&1)" in
+                *"socket was denied"*) ;;
+                *)
+                    _lwhy=${NM_LKM_NOMATCH:-refused}
+                    [ "$_lwhy" = 1 ] && _lwhy=nomodule
+                    echo "$_lgid $_lwhy" > "$NMDIR/.lkm.why" 2>/dev/null
+                    [ "$_lwhy" = refused ] || nm_fina_link off
+                    unset _lwhy ;;
+            esac ;;
     esac
     if [ "$_lrc" = 0 ] && [ "${NM_LKM_SOURCE:-}" = previous ]; then
         # The copy kept from before this update is another engine build than this zip's.
@@ -445,8 +506,8 @@ nm_lkm_boot_load() {
         nmlog "⛔ another NoMount engine is built into this kernel, the Suite's engine can't load beside it - nothing will be injected this boot. Use a kernel built without it."
     elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
         nmlog "⛔ this zip has no engine module for this kernel's KMI generation ($(uname -r)) - nothing will be injected this boot. Update the Suite, or use a kernel with NoMount built in."
-    elif [ "${NM_LKM_NOMATCH:-}" = pruned ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
-        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the zip."
+    elif [ "${NM_LKM_NOMATCH:-}" = pruned ]; then
+        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the Suite zip, then reboot."
     elif [ "${NM_LKM_NOMATCH:-}" = 1 ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
         nmlog "⛔ this zip has no engine module for $(uname -r) - nothing will be injected this boot. Use a kernel with NoMount built in."
     elif [ -d "$MODDIR/lkm" ] || [ -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
@@ -630,6 +691,27 @@ nm_guard_arm() {
     nm_guard_arm_now
 }
 
+# A boot that ran without us (the manager's safe mode, or NoMount turned off) and finished ends
+# the streak: Android stamps the end of every boot, and the last boot we counted never got
+# there. Once per streak, or a phone that dies right at boot_completed would never park.
+nm_guard_other_boot() {
+    _gd=$(stat -c %Y "${NM_BOOTSTAT:-/data/misc/bootstat/last_boot_time_utc}" 2>/dev/null)
+    _go=$(cat "$NMDIR/guard.done" 2>/dev/null)
+    if [ "$COUNT" -gt 0 ] && [ "$_go" = used ]; then
+        _gd=used
+    elif [ "$COUNT" -gt 0 ] && [ -n "$_gd" ] && [ -n "$_go" ] && [ "$_gd" != "$_go" ]; then
+        nm_stage_last
+        case "$_sl_stage" in
+            lkm-load|mount-pass|early-absorb|waiting-for-boot-completed)
+                nmlog "a boot without NoMount finished since the last failed one: the guard counts again from the start"
+                COUNT=0; [ -e "$NMDIR/probation" ] && COUNT=1
+                _gd=used ;;
+        esac
+    fi
+    echo "$_gd" > "$NMDIR/guard.done" 2>/dev/null
+    unset _gd _go _sl_boot _sl_stage
+}
+
 # The counter half of the guard. Idempotent for the boot: guard.ts holds this boot's
 # boot_id once armed, so a second nm_guard_bump in the same boot does not count twice.
 # If boot_id cannot be read every call counts, so one boot reaches GUARD_MAX and trips it.
@@ -654,6 +736,7 @@ nm_guard_arm_now() {
     fi
     COUNT=$(cat "$NMDIR/bootcount" 2>/dev/null || echo 0)
     case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
+    nm_guard_other_boot
     COUNT=$((COUNT + 1))
     nm_stage_history "$COUNT"
     echo "$COUNT" > "$NMDIR/bootcount"
@@ -880,8 +963,9 @@ nm_soft_session() {
     [ "$(nm_ssc_base)" -gt 0 ]
 }
 
-# A resume or re-arm in this very boot: the probation is for the next one.
+# A resume, re-arm or install in this very boot: the probation is for the next one.
 nm_probation_waits() {
+    [ -e "$NMDIR/probation" ] && [ -d "${NM_MODULES}_update/meta-nomount" ] && return 0
     [ -s "$NMDIR/probation" ] && [ "$(cat "$NMDIR/probation")" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]
 }
 
@@ -985,12 +1069,59 @@ nm_metamodule_holder() {
     unset _mmh
 }
 
+# FinaSU's mount setting (Folk Mount), or nothing under another manager: its mount_runtime
+# names the boot it ran in. Only `auto` and `metamodule` call a metamodule.
+NM_FOLK=${NM_FOLK:-/data/adb/ksu}
+nm_folk_mode() {
+    _fb=$(cat "$NM_BOOT_ID" 2>/dev/null)
+    [ -n "$_fb" ] && grep -qsxF "boot_id=$_fb" "$NM_FOLK/mount_runtime" &&
+        head -n 1 "$NM_FOLK/mount_mode" 2>/dev/null
+    unset _fb
+}
+
+# The name its settings page shows for a mode that leaves NoMount out.
+nm_folk_name() {
+    case "$1" in
+        builtin) echo "Built-in (Magic Mount)" ;;
+        nomount) echo "Built-in (VFS)" ;;
+        off) echo "Mounting off" ;;
+    esac
+}
+
+# Why the manager ran no boot entry point, one word: other (another metamodule has the slot),
+# folk (FinaSU is set to mount without us), engine (so it is, and we have no engine here),
+# script (the slot is ours and the script still did not run) or support.
+nm_no_entry_cause() {
+    if [ -n "$(nm_metamodule_holder)" ]; then echo other
+    elif [ -n "$(nm_folk_name "$(nm_folk_mode)")" ]; then
+        case "$(nm_folk_mode):$(nm_engine_why)" in
+            nomount:?*) echo engine ;;
+            *) echo folk ;;
+        esac
+    elif [ -L /data/adb/metamodule ]; then echo script
+    else echo support; fi
+}
+
+# The same as a sentence with what to do, for the incident and boot.log.
+nm_no_entry_note() {
+    case "$1" in
+        other) _nn=$(nm_metamodule_holder)
+            echo "Another metamodule ($_nn) holds the metamodule slot, so the manager never calls NoMount's metamount.sh. Remove it, or reinstall NoMount." ;;
+        folk) echo "FinaSU did not call NoMount: Folk Mount is set to $(nm_folk_name "$(nm_folk_mode)"). Set Folk Mount to Automatic, then reboot." ;;
+        engine) _nn=$(nm_engine_fix "$(nm_engine_why)")
+            echo "FinaSU serves the modules itself (Folk Mount: Built-in (VFS)), because the Suite has no engine for this kernel.${_nn:+ To use the Suite: $_nn.}" ;;
+        script) echo "The manager supports metamodules but did not run NoMount's metamount.sh this boot. Reboot. If it happens again, send a report." ;;
+        *) echo "NoMount is a metamodule. It needs a KernelSU/SukiSU/APatch build that supports metamodules, or Magisk. Update the manager." ;;
+    esac
+    unset _nn
+}
+
 # Never over a record of the guard firing: that one names what crashed, and this says only
 # that the manager ran no boot entry point.
 nm_incident_no_entry() {
     grep -qE "^(bootcount=|reason=system_server|reason=the installer's)" "$NMDIR/incident.log" 2>/dev/null && return 0
     grep -q '^reason=no boot entry point' "$NMDIR/incident.log" 2>/dev/null || nm_incident_rotate
-    _ne_other=$(nm_metamodule_holder)
+    _ne=$(nm_no_entry_cause)
     {
         echo "when=$(date '+%Y-%m-%d %H:%M:%S') epoch=$(date +%s)"
         echo "reason=no boot entry point ran: $NMDIR/mountpass.ts is absent or stale"
@@ -998,14 +1129,14 @@ nm_incident_no_entry() {
         echo "manager=$(ksud -V 2>/dev/null | head -1)"
         echo "kernel=$(uname -r)"
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
-        if [ -n "$_ne_other" ]; then
-            echo "metamodule=$_ne_other"
-            echo "note=Another metamodule ($_ne_other) holds the metamodule slot, so the manager never calls NoMount's metamount.sh. Remove it, or reinstall NoMount."
-        else
-            echo "note=NoMount is a metamodule. It needs a KernelSU/SukiSU/APatch build that supports metamodules, or Magisk. Update the manager."
-        fi
+        echo "cause=$_ne"
+        case "$_ne" in
+            other) echo "metamodule=$(nm_metamodule_holder)" ;;
+            folk|engine) echo "folk_mount=$(nm_folk_mode)" ;;
+        esac
+        echo "note=$(nm_no_entry_note "$_ne")"
     } > "$NMDIR/incident.log" 2>/dev/null
-    unset _ne_other
+    unset _ne
 }
 
 nm_incident_missing_binary() {

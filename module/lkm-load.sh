@@ -78,6 +78,45 @@ nm_lkm_kallsyms_ok() {
 	case "$_ka" in ''|*[!0]*) [ -n "$_ka" ] ;; *) return 1 ;; esac
 }
 
+# The kernel release a module file was built for.
+nm_lkm_release() { tr -c ' -~' '\n' 2>/dev/null < "$1" | sed -n 's/.*vermagic=\([^ ]*\).*/\1/p' | head -n 1; }
+
+# A nomount built into the kernel holds /sys/module/nomount with no initstate, unlike a loaded
+# one, and the kernel refuses any module of that name. Ask only when ours does not answer.
+nm_lkm_builtin() { [ -d "$NM_LKM_SYSMOD" ] && [ ! -e "$NM_LKM_SYSMOD/initstate" ]; }
+
+# Whether the zip's set in $1, or the copy kept from it, has a module for this kernel; if not,
+# NM_LKM_NOMATCH says why.
+nm_lkm_match() {
+	NM_LKM_NOMATCH=
+	_mk=$(nm_lkm_kmi); _mx="nomount-$_mk.ko"; _mv=$(nm_lkm_kver)
+	[ -f "$1/$_mx" ] && return 0
+	ls "$1"/nomount-*-"$_mv".ko >/dev/null 2>&1 && return 0
+	_mk=${_mk:+kmi=$_mk}
+	[ -f "$NM_LKM_DEVICE_KO" ] && grep -qsxF "${_mk:-kver=$(uname -r)}" "$NM_LKM_DEVICE_KO.bundled" && return 0
+	if grep -qsxF -- "$_mx" "$1/.pruned" || grep -qsF -- "-$_mv.ko" "$1/.pruned"; then
+		NM_LKM_NOMATCH=pruned
+	elif ls "$1"/nomount-*-"$_mv"-[0-9]*.ko >/dev/null 2>&1 || grep -qsF -- "-$_mv-" "$1/.pruned"; then
+		NM_LKM_NOMATCH=generation
+	else
+		NM_LKM_NOMATCH=1
+	fi
+	return 1
+}
+
+# Whether a boot of this kernel has a module to try, without loading one: the zip's, or a kept
+# copy built for the same x.y.
+nm_lkm_fits() {
+	if nm_lkm_builtin; then NM_LKM_NOMATCH=builtin; return 1; fi
+	nm_lkm_match "$1" && return 0
+	_fs=$NM_LKM_SAY; NM_LKM_SAY=:; _fr=1
+	for _fk in "$NM_LKM_DEVICE_KO" "$NM_LKM_DEVICE_KO.prev"; do
+		case "$(nm_lkm_release "$_fk")" in "$(nm_lkm_kver)".*) nm_lkm_gen_ok "$_fk" && _fr=0 ;; esac
+	done
+	NM_LKM_SAY=$_fs
+	return "$_fr"
+}
+
 nm_lkm_echo() {
 	[ -n "$1" ] || return 0
 	printf '%s\n' "$1" | while IFS= read -r _line; do
@@ -235,11 +274,20 @@ nm_lkm_keep() {
 	cp -f "$_src" "$_dir/nomount.ko" 2>/dev/null || mv -f "$_src" "$_dir/nomount.ko" 2>/dev/null
 }
 
+# A file built for exactly this kernel was put there by hand over a kept copy, whose marker
+# would make it a guess. The zip's own modules never carry a phone's release.
+nm_lkm_unmark_own() {
+	[ -f "$NM_LKM_DEVICE_KO.bundled" ] && [ "$(nm_lkm_release "$NM_LKM_DEVICE_KO")" = "$(uname -r)" ] &&
+		rm -f "$NM_LKM_DEVICE_KO.bundled" 2>/dev/null
+	return 0
+}
+
 # A kept bundled copy must not shadow a newer bundled set: an update sets it aside as
 # .prev, tried last. Copies from before the marker existed carry a stock GKI vermagic,
 # where a module built for this kernel carries its exact release; $1=recovery skips that test.
 nm_lkm_retire_kept() {
 	[ -f "$NM_LKM_DEVICE_KO" ] || return 0
+	nm_lkm_unmark_own
 	if [ ! -f "$NM_LKM_DEVICE_KO.bundled" ]; then
 		[ "${1:-}" = recovery ] && return 0
 		tr '\0' '\n' < "$NM_LKM_DEVICE_KO" 2>/dev/null | grep -aqx 'nomount_variant=lkm' || return 0
@@ -257,9 +305,7 @@ nm_lkm_retire_kept() {
 
 nm_lkm_load_best() {
 	_dir="$1"
-	# A built-in nomount holds /sys/module/nomount (no initstate, unlike a loaded one), and the
-	# kernel refuses any module of that name with EINVAL.
-	if [ -d "$NM_LKM_SYSMOD" ] && [ ! -e "$NM_LKM_SYSMOD/initstate" ]; then
+	if nm_lkm_builtin; then
 		# shellcheck disable=SC2034  # read by lib.sh and customize.sh
 		NM_LKM_NOMATCH=builtin
 		return 1
@@ -267,6 +313,7 @@ nm_lkm_load_best() {
 	_kver=$(nm_lkm_kver)
 	_akver=$(nm_lkm_akver)
 	_exact="$_dir/nomount-$(nm_lkm_kmi).ko"
+	nm_lkm_match "$_dir"
 
 	# A kernel-supplied module outranks everything else. On a custom kernel the
 	# bundled per-KMI builds carry a stock GKI vermagic and cannot load at all,
@@ -276,6 +323,7 @@ nm_lkm_load_best() {
 	# hand the caller the code so it can say which of the two happened.
 	_kept=""; _kstrict=""; _restamp=""
 	if [ -f "$NM_LKM_DEVICE_KO" ]; then
+		nm_lkm_unmark_own
 		if [ -f "$NM_LKM_DEVICE_KO.bundled" ]; then
 			_kk=$(sed -n 's/^kver=//p' "$NM_LKM_DEVICE_KO.bundled" 2>/dev/null)
 			_kkmi=$(sed -n 's/^kmi=//p' "$NM_LKM_DEVICE_KO.bundled" 2>/dev/null)
@@ -337,21 +385,14 @@ nm_lkm_load_best() {
 		rm -f "$_dir/nomount.ko" 2>/dev/null
 	fi
 
-	if [ ! -f "$_exact" ] && ! ls "$_dir"/nomount-*-"${_kver}".ko >/dev/null 2>&1; then
-		# shellcheck disable=SC2034  # read by lib.sh and customize.sh, which source this file
-		NM_LKM_NOMATCH=1
-		if ls "$_dir"/nomount-*-"${_kver}"-[0-9]*.ko >/dev/null 2>&1; then
-			# shellcheck disable=SC2034
-			NM_LKM_NOMATCH=generation
-			$NM_LKM_SAY "  this zip has no ${_akver:+$_akver-}${_kver} engine module for KMI generation $(nm_lkm_gen | grep . || echo unknown)"
-		elif [ -f "$_dir/.pruned" ]; then
-			# shellcheck disable=SC2034
-			NM_LKM_NOMATCH=pruned
-			$NM_LKM_SAY "  no engine module for ${_akver:-this kernel}-${_kver} left: the zip's other modules were removed once one loaded on an earlier kernel"
-		else
-			$NM_LKM_SAY "  this zip has no engine module for ${_akver:-this kernel}-${_kver}"
-		fi
-	fi
+	case "$NM_LKM_NOMATCH" in
+		generation)
+			$NM_LKM_SAY "  this zip has no ${_akver:+$_akver-}${_kver} engine module for KMI generation $(nm_lkm_gen | grep . || echo unknown)" ;;
+		pruned)
+			$NM_LKM_SAY "  no engine module for ${_akver:-this kernel}-${_kver} left: the zip's other modules were removed once one loaded on an earlier kernel" ;;
+		1)
+			$NM_LKM_SAY "  this zip has no engine module for ${_akver:-this kernel}-${_kver}" ;;
+	esac
 	if [ -n "$_akver" ] && [ -f "$_exact" ]; then
 		$NM_LKM_SAY "  trying $(nm_lkm_kmi) (exact KMI match)"
 		nm_lkm_insert "$_exact"; _rc=$?
@@ -419,11 +460,12 @@ nm_lkm_prune() {
 	# fallback left if that file is gone after the next kernel. And after a load of
 	# the copy from before an update: the newer set is what the next kernel tries first.
 	case "$NM_LKM_SOURCE" in device|previous) return 0 ;; esac
-	# Marked, so a later kernel's boot says why its module is missing.
-	ls "$1"/nomount-*.ko >/dev/null 2>&1 && : > "$1/.pruned" 2>/dev/null
 	# An OTA can move 6.18 to the next generation, so its other generations stay.
 	for _pf in "$1"/nomount-*.ko; do
+		[ -f "$_pf" ] || continue
 		case "$_pf" in *-"$(nm_lkm_kver)"-[0-9]*.ko) continue ;; esac
+		# Listed, so a later kernel's boot knows this zip had its module.
+		echo "${_pf##*/}" >> "$1/.pruned" 2>/dev/null
 		rm -f "$_pf" 2>/dev/null
 	done
 }
