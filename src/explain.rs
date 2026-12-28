@@ -498,11 +498,30 @@ fn public_files(rules: &[crate::nm::LiveRule], id: u32) -> usize {
     kept.map(|r| &r.target).collect::<std::collections::HashSet<_>>().len()
 }
 
+/// Loop devices that read a ROM file, as OxygenOS does for /system_ext/opex. Root only.
+fn rom_loops(
+    rows: &[crate::absorb::MountRow],
+    backing: impl Fn(&str) -> Option<String>,
+) -> std::collections::HashSet<String> {
+    use crate::absorb::{is_loop_dev, on_rom_path_seen};
+    rows.iter()
+        .filter(|r| is_loop_dev(&r.dev) && backing(&r.dev).is_some_and(|f| on_rom_path_seen(&f)))
+        .map(|r| r.dev.clone())
+        .collect()
+}
+
 /// Mounts of module files in a mount table, as (mount id, path).
-fn module_mounts(rows: &[crate::absorb::MountRow]) -> Vec<(u32, PathBuf)> {
+fn module_mounts(
+    rows: &[crate::absorb::MountRow],
+    rom_loops: &std::collections::HashSet<String>,
+) -> Vec<(u32, PathBuf)> {
+    use crate::absorb::{is_loop_dev, on_rom_path_seen};
     let roots = crate::absorb::fs_roots(rows);
     let from_a_module = |r: &&crate::absorb::MountRow| {
         crate::absorb::source_of(r, &roots).is_some_and(|s| s.starts_with("/data/adb"))
+            || (is_loop_dev(&r.dev)
+                && !rom_loops.contains(&r.dev)
+                && on_rom_path_seen(&r.target.to_string_lossy()))
     };
     rows.iter()
         .filter(from_a_module)
@@ -520,9 +539,13 @@ fn mounts_seen(p: &Proc, may_filter: impl Fn() -> bool) -> Option<(usize, Vec<Pa
     let read = |mut f: std::fs::File| {
         let mut b = Vec::new();
         f.read_to_end(&mut b).ok()?;
-        Some(module_mounts(&crate::absorb::parse_mountinfo_bytes(&b)))
+        Some(crate::absorb::parse_mountinfo_bytes(&b))
     };
-    let all = read(open()?)?;
+    let rows = read(open()?)?;
+    let loops = rom_loops(&rows, |dev| {
+        std::fs::read_to_string(format!("/sys/dev/block/{dev}/loop/backing_file")).ok()
+    });
+    let all = module_mounts(&rows, &loops);
     let sample = |ids: &[u32]| -> Vec<PathBuf> {
         ids.iter().filter_map(|id| all.iter().find(|(i, _)| i == id)).map(|(_, t)| t.clone()).collect()
     };
@@ -531,7 +554,8 @@ fn mounts_seen(p: &Proc, may_filter: impl Fn() -> bool) -> Option<(usize, Vec<Pa
     }
     let table = open()?;
     let seen = crate::audit::probe_as_uid(p.uid, move || match read(table) {
-        Some(v) => {
+        Some(rows) => {
+            let v = module_mounts(&rows, &loops);
             let id = |i: usize| v.get(i).map_or(0, |m| m.0);
             [1, v.len() as u32, id(0), id(1), id(2)]
         }
@@ -650,8 +674,32 @@ mod tests {
                   31 1 254:5 / /my_product ro - erofs /dev/block/dm-5 ro\n\
                   40 31 254:86 /adb/modules/m/my_product/a /my_product/a rw - f2fs /dev/block/dm-86 rw\n\
                   41 31 254:86 /user/0/com.bank /data/data/com.bank rw - f2fs /dev/block/dm-86 rw\n";
-        let v = module_mounts(&crate::absorb::parse_mountinfo(mi));
+        let v = module_mounts(&crate::absorb::parse_mountinfo(mi), &Default::default());
         assert_eq!(v, [(40, PathBuf::from("/my_product/a"))]);
+    }
+
+    #[test]
+    fn an_image_mounted_over_the_rom_counts_unless_the_rom_ships_it() {
+        let head = "20 1 254:86 / /data rw - f2fs /dev/block/dm-86 rw\n\
+                    30 1 254:2 / /system ro - erofs /dev/block/dm-2 ro\n";
+        let ids = |l: &str| {
+            let rows = crate::absorb::parse_mountinfo(&format!("{head}{l}"));
+            let loops = rom_loops(&rows, |dev| match dev {
+                "7:5" => Some("/data/adb/m.img".into()),
+                "7:9" => Some("/system_ext/opex/a.opex".into()),
+                _ => None,
+            });
+            module_mounts(&rows, &loops).iter().map(|m| m.0).collect::<Vec<_>>()
+        };
+        let from = "39 1 7:5 / /mnt/x rw - ext4 /dev/block/loop5 rw\n";
+        assert_eq!(ids("40 30 7:5 / /system/etc ro - ext4 /dev/block/loop5 ro\n"), [40]);
+        assert_eq!(ids(&format!("{from}40 30 7:5 /etc/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n")), [40]);
+        assert_eq!(ids("40 30 7:5 /etc/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n"), [40], "the image is not in the app's table");
+        assert_eq!(ids("40 30 7:6 / /system/etc ro - ext4 /dev/block/loop6 ro\n"), [40], "what the loop reads is unknown");
+        let under_adb = from.replace("/mnt/x", "/data/adb/metamodule/mnt");
+        assert_eq!(ids(&format!("{under_adb}40 30 7:5 /m/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n")), [40], "once");
+        assert!(ids("40 30 7:9 / /system_ext/app/a ro - erofs /dev/block/loop9 ro\n").is_empty(), "OxygenOS's own");
+        assert!(ids(from).is_empty(), "not over the ROM");
     }
 
     #[test]
