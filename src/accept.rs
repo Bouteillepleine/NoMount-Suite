@@ -8,7 +8,7 @@ use crate::json::J;
 /// The shape every row id has.
 fn is_row_id(id: &str) -> bool {
     !id.is_empty()
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
 /// A row of the saved report. `name` is as the JSON has it, quotes included.
@@ -60,9 +60,25 @@ fn refused<'a>(report: &'a str, id: &str) -> Option<&'a str> {
     saved_rows(report).find(|r| r.id == id).map(|r| r.verdict).filter(|v| matches!(*v, "fail" | "reboot"))
 }
 
+/// Whether the saved report has this row as a warning, accepted or not.
+pub(crate) fn is_saved_warning(report: &str, id: &str) -> bool {
+    saved_rows(report).any(|r| r.id == id && r.verdict == "warn")
+}
+
+/// A line that can be this row's name, when the saved report does not have the row to tell.
+fn unclear<'a>(raw: &'a str, id: &str, report: &str) -> Option<&'a str> {
+    if saved_rows(report).any(|r| r.id == id) {
+        return None;
+    }
+    raw.lines().map(|l| l.split('#').next().unwrap_or("").trim()).find(|l| {
+        let rest = id.strip_prefix(&crate::check::slug(l));
+        !l.is_empty() && *l != id && !is_row_id(l) && rest.is_some_and(|r| r.is_empty() || r.starts_with('-'))
+    })
+}
+
 pub fn run(id: &str, undo: bool) -> Result<()> {
     if !is_row_id(id) {
-        bail!("not a row id: it has only letters, digits, dots, dashes and underscores");
+        bail!("not a row id: it has only letters, digits and . - _ +");
     }
     let report = std::fs::read_to_string(crate::check::CACHE).unwrap_or_default();
     if let Some(v) = refused(&report, id).filter(|_| !undo) {
@@ -75,6 +91,9 @@ pub fn run(id: &str, undo: bool) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("read {ACCEPTED_PATH}")),
     };
     let Some(body) = edited(&raw, id, &report, undo) else {
+        if let Some(l) = unclear(&raw, id, &report).filter(|_| undo) {
+            bail!("the last saved check does not have {id}, so the line '{l}' in {ACCEPTED_PATH} was left as it is. Run the full check, then undo again");
+        }
         println!("ok: nothing to change");
         return Ok(());
     };
@@ -147,8 +166,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_line_is_not_passed_over_in_silence_when_the_report_lacks_the_row() {
+        let id = "needs-magisk-s-mirror-sui";
+        let raw = format!("other-row\n{MIRROR} # both\n");
+        assert_eq!(edited(&raw, id, "", true), None);
+        assert_eq!(unclear(&raw, id, ""), Some(MIRROR));
+        assert_eq!(unclear(&raw, id, &mirror_rows()), None, "the report has the row");
+        assert_eq!(unclear("other-row\n# needs Magisk's mirror\n", id, ""), None);
+        assert_eq!(unclear("needs Magisk's mirrors\n", id, ""), None);
+    }
+
+    #[test]
     fn only_the_shape_of_a_row_id_is_taken() {
-        for ok in ["xattr-agrees-with-open", "module-content-not-served-My_mod.2"] {
+        for ok in ["xattr-agrees-with-open", "module-content-not-served-My_mod.2", "target-claimed-twice-a+b"] {
             assert!(is_row_id(ok), "{ok}");
         }
         for bad in ["", "a b", "a\nb", "a#b", "../x", "a;reboot", "é"] {

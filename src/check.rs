@@ -603,15 +603,21 @@ fn cached_report_to_keep(r: &Report) -> Option<i64> {
         .checks
         .iter()
         .any(|c| c.verdict == Verdict::Unmeasured && !is_context_row(c));
+    let saved = std::fs::read_to_string(CACHE).unwrap_or_default();
     keep_cached(
         !t.complete(),
         crate::audit::probe_blocked_reason().is_some(),
-        t.fail > 0 || t.reboot > 0 || t.warn > 0 || unexplained,
+        t.fail > 0 || t.reboot > 0 || t.warn > 0 || unexplained || accepted_is_news(r, &saved),
         &cached,
         boot_epoch(),
         crate::absorb::boot_id().as_deref(),
         &facts,
     )
+}
+
+/// An accepted warning the saved report does not have: a name line also takes out new rows.
+fn accepted_is_news(r: &Report, saved: &str) -> bool {
+    r.accepted.iter().any(|c| !crate::accept::is_saved_warning(saved, &c.id))
 }
 
 /// accepted.list, as the health.txt line that tells a kept report from one made after an accept
@@ -840,6 +846,15 @@ mod tests {
         assert_eq!(kept_after("", rows(), id, rows()), None, "accepted since");
         assert_eq!(kept_after(id, rows(), id, rows()), Some(2000));
         assert_eq!(kept_after(id, rows(), "", rows()), None, "undone since");
+    }
+
+    #[test]
+    fn an_accepted_warning_the_saved_report_lacks_is_news() {
+        let run = |id: &str| Report { accepted: vec![c(id, Verdict::Warn)], ..Report::default() };
+        let saved = run("needs-magisk-s-mirror-a").json();
+        assert!(!accepted_is_news(&run("needs-magisk-s-mirror-a"), &saved));
+        assert!(accepted_is_news(&run("needs-magisk-s-mirror-b"), &saved), "another module, same line");
+        assert!(!accepted_is_news(&Report::default(), &saved), "not measured now");
     }
 
     #[test]

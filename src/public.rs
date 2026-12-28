@@ -86,12 +86,14 @@ pub fn run_list() -> Result<()> {
     }
     let applied = crate::pmcache::applied_public();
     let live = live_flags();
+    // Reload adds these again itself when the plan serves them too.
+    let planned = crate::rulestate::read();
     let absorbed = crate::absorb::absorbed_pairs();
     for p in list {
         let state = state_of(
             applied.as_ref().map(|a| a.contains(&p)),
             live.as_ref().and_then(|l| l.get(Path::new(&p)).copied()),
-            absorbed.iter().any(|(t, _)| t == Path::new(&p)),
+            absorbed.iter().any(|(t, _)| t == Path::new(&p) && !planned.contains_key(t)),
         );
         println!("{p}\t{state}");
     }

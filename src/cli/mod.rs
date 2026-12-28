@@ -164,8 +164,8 @@ root-only.")]
     #[command(after_help = "\
 Only warnings can be accepted. `nomount check` prints each one's id.
 
-  nomount accept target-claimed-twice-6.font_b-6.font_a
-  nomount accept --undo target-claimed-twice-6.font_b-6.font_a")]
+  nomount accept target-claimed-twice-font_b+font_a
+  nomount accept --undo target-claimed-twice-font_b+font_a")]
     Accept {
         /// The id of the warning
         #[arg(value_name = "ROW_ID")]

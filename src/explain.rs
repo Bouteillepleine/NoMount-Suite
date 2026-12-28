@@ -517,10 +517,10 @@ fn umounts(app: Option<bool>, switch: impl FnOnce() -> Option<bool>) -> Option<b
     if app? { switch() } else { Some(false) }
 }
 
-/// Files this app is served even while it is hidden.
-fn public_files(rules: &[crate::nm::LiveRule], id: u32) -> usize {
+/// Files any of these copies of the app is served even while it is hidden.
+fn public_files(rules: &[crate::nm::LiveRule], copies: &[u32]) -> usize {
     let inject = crate::nm::LiveKind::Inject;
-    let kept = rules.iter().filter(|r| r.public && r.kind == inject && r.serves(id));
+    let kept = rules.iter().filter(|r| r.public && r.kind == inject && copies.iter().any(|u| r.serves(*u)));
     kept.map(|r| &r.target).collect::<std::collections::HashSet<_>>().len()
 }
 
@@ -622,7 +622,11 @@ fn gather_why(package: &str) -> Why {
     w.installed = Some(id.is_some());
     w.uid = id;
     let Some(id) = id else { return w };
-    w.public_files = rules.map(|rs| public_files(&rs, id));
+    let copies: Vec<u32> = crate::ghost::device_user_ids()
+        .iter()
+        .map(|user| user * crate::blocklist::PER_USER_RANGE + id)
+        .collect();
+    w.public_files = rules.map(|rs| public_files(&rs, &copies));
     w.on_list = on_hide_list(id, &installed);
     w.hidden = nm.uid_list_live().ok().map(|l| l.iter().any(|u| appid(*u) == id));
     w.paused = paused().contains(&id);
@@ -740,9 +744,11 @@ mod tests {
         let rules = crate::nm::parse_list(&format!(
             "/product/overlay/A.apk -> {a}/A.apk (public) [SCOPE: 0-4294967295] [DENY: 10123]\n\
              /product/overlay/B.apk -> {a}/B.apk (public)\n\
+             /product/overlay/C.apk -> {a}/C.apk (public) [UID: 1010123] [SCOPE: 1010123-1010123]\n\
              /system/etc/hosts -> /data/adb/modules/m/system/etc/hosts\n"
         ));
-        assert_eq!((public_files(&rules, 10123), public_files(&rules, 10456)), (1, 2));
+        assert_eq!((public_files(&rules, &[10123]), public_files(&rules, &[10456])), (1, 2));
+        assert_eq!(public_files(&rules, &[10123, 1010123]), 2, "the clone gets one more");
     }
 
     #[test]

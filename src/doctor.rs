@@ -839,8 +839,16 @@ fn tests_for_a_mirror(t: &str) -> bool {
             (false, _, Some((no, _))) | (false, Some((no, _)), None) => no,
             (false, None, None) => after,
         };
-        let stops = without.split([' ', ';', '{', '}']).any(|w| matches!(w, "exit" | "abort"));
-        there.starts_with('-') && there.contains("mirror/") && !stops
+        there.starts_with('-') && there.contains("mirror/") && !stops_the_script(without)
+    })
+}
+
+/// Whether one of these commands is `exit` or `abort`. In quotes it is only text.
+fn stops_the_script(commands: &str) -> bool {
+    let bare = commands.split(['"', '\'']).step_by(2).collect::<Vec<_>>().join(" ");
+    bare.split([';', '{', '}', '&', '|']).any(|c| {
+        let mut words = c.split_whitespace().skip_while(|w| matches!(*w, "then" | "else" | "do"));
+        matches!(words.next(), Some("exit" | "abort"))
     })
 }
 
@@ -864,7 +872,8 @@ fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat,
         let full = expand_rom_vars(t, vars);
         let words = rom_words(&full);
         if full.starts_with("umount ") {
-            own_tmpfs.retain(|d| !words.iter().any(|w| w.trim_end_matches('/') == d));
+            let gone = rom_words(full.split([';', '&', '|']).next().unwrap_or(&full));
+            own_tmpfs.retain(|d| !gone.iter().any(|w| w.trim_end_matches('/') == d));
         }
         if full.contains("mount -t tmpfs") {
             own_tmpfs.extend(words.first().map(|w| w.trim_end_matches('/').to_string()));
@@ -1297,19 +1306,12 @@ fn subject_of(f: &Finding) -> Option<&str> {
 }
 
 
-/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id. Of several,
-/// each has its length in front: `a-b, c` and `a, b-c` are not the same modules.
+/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id. Several are
+/// joined with `+`, which none can hold: `a-b, c` and `a, b-c` are not the same modules.
 fn id_part(owner: &str) -> String {
     let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let one = |m: &str| m.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
-    if !owner.contains(", ") {
-        return one(owner);
-    }
-    let sized = |m| {
-        let m = one(m);
-        format!("{}.{m}", m.len())
-    };
-    owner.split(", ").map(sized).collect::<Vec<_>>().join("-")
+    owner.split(", ").map(one).collect::<Vec<_>>().join("+")
 }
 
 /// accepted.list names rows by these ids, so they are made of what the row is about, never of
@@ -4056,9 +4058,11 @@ uid=10123
         assert_eq!(both, ["module-content-not-served-my_mod", "module-content-not-served-my-mod"]);
         assert_eq!(ids(vec![row(UNSERVED, b, "10 file(s)")]), both[1..], "the other row is gone");
         let pair = |o| ids(vec![row("target claimed twice", o, "x")]).remove(0);
-        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-6.font_b-6.font_a");
+        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b+font_a");
         assert_ne!(pair("a-b, c"), pair("a, b-c"), "a dash can be part of a name");
-        assert_ne!(pair("a, b"), pair("a-b"), "two modules, or one");
+        for one in ["a-b", "1.a-1.b"] {
+            assert_ne!(pair("a, b"), pair(one), "two modules, or one");
+        }
         let missing = |mods: [&str; 5]| {
             let plan: Vec<PlanEntry> = mods
                 .iter()
@@ -4112,6 +4116,8 @@ uid=10123
             "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] && { cp a b; exit 0; }",
             "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || return",
             "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then M=/; else exit 0; fi",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || echo \"do not exit here\"",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || log no exit",
         ] {
             assert_eq!(kinds_in(t), [], "goes on without it: {t}");
         }
@@ -4143,6 +4149,9 @@ uid=10123
         assert_eq!(kinds_in(beside), [Incompat::RomWrite], "another folder");
         let gone = "mount -t tmpfs tmpfs /system/etc/x\numount -l /system/etc/x\ncp $M/x /system/etc/x/\n";
         assert_eq!(kinds_in(gone), [Incompat::RomWrite], "written after the unmount");
+        let other = "mount -t tmpfs tmpfs /system/etc/a\nmount -t tmpfs tmpfs /system/etc/b\n\
+                     umount /system/etc/a; ls /system/etc/b\ncp $M/x /system/etc/b/\n";
+        assert_eq!(kinds_in(other), [], "only the first one was unmounted");
         let again = "umount /system/etc/x; mount -t tmpfs tmpfs /system/etc/x\ncp $M/x /system/etc/x/\numount /system/etc/x\n";
         assert_eq!(kinds_in(again), [], "written while it was there");
     }
