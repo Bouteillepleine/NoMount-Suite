@@ -34,7 +34,7 @@ cat > "$R/nm" <<'S'
 T=/tmp/rules; touch $T; echo "$*" >> /tmp/calls
 drop() { grep -v "^$1 " $T > $T.n; mv $T.n $T; }
 case "$1" in
-v) echo "36 1.36.15" ;;
+v) cat /tmp/label ;;
 list) [ -e /tmp/vanish ] && ! grep -q " /system/etc/hosts " /proc/self/mountinfo && { drop /system/etc/hosts; rm /tmp/vanish; }
 	cat $T ;;
 clear) : > $T ;;
@@ -48,15 +48,18 @@ rule) # rule add|del [--public] --uid-range R --uid-excluded LIST target [source
 	drop "$7"; [ "$2" = add ] && echo "$7 -> $8$P [SCOPE: 0-4294967295] [DENY: $6]" >> $T; : ;;
 esac
 S
-chmod +x "$R/nm"
+chmod +x "$R/nm"; echo "36 1.36.18" > "$R/tmp/label"
+A=/data/app/x/base.apk
 
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "  ok: $1"; else echo "  FAIL: $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 n() { NM_BIN=/nm chroot "$R" /nomount "$@" 2>&1; }
 down() { while umount "$R/system/etc/$1" 2>/dev/null; do :; done; }
-binds() { mount --bind "$M/own/hosts" "$R/system/etc/hosts"; mount --bind "$M/other/f" "$R/system/etc/other"; }
+appdown() { while umount "$R$A" 2>/dev/null; do :; done; }
+binds() { mount --bind "$M/own/hosts" "$R/system/etc/hosts"; mount --bind "$M/other/f" "$R/system/etc/other"
+	[ ! -e "$R$A" ] || mount --bind "$M/own/a.apk" "$R$A"; }
 boot() {
-	down hosts; down other; : > "$R/tmp/rules"
+	down hosts; down other; appdown; : > "$R/tmp/rules"
 	n mount > "$R/tmp/log"; n absorb --early --auto >> "$R/tmp/log"
 	binds
 	{ n reload; n absorb --auto; } >> "$R/tmp/log"; FIRST=$(rule)
@@ -128,12 +131,34 @@ check "a shipped file that became a pipe does not block" "$([ $? = 124 ] && echo
 rm "$M/ads/system/etc/hosts"; echo ads > "$M/ads/system/etc/hosts"
 
 echo "an app's APK that another tool also serves"
-A=/data/app/x/base.apk; mkdir -p "$R/data/app/x"; echo 1234567 > "$R$A"; echo patched > "$M/own/a.apk"
+mkdir -p "$R/data/app/x"; echo 1234567 > "$R$A"; echo patched > "$M/own/a.apk"
 RULE="$A -> /data/adb/modules/own/a.apk [SCOPE: 0-4294967295] [DENY: 10123]"
 echo "$RULE" > "$R/tmp/rules"; mount --bind "$M/own/a.apk" "$R$A"
 n absorb > "$R/tmp/log"
 check "the mount goes, that tool's exclusions stay" "$(grep -c " $R$A " /proc/self/mountinfo) $(grep "^$A " "$R/tmp/rules")" "0 $RULE"
-rm -r "$R/data/app"
+
+echo "an app's APK on an engine that damages /data when the app is updated"
+app() { echo "mounts=$(grep -c " $R$A " /proc/self/mountinfo) rule=$(grep -c "^$A " "$R/tmp/rules") row=$(grep -c "^$A	" "$N/absorbed.list")"; }
+said() { echo "$(grep -c "^skipping $A (left as a normal mount on purpose: .*could damage /data\." "$1") $(grep -c "LEAK $A" "$1")"; }
+boot
+check "engine 1.36.18 takes it over" "$(app)" "mounts=0 rule=1 row=1"
+echo "36 1.36.17" > "$R/tmp/label"
+{ n reload; n absorb --auto; } > /dev/null
+check "a rule that is already there stays until the reboot" "$(app)" "mounts=0 rule=1 row=1"
+mount --bind "$M/own/a.apk" "$R$A"; n absorb > /dev/null
+check "  and a mount on top of it stays too" "$(app)" "mounts=1 rule=1 row=1"
+for l in "36 1.36.17" "36 1.36.9" "36"; do
+	echo "36 1.36.18" > "$R/tmp/label"; boot
+	echo "$l" > "$R/tmp/label"; boot
+	check "engine '$l': the mount is left after a reboot" "$(app)" "mounts=1 rule=0 row=0"
+	check "  and the pass says why" "$(said "$R/tmp/log")" "1 0"
+	n absorb --dry-run > "$R/tmp/scan"
+	check "  Scan too" "$(said "$R/tmp/scan") $(grep -c "^would absorb $A" "$R/tmp/scan")" "1 0 0"
+done
+echo "36 1.37" > "$R/tmp/label"; boot
+check "a newer engine takes it over again" "$(app)" "mounts=0 rule=1 row=1"
+echo "36 1.36.18" > "$R/tmp/label"; appdown
+rm -r "$R/data/app"; sed -i "\,^$A	,d" "$N/absorbed.list"
 n reload > /dev/null; echo "/system/etc/hosts -> /data/adb/modules/ads/system/etc/hosts" > "$R/tmp/rules"
 echo stock > "$R/system/etc/hosts"
 

@@ -49,6 +49,20 @@ pub mod caps {
     /// v36 -- per-rule uid scopes (`--uid-range` / `--uid-excluded`). apkscope serves an
     /// absorbed APK only with one, so below this every absorbed APK goes unserved.
     pub const UID_SCOPE: u32 = 36;
+
+    /// The build, not the wire version, that deletes the stock file when Android deletes a
+    /// served one. An older engine damages /data there.
+    pub const SAFE_APP_DELETE: &str = "1.36.18";
+}
+
+/// `a` older than `b`, both dotted numbers. `None` when either is not one.
+pub fn build_older(a: &str, b: &str) -> Option<bool> {
+    let parts = |s: &str| s.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    let (mut a, mut b) = (parts(a)?, parts(b)?);
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    Some(a < b)
 }
 
 pub struct Nm {
@@ -266,6 +280,13 @@ impl Nm {
             .context("nm v: non-numeric version (engine not responding?)")?;
         let build = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
         Ok((proto, build))
+    }
+
+    /// Whether a rule on an installed app's APK can damage /data. `None`: no answer. An engine
+    /// without a readable build is an old one.
+    pub fn app_rules_unsafe(&self) -> Option<bool> {
+        let (_, build) = self.version_full().ok()?;
+        Some(build.and_then(|b| build_older(&b, caps::SAFE_APP_DELETE)) != Some(false))
     }
 
     pub fn add(&self, virtual_path: &Path, real: &Path) -> Result<()> {
@@ -1326,6 +1347,26 @@ mod tests {
              rule del --uid-range all --uid-excluded 10123,10456 /system/etc/c\n\
              rule del --uid-range 10000-19999 /system/etc/d\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_rule_is_safe_only_from_the_fixed_engine_build_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let answer = |v: &str| {
+            let f = d.path().join(v);
+            std::fs::write(&f, format!("#!/bin/sh\necho '{v}'\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Nm::with_bin(&f).app_rules_unsafe()
+        };
+        for old in ["36 1.36.17", "36 1.36.9", "36 1.36", "36", "36 dev", "34"] {
+            assert_eq!(answer(old), Some(true), "{old}");
+        }
+        for fixed in ["36 1.36.18", "36 1.36.100", "36 1.37", "37 2.0.0"] {
+            assert_eq!(answer(fixed), Some(false), "{fixed}");
+        }
+        assert_eq!(answer("no engine"), None);
     }
 
     #[cfg(unix)]
