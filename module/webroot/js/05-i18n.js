@@ -50,7 +50,8 @@
     "Open Rules": "打开规则",
     "Module coverage": "模块覆盖",
     "Reload": "重新加载",
-    "Installed or removed a module? Tap Reload, no reboot needed.": "装了或删了模块？点重新加载即可，无需重启。",
+    "Removed, disabled or edited a module? Tap Reload. A newly installed one needs a reboot first.":
+      "移除、停用或修改了模块？点重新加载。新安装的模块需要先重启。",
     "Clear rules": "清除规则",
     "What apps can see": "应用能看到什么",
     "Checking what apps can see...": "正在检查应用能看到什么...",
