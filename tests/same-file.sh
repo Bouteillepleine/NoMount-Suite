@@ -301,7 +301,9 @@ touch "$N/disabled"; script metamount.sh
 check "a parked boot drops them" "$(cached) $(wc -c < "$N/apkstate.list")" " 0"
 parsed; script metamount.sh
 check "  once" "$(cached)" "$ALL"
-rm "$N/disabled"; script metamount.sh
+parsed; echo x > "$N/apkstate.list"; cp "$HERE/module/post-fs-data.sh" "$SUITE/"; script post-fs-data.sh
+check "  on Magisk too" "$(cached) $(wc -c < "$N/apkstate.list")" " 0"
+rm "$N/disabled"; parsed; script metamount.sh
 check "  and the boot after that the stock one again" "$(cached)" "Other-16--1 "
 parsed; script uninstall.sh
 check "removing the Suite drops them" "$(cached)$([ -e "$N" ] && echo left)" ""
