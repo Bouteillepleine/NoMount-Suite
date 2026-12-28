@@ -450,8 +450,8 @@ nm_lkm_boot_load() {
         nmlog "⛔ another NoMount engine is built into this kernel, the Suite's engine can't load beside it - nothing will be injected this boot. Use a kernel built without it."
     elif [ "${NM_LKM_NOMATCH:-}" = generation ]; then
         nmlog "⛔ this zip has no engine module for this kernel's KMI generation ($(uname -r)) - nothing will be injected this boot. Update the Suite, or use a kernel with NoMount built in."
-    elif [ "${NM_LKM_NOMATCH:-}" = pruned ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
-        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the zip."
+    elif [ "${NM_LKM_NOMATCH:-}" = pruned ]; then
+        nmlog "⛔ no engine module for $(uname -r) - nothing will be injected this boot. This zip shipped one, but kept only the module that loaded on an earlier kernel: reinstall the Suite zip, then reboot."
     elif [ "${NM_LKM_NOMATCH:-}" = 1 ] && [ ! -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then
         nmlog "⛔ this zip has no engine module for $(uname -r) - nothing will be injected this boot. Use a kernel with NoMount built in."
     elif [ -d "$MODDIR/lkm" ] || [ -f "${NM_LKM_DEVICE_KO:-/data/adb/nomount/nomount.ko}" ]; then

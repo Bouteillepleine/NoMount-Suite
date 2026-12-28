@@ -603,7 +603,50 @@ mkdir -p "$WORK/dev"; printf 'vermagic=6.12.52-4k\0' > "$WORK/dev/nomount.ko"
 nm_lkm_retire_kept
 check "an unmarked file that is not a NoMount LKM is never touched" \
 	"$([ -f "$WORK/dev/nomount.ko" ] && echo kept || echo aside)" "kept"
+echo
+echo "a nomount.ko put over the kept copy by hand"
+own() {
+	setup "nomount.ko"
+	mk "$WORK/lkm/nomount-android15-6.6.ko"; mkko "$WORK/dev/nomount.ko" "$1"
+	printf 'kver=5.10.198-android12-9-gold\nkmi=android12-5.10\nstrict=0\n' > "$WORK/dev/nomount.ko.bundled"
+}
+own "$(uname -r)"; nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "built for this kernel: loaded the normal way, not as a guess" "$NM_LKM_SOURCE$STRICT_OF" "device nomount.ko=no"
+check "  and no longer taken for the old copy" "$([ -e "$WORK/dev/nomount.ko.bundled" ] && echo marked || echo own)" "own"
+own "$(uname -r)"; nm_lkm_retire_kept
+check "  nor set aside by the next update" "$([ -f "$WORK/dev/nomount.ko" ] && echo kept || echo aside)" "kept"
+own "5.10.52-4k"; nm_lkm_load_best "$WORK/lkm" >/dev/null
+check "the zip's own copy from another kernel stays a guess" "$NM_LKM_SOURCE$STRICT_OF" "device nomount.ko=strict"
+own "5.10.52-4k"; nm_lkm_retire_kept
+check "  and is set aside" "$([ -f "$WORK/dev/nomount.ko" ] && echo kept || echo aside)" "aside"
 unset -f uname
+
+echo
+echo "whether this zip has a module for a kernel, without loading one"
+# fits <KMI> <x.y> [generation]: the answer, the reason if not.
+fits() {
+	_a=$1 _v=$2 _g=${3:-}
+	nm_lkm_akver() { echo "$_a"; }; nm_lkm_kver() { echo "$_v"; }; nm_lkm_gen() { echo "$_g"; }
+	if nm_lkm_fits "$WORK/lkm"; then echo yes; else echo "no $NM_LKM_NOMATCH"; fi
+}
+setup ""
+for k in android12-5.10 android16-6.12 android17-6.18-5 android17-6.18-6; do mk "$WORK/lkm/nomount-$k.ko"; done
+check "one of its KMIs" "$(fits android16 6.12)" "yes"
+check "the same version with no KMI in the name" "$(fits '' 6.12)" "yes"
+check "another version" "$(fits '' 4.19)" "no 1"
+check "6.18 of a generation it has" "$(fits android17 6.18 6)" "yes"
+check "  and of a newer one" "$(fits android17 6.18 8)" "no generation"
+mkdir -p "$NM_LKM_SYSMOD"
+check "another NoMount in the kernel" "$(fits android16 6.12)" "no builtin"
+rmdir "$NM_LKM_SYSMOD"; mkko "$WORK/dev/nomount.ko.prev" "4.19.157-mine"
+check "a copy kept for that version" "$(fits '' 4.19)" "yes"
+check "  not for another" "$(fits '' 5.4)" "no 1"
+rm -f "$WORK/dev/nomount.ko.prev"; NM_LKM_SOURCE=bundled; nm_lkm_kver() { echo 5.10; }; nm_lkm_prune "$WORK/lkm"
+check "after the others were removed: one it had" "$(fits android16 6.12)" "no pruned"
+check "  one it never had" "$(fits '' 4.19)" "no 1"
+check "  a generation it never had" "$(fits android17 6.18 8)" "no generation"
+printf 'kver=6.12.38-android16-5-g1\nkmi=android16-6.12\nstrict=0\n' > "$NM_LKM_DEVICE_KO.bundled"; mk "$NM_LKM_DEVICE_KO"
+check "  and the one that was kept" "$(fits android16 6.12)" "yes"
 
 echo
 echo "where a responding engine runs"
