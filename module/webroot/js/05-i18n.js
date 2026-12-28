@@ -162,34 +162,34 @@
       "SELinux 拒绝了此页面使用 netlink 套接字，所以引擎无法应答。注入很可能仍在生效。“检查”中的检查在此页面之外运行，可以确认。",
     "Open Checks": "打开检查",
     "Engine module not loaded": "引擎模块未加载",
-    "the NoMount module did not load on this kernel, so nothing is being injected. Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
+    "The NoMount module did not load on this kernel, so nothing is being injected. Flash a kernel with NoMount built in, or put a nomount.ko built for this kernel at /data/adb/nomount/nomount.ko, then reboot. boot.log says which KMI was tried.":
       "NoMount 模块没有在这个内核上加载，所以没有注入任何内容。请刷入内置 NoMount 的内核，或把为此内核构建的 nomount.ko 放到 /data/adb/nomount/nomount.ko，然后重启。boot.log 会写明尝试了哪个 KMI。",
     "No kernel driver": "没有内核驱动",
     "No engine": "没有引擎",
-    "neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
+    "Neither the kernel nor a loaded module provides the NoMount engine, so nothing is being injected. boot.log says what this boot tried.":
       "内核和已加载的模块都没有提供 NoMount 引擎，所以没有注入任何内容。boot.log 会写明本次开机尝试了什么。",
     "No answer": "没有应答",
-    "the root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
+    "The root manager did not return this page's command, so the engine's state is unknown. Press refresh to ask again.":
       "root 管理器没有返回此页面命令的结果，所以引擎状态未知。请按刷新重新获取。",
-    "this kernel was not built with NoMount. Flash one that was, or the release zip, which carries the engine as a module, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
+    "This kernel was not built with NoMount. Flash one that was, or the release zip, which carries the engine as a module, then reboot. Nothing is being injected. Prebuilt OnePlus kernels: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · source: github.com/Bouteillepleine/NoMount-Suite":
       "这个内核构建时没有包含 NoMount。请刷入包含它的内核，或刷入以模块形式附带引擎的正式版 zip，然后重启。当前没有注入任何内容。预编译的 OnePlus 内核：github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases · 源码：github.com/Bouteillepleine/NoMount-Suite",
     "Rule list incomplete": "规则列表不完整",
-    "the engine's rule list was cut off mid-read (rules were changing), so its state is unknown, not missing. Press refresh to ask again.":
+    "The engine's rule list was cut off mid-read (rules were changing), so its state is unknown, not missing. Press refresh to ask again.":
       "引擎的规则列表在读取中途被截断（规则正在变化），所以状态是未知，而不是缺失。请按刷新重新获取。",
     "Engine slow to answer": "引擎应答缓慢",
-    "the rule list timed out, so its state is unknown. Press refresh to ask again.":
+    "The rule list timed out, so its state is unknown. Press refresh to ask again.":
       "规则列表读取超时，所以状态未知。请按刷新重新获取。",
     "Engine too old": "引擎版本过旧",
-    "the engine refused the rule-list request, so it predates this Suite. Flash a kernel built from a current NoMount ref.":
+    "The engine refused the rule-list request, so it predates this Suite. Flash a kernel built from a current NoMount ref.":
       "引擎拒绝了规则列表请求，说明它比这个 Suite 旧。请刷入用当前 NoMount 源码构建的内核。",
     "Engine refused the rule list": "引擎拒绝了规则列表请求",
     "No root manager": "没有 root 管理器",
-    "this page only works inside a root manager's WebUI, which runs its commands.":
+    "This page only works inside a root manager's WebUI, which runs its commands.":
       "此页面只能在 root 管理器的 WebUI 中使用，由它来执行命令。",
-    "the engine did not answer. boot.log may say why.": "引擎没有应答。boot.log 可能会说明原因。",
+    "The engine did not answer. boot.log may say why.": "引擎没有应答。boot.log 可能会说明原因。",
     "Suite not running": "Suite 未运行",
     "Disabled": "已停用",
-    "the bootloop guard tripped. Re-arm it in Checks → Bootloop guard, then reboot.":
+    "The bootloop guard tripped. Re-arm it in Checks → Bootloop guard, then reboot.":
       "开机循环保护已触发。请在 检查 → 开机循环保护 中重新启用，然后重启。",
     "Active": "运行中",
     "modules injected": "模块已注入",
@@ -829,12 +829,12 @@
   P(/^(\d+)h ago$/, "$1 小时前");
   P(/^(\d+)d ago$/, "$1 天前");
   P(/^(\d+) min ago$/, "$1 分钟前");
-  P(/^the nomount binary could not be run(: .*)?\. Re-flash the Suite zip\.$/, (m, e) =>
+  P(/^The nomount binary could not be run(: .*)?\. Re-flash the Suite zip\.$/, (m, e) =>
     "无法运行 nomount 程序" + (e ? "：" + e.slice(2) : "") + "。请重新刷入 Suite zip。");
   P(/^modules injected · (.+)$/, (m, a) => "模块已注入 · " + a.split(" · ").map(t).join(" · "));
   P(/^(\d+) planned files? not served yet\. Press Reload$/, "$1 个计划文件尚未提供。请按重新加载");
   P(/^(\d+) my_\* files? not served until the next boot\. Reboot$/, "$1 个 my_* 文件要到下次开机才会提供。请重启");
-  P(/^the engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
+  P(/^The engine is up but refused the rule list \(errno (\d+)\), so what it serves is unknown\. Press refresh to ask again; boot\.log or dmesg may say why\.$/,
     "引擎在运行，但拒绝了规则列表请求（errno $1），所以不清楚它正在提供什么。请按刷新重试；boot.log 或 dmesg 可能会说明原因。");
   P(/^(\d+) findings? · see Checks$/, "$1 项发现 · 查看检查");
   P(/^(\d+) findings? · open Checks$/, "$1 项发现 · 打开检查");
