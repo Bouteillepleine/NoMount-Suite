@@ -104,6 +104,9 @@ jobs:
       - name: Showing a hidden app until the reboot
         run: bash tests/hide-pause.sh
 
+      - name: The install log, and what a boot without an engine tells the user
+        run: bash tests/install-log.sh
+
       - name: Turning a module off after a bootloop
         run: bash tests/bootloop.sh
 
@@ -129,6 +132,7 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/busybox" "$BB_URL"
           echo "$BB_SHA256  $RUNNER_TEMP/busybox" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/busybox"
+          bash tests/install-log.sh "$RUNNER_TEMP/busybox"
           sh tests/busybox-pass.sh "$RUNNER_TEMP/busybox"
 
       - name: Packaging gates
