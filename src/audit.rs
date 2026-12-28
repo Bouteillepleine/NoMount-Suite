@@ -395,7 +395,11 @@ fn check_zero_mount() -> Check {
     let known = binds.is_ok();
     let own: std::collections::HashSet<_> = binds.unwrap_or_default().into_iter().collect();
     let kept = crate::absorb::Kept::read(&rows, &roots);
-    let (chosen, leaked): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, src)| {
+    let app_files_stay = app_files_stay_mounted();
+    let (app_files, rest): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|(r, _)| app_files_stay && crate::absorb::is_app_apk(&r.target));
+    let (mut chosen, leaked): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, src)| {
         known && !own.contains(&(r.target.clone(), src.clone())) && kept.covers(src, &r.target)
     });
     let show = |v: &[&(&crate::absorb::MountRow, std::path::PathBuf)]| -> String {
@@ -416,15 +420,28 @@ fn check_zero_mount() -> Check {
     };
     let oracle = "any app can read /proc/self/mountinfo and see a module mounted over the ROM in \
                   this namespace";
-    let chosen_why = format!(
-        "{} module mount(s) are left alone because {}. Any app can see them in its own mount table.",
-        chosen.len(),
-        if kept.off {
-            "taking over other modules' mounts is off"
-        } else {
-            "absorb-skip.txt or a built-in hook path lists them"
-        }
-    );
+    let mut chosen_why = Vec::new();
+    if !chosen.is_empty() {
+        chosen_why.push(format!(
+            "{} module mount(s) are left alone because {}.",
+            chosen.len(),
+            if kept.off {
+                "taking over other modules' mounts is off"
+            } else {
+                "absorb-skip.txt or a built-in hook path lists them"
+            }
+        ));
+    }
+    if !app_files.is_empty() {
+        chosen_why.push(format!(
+            "{} mount(s) over an app's own file are left alone on purpose: NoMount takes those \
+             over only with engine 1.36.18 or newer.",
+            app_files.len()
+        ));
+        chosen.extend(app_files);
+    }
+    chosen_why.push("Any app can see them in its own mount table.".to_string());
+    let chosen_why = chosen_why.join(" ");
     if leaked.is_empty() && !chosen.is_empty() {
         let all: Vec<_> = by_design.iter().chain(&chosen).copied().collect();
         return chk(
@@ -2085,6 +2102,16 @@ fn check_engine() -> Vec<Check> {
     rows
 }
 
+/// Below this build the Suite leaves mounts over an app's own file alone: deleting a served one
+/// can damage /data. An engine that sends no build is older.
+fn app_files_stay(build: Option<&str>) -> bool {
+    build.is_none_or(|b| build_older(b, "1.36.18") != Some(false))
+}
+
+pub(crate) fn app_files_stay_mounted() -> bool {
+    app_files_stay(Nm::new().version_full().ok().and_then(|(_, b)| b).as_deref())
+}
+
 /// `a` older than `b`, both dotted numbers. `None` when either is not one.
 fn build_older(a: &str, b: &str) -> Option<bool> {
     let parts = |s: &str| s.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
@@ -3271,6 +3298,16 @@ mod tests {
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
         assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn only_an_engine_from_1_36_18_on_takes_over_app_files() {
+        for old in [None, Some("1.36.17"), Some("1.36.9"), Some("odd")] {
+            assert!(app_files_stay(old), "{old:?}");
+        }
+        for new in ["1.36.18", "1.36.20", "1.37"] {
+            assert!(!app_files_stay(Some(new)), "{new}");
+        }
     }
 
     #[test]
