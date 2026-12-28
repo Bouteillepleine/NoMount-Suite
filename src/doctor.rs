@@ -702,6 +702,7 @@ impl Incompat {
 fn rom_path_vars(script: &str) -> std::collections::HashMap<String, String> {
     const PARTS: &[&str] = crate::pmcache::ROM_PARTITIONS;
     let mut out = std::collections::HashMap::new();
+    let mut other: HashSet<String> = HashSet::new();
     for line in script.lines() {
         let t = line.trim();
         if t.starts_with('#') {
@@ -715,8 +716,12 @@ fn rom_path_vars(script: &str) -> std::collections::HashMap<String, String> {
         let val = t[eq + 1..].trim().trim_matches(['"', '\'']);
         if PARTS.iter().any(|p| val.starts_with(&format!("/{p}/"))) {
             out.insert(name.to_string(), val.to_string());
+        } else if !val.is_empty() {
+            other.insert(name.to_string());
         }
     }
+    // Also set to something else: nobody can say which one a later line means.
+    out.retain(|n, _| !other.contains(n));
     out
 }
 
@@ -812,6 +817,48 @@ fn unresolved_rom_self_mount(body: &str, vars: &HashMap<String, String>) -> Opti
 
 fn b_at(s: &str, i: usize) -> u8 {
     s.as_bytes()[i]
+}
+
+/// `[ -e "$(magisk --path)/.magisk/mirror/x" ]`: the script asks whether there is a mirror and
+/// has another way when there is none.
+fn tests_for_a_mirror(t: &str) -> bool {
+    t.split("[ ").skip(1).any(|c| {
+        let c = c.split(" ]").next().unwrap_or(c).trim_start_matches("! ");
+        c.starts_with('-') && c.contains("mirror/")
+    })
+}
+
+/// The ROM paths a line names, without quotes and redirections.
+fn rom_words(t: &str) -> Vec<&str> {
+    t.split([' ', '\t', '"', '\'', '>', '<', ';'])
+        .filter(|w| crate::pmcache::ROM_PARTITIONS.iter().any(|p| w.starts_with(&format!("/{p}/"))))
+        .collect()
+}
+
+/// The first line of each kind in a module's script.
+fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat, String)> {
+    let mut out: Vec<(Incompat, String)> = Vec::new();
+    // Folders the script covered with a tmpfs of its own: a write there works.
+    let mut own_tmpfs: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with('#') || t.is_empty() {
+            continue;
+        }
+        let full = expand_rom_vars(t, vars);
+        if full.contains("mount -t tmpfs") {
+            own_tmpfs.extend(rom_words(&full).first().map(|w| w.trim_end_matches('/').to_string()));
+        }
+        let Some(k) = classify_incompat_line(&full) else { continue };
+        let words = rom_words(&full);
+        let on_tmpfs = !words.is_empty()
+            && words.iter().all(|w| own_tmpfs.iter().any(|d| Path::new(w).starts_with(d)));
+        if (k == Incompat::RomWrite && on_tmpfs) || out.iter().any(|(seen, _)| *seen == k) {
+            continue;
+        }
+        out.push((k, t.chars().take(90).collect()));
+    }
+    out
 }
 
 fn classify_incompat_line(t: &str) -> Option<Incompat> {
@@ -921,6 +968,8 @@ fn classify_incompat_line(t: &str) -> Option<Incompat> {
             }));
     if writes_into_rom {
         Some(Incompat::RomWrite)
+    } else if tests_for_a_mirror(t) {
+        None
     } else if t.contains(".magisk/mirror/")
         || (t.contains("MAGISKTMP") && t.contains("/mirror/"))
         || t.contains("mirror/system")
@@ -1146,22 +1195,10 @@ fn scan_module_incompat() -> Vec<(String, String, Incompat, String)> {
             let script = script.as_str();
             let Ok(body) = std::fs::read_to_string(mdir.join(script)) else { continue };
             let vars = rom_path_vars(&body);
-            for line in body.lines() {
-                let t = line.trim();
-                if t.starts_with('#') || t.is_empty() {
-                    continue;
-                }
-                let kind = classify_incompat_line(&expand_rom_vars(t, &vars));
-                if let Some(k) = kind {
-                    if !seen.contains(&k) {
-                        seen.push(k);
-                        out.push((
-                            id.clone(),
-                            script.to_string(),
-                            k,
-                            t.chars().take(90).collect(),
-                        ));
-                    }
+            for (k, line) in classify_script(&body, &vars) {
+                if !seen.contains(&k) {
+                    seen.push(k);
+                    out.push((id.clone(), script.to_string(), k, line));
                 }
             }
             if !seen.contains(&Incompat::SelfMount) {
@@ -3767,6 +3804,47 @@ uid=10123
             Some("common/rootfs.img")
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn kinds_in(script: &str) -> Vec<Incompat> {
+        classify_script(script, &rom_path_vars(script)).into_iter().map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    fn a_script_that_asks_for_the_mirror_does_not_need_it() {
+        // Sui and sensitive_props, word for word.
+        for t in [
+            "if [ ! -e \"$(magisk --path)/.magisk/mirror/sepolicy.rules/$MODULE_ID/sepolicy.rule\" ]; then",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d\" ] && cp -Tf \"$MODPATH/oem.rc\" \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d/oem.rc\"",
+        ] {
+            assert_eq!(kinds_in(t), [], "{t}");
+        }
+        let reads = "cp -af $(magisk --path)/.magisk/mirror/system/etc/x $MODDIR/x";
+        assert_eq!(kinds_in(reads), [Incompat::MagiskMirror]);
+        assert_eq!(kinds_in("[ -f $MODDIR/on ] && cp $MAGISKTMP/mirror/system/etc/x /data/x"), [Incompat::MagiskMirror]);
+    }
+
+    #[test]
+    fn a_variable_set_to_two_places_is_not_read_as_the_rom_one() {
+        // bindhosts: the ROM path belongs to another function.
+        let bindhosts = "a() {\n\ttarget_hostsfile=\"/system/etc/hosts\"\n}\nb() {\n\
+                         \ttarget_hostsfile=\"/data/adb/hosts\"\n\
+                         \tcat /system/etc/hosts > $target_hostsfile\n}\n";
+        assert_eq!(kinds_in(bindhosts), []);
+        assert_eq!(kinds_in("F=\nF=/system/etc/hosts\necho x > $F\n"), [Incompat::RomWrite], "an empty start is no other place");
+    }
+
+    #[test]
+    fn a_write_onto_the_scripts_own_tmpfs_is_not_a_rom_write() {
+        // AlwaysTrustUserCerts.
+        let certs = "SYS_CERT_DIR=/system/etc/security/cacerts\n\
+                     mount -t tmpfs tmpfs $SYS_CERT_DIR\n\
+                     cp $MODDIR$SYS_CERT_DIR/* $SYS_CERT_DIR/\n";
+        assert_eq!(kinds_in(certs), []);
+        let late = "cp $M/x /system/etc/security/cacerts/\nmount -t tmpfs tmpfs /system/etc/security/cacerts\n";
+        assert_eq!(kinds_in(late), [Incompat::RomWrite], "written before the tmpfs");
+        let beside = "mount -t tmpfs tmpfs /system/etc/security\ncp $M/x /system/etc/security2/x\n";
+        assert_eq!(kinds_in(beside), [Incompat::RomWrite], "another folder");
     }
 
     #[test]
