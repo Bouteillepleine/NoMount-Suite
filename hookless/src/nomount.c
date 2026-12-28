@@ -713,6 +713,9 @@ static __always_inline int nm_absent_errno(const struct inode *ino, unsigned int
     return ((flags & LOOKUP_CREATE) && ino && IS_RDONLY(ino)) ? -EROFS : -ENOENT;
 }
 
+#ifndef SB_RDONLY
+#define SB_RDONLY MS_RDONLY
+#endif
 static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, struct nm_rule_info *rule_info)
 {
     struct inode *inode;
@@ -806,6 +809,11 @@ static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, st
     } else {
         struct inode *real_inode = d_backing_inode(rule_info->r_path.dentry);
         inode->i_mode = real_inode->i_mode;
+        /* No hard link to an engine inode, from any directory: the VFS and ext4 both answer
+         * EMLINK at the ceiling, before the filesystem takes the inode for its own. */
+        if (!(virtual_sb->s_flags & SB_RDONLY) &&
+            (virtual_sb->s_max_links || virtual_sb->s_magic == EXT4_SUPER_MAGIC))
+            set_nlink(inode, UINT_MAX);
         /* Always the module's size. FIONREAD reads it straight off this inode, so a caller
          * served the stock file through it sees the module's (eo-6), but kernel_read_file()
          * sizes .ko and firmware loads from it too, and those readers ARE served the module:
@@ -875,6 +883,13 @@ static struct inode *nomount_create_new_inode(struct super_block *virtual_sb, st
     return inode;
 }
 
+/* What a rename replaces is the filesystem's own entry: the source directory's ops get it,
+ * and those need not be ours. */
+static __always_inline bool nm_wants_real_entry(const struct inode *dir, unsigned int flags)
+{
+    return (flags & LOOKUP_RENAME_TARGET) && !(dir->i_sb->s_flags & SB_RDONLY);
+}
+
 static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *dentry, unsigned int flags)
 {
     struct nm_iop *nm_iop;
@@ -894,7 +909,7 @@ static struct dentry *nomount_hijacked_lookup(struct inode *dir, struct dentry *
     if (pdir && !atomic_inc_not_zero(&pdir->refcount)) pdir = NULL;
     rcu_read_unlock();
 
-    if (unlikely(!pdir))
+    if (unlikely(!pdir || nm_wants_real_entry(dir, flags)))
         goto fallback;
 
     v_hash = full_name_hash(NULL, name, len);
@@ -3556,9 +3571,6 @@ static int nm_file_getattr(IDMAP_ARG const struct path *path, struct kstat *stat
  * calling in, and a second sb_start_write() on it under the inode lock deadlocks against a
  * freeze that starts in between (an absorbed APK and its source share /data): there only the
  * read-only test is left. *took says whether mnt_drop_write() is owed. */
-#ifndef SB_RDONLY
-#define SB_RDONLY MS_RDONLY
-#endif
 static int nm_want_write_under(struct vfsmount *mnt, struct super_block *v_sb, bool *took)
 {
     *took = false;
@@ -4001,6 +4013,8 @@ static struct dentry *nm_dir_lookup(struct inode *dir, struct dentry *dentry, un
     size_t len = dentry->d_name.len;
     bool hidden_rule = false;
 
+    if (unlikely(nm_wants_real_entry(dir, flags)))
+        return ERR_PTR(-EXDEV);
     if (info && info->dir_node) {
         u32 v_hash = full_name_hash(NULL, name, len);
         struct nm_rule_info rule_info;
@@ -4300,6 +4314,11 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
     parent_dir = d_inode(dentry->d_parent);
 #endif
     if (!parent_dir) return 1;
+    if (unlikely(nm_wants_real_entry(parent_dir, flags))) {
+        if (!injected && !d_is_negative(dentry)) return 1;
+        /* 0 would take the mounts on it away with it. */
+        return d_mountpoint(dentry) ? -EBUSY : 0;
+    }
 
     rcu_read_lock();
     nm_iop = __get_nm(smp_load_acquire(&parent_dir->i_op), struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
@@ -5665,6 +5684,80 @@ static inline int nomount_hijack_virtual_parent(struct nomount_dir_node *dir_nod
     return 0;
 }
 
+/* The filesystem's own ops of a hijacked directory. */
+static const struct inode_operations *nm_dir_orig_iop(struct inode *dir)
+{
+    const struct inode_operations *iop;
+    struct nm_iop *nm_iop;
+
+    rcu_read_lock();
+    iop = smp_load_acquire(&dir->i_op);
+    nm_iop = __get_nm(iop, struct nm_iop, fake_iop, lookup, nomount_hijacked_lookup);
+    if (nm_iop) iop = nm_iop->orig_iop;
+    rcu_read_unlock();
+    return iop;
+}
+
+/* An engine inode sits on the victim's superblock but is none of the filesystem's: f2fs
+ * writes it over the stock file's node, ext4 leaves it on the orphan list after its free.
+ * So a delete goes to the filesystem's own entry of that name. dir is locked by the VFS. */
+static int nomount_hijacked_unlink(struct inode *dir, struct dentry *dentry)
+{
+    const struct inode_operations *orig = nm_dir_orig_iop(dir);
+    struct dentry *real, *res;
+    struct inode *si;
+    int err;
+
+    if (unlikely(!orig->unlink)) return -EPERM;
+    if (likely(!d_inode(dentry) || !nm_is_own_inode(d_inode(dentry))))
+        return orig->unlink(dir, dentry);
+
+    real = d_alloc(dentry->d_parent, &dentry->d_name);
+    if (unlikely(!real)) return -ENOMEM;
+    res = orig->lookup(dir, real, 0);
+    if (res) {
+        dput(real);
+        if (IS_ERR(res)) return PTR_ERR(res);
+        real = res;
+    }
+    si = d_inode(real);
+    if (!si) {
+        err = -ENOENT;
+    } else if (S_ISDIR(si->i_mode)) {
+        err = -EISDIR;
+    } else {
+        inode_lock_nested(si, I_MUTEX_NONDIR2);
+        err = orig->unlink(dir, real);
+        inode_unlock(si);
+    }
+    d_drop(real);
+    dput(real);
+    return err;
+}
+
+static int nomount_hijacked_rmdir(struct inode *dir, struct dentry *dentry)
+{
+    const struct inode_operations *orig = nm_dir_orig_iop(dir);
+
+    if (unlikely(!orig->rmdir)) return -EPERM;
+    if (unlikely(d_inode(dentry) && nm_is_own_inode(d_inode(dentry)))) return -EBUSY;
+    return orig->rmdir(dir, dentry);
+}
+
+/* -EXDEV for a served file: callers copy it instead. */
+static int nomount_hijacked_rename(IDMAP_ARG struct inode *old_dir, struct dentry *old_dentry,
+                                   struct inode *new_dir, struct dentry *new_dentry,
+                                   unsigned int flags)
+{
+    const struct inode_operations *orig = nm_dir_orig_iop(old_dir);
+
+    if (unlikely(!orig->rename)) return -EPERM;
+    if (unlikely((d_inode(old_dentry) && nm_is_own_inode(d_inode(old_dentry))) ||
+                 (d_inode(new_dentry) && nm_is_own_inode(d_inode(new_dentry)))))
+        return -EXDEV;
+    return orig->rename(IDMAP_CALL old_dir, old_dentry, new_dir, new_dentry, flags);
+}
+
 static inline int nomount_hijack_dir_inode(struct nomount_dir_node *dir_node, struct inode *inode)
 {
     struct nm_iop *nm_iop;
@@ -5688,6 +5781,9 @@ static inline int nomount_hijack_dir_inode(struct nomount_dir_node *dir_node, st
 
     if (nm_iop->orig_iop->lookup) nm_iop->fake_iop.lookup = nomount_hijacked_lookup;
     nm_iop->fake_iop.getattr = nomount_hijacked_getattr;
+    if (nm_iop->orig_iop->unlink) nm_iop->fake_iop.unlink = nomount_hijacked_unlink;
+    if (nm_iop->orig_iop->rmdir) nm_iop->fake_iop.rmdir = nomount_hijacked_rmdir;
+    if (nm_iop->orig_iop->rename) nm_iop->fake_iop.rename = nomount_hijacked_rename;
     /* Before the publish, same reason as i_fop above. See nm_pin_module(). */
     nm_pin_module();
     smp_store_release(&inode->i_op, &nm_iop->fake_iop);
@@ -6053,6 +6149,7 @@ struct nm_ino_pop {
     int nsub;
     u64 hw;
     dev_t dev;
+    bool overlay;
 };
 
 #define NM_DEV_INO_SLOTS 16
@@ -6438,6 +6535,7 @@ static int nm_dir_ino_pop(const char *dirpath, bool want_dir, struct nm_ino_pop 
     pop->nsub = 0;
     pop->hw = 0;
     pop->dev = 0;
+    pop->overlay = false;
     if (kern_path(dirpath, LOOKUP_FOLLOW, &dp) != 0)
         return -ENOENT;
     {
@@ -6461,6 +6559,7 @@ static int nm_dir_ino_pop(const char *dirpath, bool want_dir, struct nm_ino_pop 
 #ifdef OVERLAYFS_SUPER_MAGIC
     sc->overlay = dp.dentry->d_sb->s_magic == OVERLAYFS_SUPER_MAGIC;
 #endif
+    pop->overlay = sc->overlay;
     if (sc->overlay) {
         sc->names = vzalloc(NM_INO_SAMPLES * (NAME_MAX + 1));
         if (!sc->names) { kfree(sc); path_put(&dp); return -ENOMEM; }
@@ -7126,6 +7225,21 @@ static unsigned long nm_place_dir_ino(struct nm_ino_pop *pop, u64 spread)
         nm_debug("inoplace: dev=%u:%u overlay counter -> ino=%llu\n",
                  MAJOR(pop->dev), MINOR(pop->dev), (unsigned long long)c);
         return nm_ino_take(pop, c);
+    }
+    /* One stock subfolder, or packed ones: just above the nearest. Not on overlayfs, whose
+     * own counter hands those numbers out next. */
+    if (di->used && pop->n && !pop->overlay) {
+        u64 hi = pop->v[pop->n - 1];
+
+        for (c = hi + 1; c <= hi + 64; c++) {
+            if (nm_ino_unavailable(pop, di, c))
+                continue;
+            nm_used_add(di->used, c);
+            nm_debug("inoplace: dev=%u:%u beside %llu -> ino=%llu\n",
+                     MAJOR(pop->dev), MINOR(pop->dev),
+                     (unsigned long long)hi, (unsigned long long)c);
+            return nm_ino_take(pop, c);
+        }
     }
     if (di->used && di->dmax > di->dmin + 1) {
         u64 span = di->dmax - di->dmin - 1;
