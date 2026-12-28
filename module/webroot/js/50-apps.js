@@ -433,15 +433,18 @@
   // with what to do. null is a thing it could not measure, which is no answer either way.
   function whyLines(w) {
     const yes = [], unknown = [];
+    if (w.installed === null) return ["Not measured: the list of installed apps could not be read. Try again."];
     if (!w.installed) return ["It is not installed."];
     if (!w.engine_ok) yes.push("NoMount’s engine is not running, so nothing is hidden. Open Status.");
     else if (w.paused) yes.push("It is shown until reboot. Tap Hide again.");
+    else if (w.hidden === null) unknown.push("Not measured: whether it is hidden now.");
     else if (!w.hidden) {
       yes.push(w.on_list ? "It is on your list, but not hidden now. Tap Apply now, or Reload on Status."
-                         : "It is not on your hide list. Add it with Hide from app.");
+        : w.on_list === null ? "It is not hidden now. Tap Reload on Status."
+        : "It is not on your hide list. Add it with Hide from app.");
     }
     if (w.started_before_hiding === true) yes.push("It was open before you hid it, so it can remember what it saw. Restart it.");
-    else if (w.started_before_hiding === null && w.running !== false) {
+    else if (w.started_before_hiding === null && w.hidden && w.running !== false) {
       unknown.push("Not measured: whether it was open before you hid it. Restart it to be sure.");
     }
     const sample = (Array.isArray(w.mount_sample) ? w.mount_sample : []).slice(0, 3).join(", ");
@@ -461,7 +464,7 @@
     if (w.public_files > 0) {
       yes.push(w.public_files === 1 ? "It sees 1 file you keep visible. See Always visible in Hiding."
         : "It sees " + w.public_files + " files you keep visible. See Always visible in Hiding.");
-    }
+    } else if (w.public_files === null) unknown.push("Not measured: the files you keep visible.");
     if (!yes.length) yes.push("NoMount found nothing it can fix for this app.");
     return yes.concat(unknown, "NoMount does not hide the root manager app, Zygisk, changed properties or an " +
       "unlocked bootloader, and it does not fix Play Integrity.");
@@ -472,9 +475,10 @@
     const r = await nm("why " + shq(pkg) + " --json");
     done();
     const w = r.errno === 0 ? parseJson(r) : null;
-    if (!w || typeof w.installed !== "boolean") { toast(r.errno !== 0 ? failText(r) : "Failed: no answer", "bad"); return; }
+    if (!w || w.installed === undefined) { toast(r.errno !== 0 ? failText(r) : "Failed: no answer", "bad"); return; }
     const restart = w.installed && w.running !== false &&
-      (w.started_before_hiding !== false || (w.mounts_seen > 0 && w.manager_umount === "on"));
+      (w.started_before_hiding || (w.started_before_hiding === null && w.hidden) ||
+       (w.mounts_seen > 0 && w.manager_umount === "on"));
     if (!(await confirmAction("Why does " + (LABELS[pkg] || pkg) + " still find root?", whyLines(w),
       restart ? "Restart app" : "Close", restart ? "ok" : "info", "Close"))) return;
     if (restart) restartApps([pkg]);

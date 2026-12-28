@@ -392,6 +392,16 @@ test(async () => {
   check('shown until reboot, and a file kept visible', await ask({ hidden: false, paused: true, public_files: 1 }),
     [['It is shown until reboot. Tap Hide again.', 'It sees 1 file you keep visible. See Always visible in Hiding.', NOT_OURS], 'Close']);
   check('engine down', (await ask({ hidden: false, engine_ok: false }))[0][0], 'NoMount’s engine is not running, so nothing is hidden. Open Status.');
+  // As `nomount why` prints them: null for all it could not read.
+  const none = { uid: null, on_list: null, hidden: null, running: null, started_before_hiding: null, mounts_seen: null, manager_umount: null, public_files: null };
+  check('nothing could be measured: no line says no', await ask(none),
+    [['NoMount found nothing it can fix for this app.', 'Not measured: whether it is hidden now.', 'Not measured: the mounts it can see.',
+      'Not measured: whether Umount modules is on for it in your root manager.', 'Not measured: the files you keep visible.', NOT_OURS], 'Close']);
+  check('  the app list could not be read', await ask(Object.assign({}, none, { installed: null })), [['Not measured: the list of installed apps could not be read. Try again.'], 'Close']);
+  check('  not hidden, the list could not be read', (await ask({ hidden: false, on_list: null, started_before_hiding: null }))[0],
+    ['It is not hidden now. Tap Reload on Status.', NOT_OURS]);
+  check('  not hidden and not on the list: no restart', await ask({ hidden: false, on_list: false, started_before_hiding: null }),
+    [['It is not on your hide list. Add it with Hide from app.', NOT_OURS], 'Close']);
   w = null;
   await p.run('whyOne')('com.a.bank', p.btn());
   check('no answer is an error', [p.open(), p.text('toast')], [false, 'Failed: no answer']);
