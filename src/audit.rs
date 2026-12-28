@@ -2214,9 +2214,12 @@ fn check_xattr_agrees_when_hidden(
             .meaning("None of the injected files could be opened even as root, so the question this check asks could not be put.");
     }
 
+    let stock = replaced_files();
+    use std::os::unix::fs::PermissionsExt;
+    let no_app_may = |p: &Path| p.metadata().is_ok_and(|m| m.permissions().mode() & 0o004 == 0);
     let counts = probe_as_uid(appid, || {
         let (mut leaked, mut inverse, mut denied) = (0u32, 0u32, 0u32);
-        let (mut other, mut served_ours) = (0u32, 0u32);
+        let (mut other, mut served_ours, mut twin, mut stock_view) = (0u32, 0u32, 0u32, 0u32);
         let mut same = [0u32; 3];
         for (i, (p, root_view)) in files.iter().enumerate() {
             let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) else {
@@ -2240,23 +2243,29 @@ fn check_xattr_agrees_when_hidden(
                     if xattr_answered {
                         leaked += 1;
                     }
-                } else {
+                } else if !no_app_may(p) {
                     other += 1;
                 }
             } else if !xattr_answered {
                 inverse += 1;
             } else if theirs.is_none() {
                 other += 1;
-            } else if !public.contains(*p) && theirs == *root_view {
+            } else if public.contains(*p) {
+                // Meant to be seen.
+            } else if theirs != *root_view {
+                stock_view += 1;
+            } else if stock.as_ref().and_then(|m| m.get(*p)) == Some(&true) {
+                twin += 1;
+            } else {
                 if let Some(slot) = same.get_mut(served_ours as usize) {
                     *slot = i as u32 + 1;
                 }
                 served_ours += 1;
             }
         }
-        [leaked, inverse, denied, other, served_ours, same[0], same[1], same[2]]
+        [leaked, inverse, denied, other, served_ours, twin, stock_view, same[0], same[1], same[2]]
     });
-    let [leaked, inverse, denied, other, served_ours, s0, s1, s2] = match counts {
+    let [leaked, inverse, denied, other, served_ours, twin, stock_view, s0, s1, s2] = match counts {
         Ok(c) => c,
         Err(e) => return e.into_check(NAME),
     };
@@ -2266,14 +2275,33 @@ fn check_xattr_agrees_when_hidden(
         .map(|(p, _)| p.display().to_string())
         .collect();
     let who = hidden_uid_label(appid, crate::blocklist::redact_hide_list());
-    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours], &same)
+    let replaced = stock.map(|_| [twin, stock_view]);
+    xattr_verdict(&who, files.len(), [leaked, inverse, denied, other, served_ours], replaced, &same)
+}
+
+/// Which live rules replace a ROM file. None when the engine cannot say.
+fn replaced_files() -> Option<std::collections::HashMap<PathBuf, bool>> {
+    // The oldest engine known to send the flag. Without it every rule would read as an added file.
+    const STOCK_FLAG_WIRE: u32 = 26;
+    let nm = Nm::new();
+    nm.version().is_ok_and(|v| v >= STOCK_FLAG_WIRE).then(|| nm.stock_rules()).flatten()
 }
 
 /// `n` = [leaked, inverse, denied, other, served_ours]: hidden files that answered xattr,
 /// opened files that refused it, files hidden (ENOENT), files that failed some other way,
 /// and files that opened with root's bytes on a non-public rule.
-fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check {
+///
+/// `replaced` = [same bytes as root, other bytes], for files that replace a ROM file. The first
+/// are then not in served_ours. None: the engine did not say which files those are.
+fn xattr_verdict(
+    who: &str,
+    files: usize,
+    n: [u32; 5],
+    replaced: Option<[u32; 2]>,
+    same: &[String],
+) -> Check {
     let [leaked, inverse, denied, other, served_ours] = n;
+    let [twin, stock_view] = replaced.unwrap_or_default();
     const NAME: &str = N_XATTR_HIDDEN;
     if leaked > 0 {
         return fail(
@@ -2311,12 +2339,19 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
         )
         .owner("the kernel engine");
     }
-    if denied == 0 && other == 0 && served_ours == 0 {
+    // The engine decides by app and rule, never by file: one file it kept from this app shows
+    // that a replaced file reading the same as root's is the ROM's own content.
+    let reached = denied > 0 || (replaced.is_some() && stock_view > 0);
+    let unchanged = match twin {
+        0 => String::new(),
+        n => format!("; {n} are the same as the ROM's own"),
+    };
+    if denied == 0 && other == 0 && served_ours == 0 && (twin == 0 || reached) {
         return na(
             NAME,
             format!(
                 "{who}: all {files} injected file(s) opened for the app as the stock file, or \
-                 are public - nothing is hidden from it to compare"
+                 are public - nothing is hidden from it to compare{unchanged}"
             ),
         )
         .meaning(
@@ -2333,8 +2368,24 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
     } else {
         format!(" ({})", same.join(", "))
     };
+    if !reached && other == 0 && served_ours == 0 && twin == 1 {
+        return chk(
+            NAME,
+            Verdict::Note,
+            format!(
+                "{who}: 1 of {files} injected file(s) could be compared, and it is the same as \
+                 the ROM's own"
+            ),
+        )
+        .meaning(
+            "A module replaces one ROM file with an identical copy, for example a hosts file \
+             without entries yet. The app you hid reads the same content either way, so this \
+             check cannot tell more. Nothing to fix.",
+        );
+    }
     // One such file can be an unedited hosts file; more than one is worth a look.
-    if denied == 0 && served_ours < 2 {
+    let too_few = if replaced.is_some() { served_ours == 0 && twin < 2 } else { served_ours < 2 };
+    if !reached && too_few {
         return unmeasured(
             NAME,
             format!(
@@ -2349,6 +2400,7 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
              the module's copy is identical to stock. Not tested.",
         );
     }
+    let served_ours = if reached { served_ours } else { served_ours + twin };
     if served_ours > 0 {
         return soft(
             NAME,
@@ -2369,7 +2421,7 @@ fn xattr_verdict(who: &str, files: usize, n: [u32; 5], same: &[String]) -> Check
     pass(
         NAME,
         format!(
-            "{who}: {denied} of {files} injected file(s) were hidden, and none of them answered xattr either"
+            "{who}: {denied} of {files} injected file(s) were hidden, and none of them answered xattr either{unchanged}"
         ),
     )
     .meaning("Every file hidden from an app you hid stayed hidden on the xattr surface too.")
@@ -3183,23 +3235,46 @@ mod tests {
     #[test]
     fn a_measured_xattr_disagreement_is_reported_even_when_nothing_was_hidden() {
         let who = "uid 10384 (hidden)";
-        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0], &[]);
+        let c = xattr_verdict(who, 40, [0, 3, 0, 0, 0], None, &[]);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("3 of 40"), "{}", c.evidence);
 
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0], &[]).verdict.tag(), "PASS");
-        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0], &[]).verdict.tag(), "WARN");
-        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0], &[]).verdict.tag(), "FAIL");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 5, 0, 0], None, &[]).verdict.tag(), "PASS");
+        assert_eq!(xattr_verdict(who, 40, [0, 2, 5, 0, 0], None, &[]).verdict.tag(), "WARN");
+        assert_eq!(xattr_verdict(who, 40, [1, 2, 5, 0, 0], None, &[]).verdict.tag(), "FAIL");
     }
 
     #[test]
     fn a_hidden_app_served_the_modules_bytes_is_not_a_pass() {
         let who = "uid 10384 (hidden)";
         let same = ["/system/etc/hosts".to_string()];
-        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2], &same);
+        let c = xattr_verdict(who, 40, [0, 0, 5, 0, 2], None, &same);
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
         assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn unchanged_copies_of_rom_files_are_no_warning_once_hiding_is_shown_to_work() {
+        let v = |n, r| xattr_verdict("uid 10384 (hidden)", 40, n, Some(r), &[]);
+        // GT8 Pro: 19 unchanged copies beside files kept from the app, or seen as stock.
+        let c = v([0, 0, 5, 0, 0], [19, 0]);
+        assert_eq!(c.verdict.tag(), "PASS", "{}", c.evidence);
+        assert!(c.evidence.contains("19 are the same as the ROM's own"), "{}", c.evidence);
+        assert_eq!(v([0; 5], [19, 21]).verdict.tag(), "N/A");
+        // Nothing at all kept from the app: hiding may not work.
+        assert_eq!(v([0; 5], [2, 0]).verdict.tag(), "WARN");
+        // An added file the app can read, even one.
+        assert_eq!(v([0, 0, 0, 0, 1], [0, 0]).verdict.tag(), "WARN");
+        assert_eq!(v([0, 0, 5, 0, 1], [19, 21]).verdict.tag(), "WARN");
+    }
+
+    #[test]
+    fn one_unedited_hosts_file_is_a_note() {
+        let v = |n, r| xattr_verdict("uid 10384 (hidden)", 1, n, r, &[]);
+        assert_eq!(v([0; 5], Some([1, 0])).verdict.tag(), "NOTE");
+        assert_eq!(v([0, 0, 0, 1, 0], Some([1, 0])).verdict.tag(), "UNMEASURED", "one could not be opened");
+        assert_eq!(v([0, 0, 0, 0, 1], None).verdict.tag(), "UNMEASURED", "an engine that does not say");
     }
 
     #[test]
@@ -3237,12 +3312,12 @@ mod tests {
     #[test]
     fn nothing_hidden_from_the_app_reads_na_only_when_every_file_opened_as_stock() {
         let who = "uid 10384 (hidden)";
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0], &[]).verdict.tag(), "N/A");
-        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0], &[]);
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 0], None, &[]).verdict.tag(), "N/A");
+        let c = xattr_verdict(who, 40, [0, 0, 0, 2, 0], None, &[]);
         assert_eq!(c.verdict.tag(), "UNMEASURED", "{}", c.evidence);
         assert!(c.evidence.contains("2 failed to open"), "{}", c.evidence);
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], &[]).verdict.tag(), "UNMEASURED");
-        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 2], &[]).verdict.tag(), "WARN");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 1], None, &[]).verdict.tag(), "UNMEASURED");
+        assert_eq!(xattr_verdict(who, 40, [0, 0, 0, 0, 2], None, &[]).verdict.tag(), "WARN");
     }
 
     #[test]
