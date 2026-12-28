@@ -37,11 +37,13 @@
     </div>
   </header>
 
-  <div class="banner" id="incwarn" hidden></div>
-  <div class="banner" id="rebootwarn" hidden></div>
-  <div class="banner" id="enginewarn" hidden></div>
-
+  <div class="pager" id="pager">
   <section class="tab on" id="tab-status" role="tabpanel" aria-labelledby="nb-status">
+  <div class="notices" id="notices">
+    <div class="banner" id="incwarn" hidden></div>
+    <div class="banner" id="rebootwarn" hidden></div>
+    <div class="banner" id="enginewarn" hidden></div>
+  </div>
   <div class="banner" id="banner" hidden>Open this page from the KernelSU / APatch manager's WebUI to control the module.</div>
 
   <div class="card hero">
@@ -102,9 +104,11 @@
 
   
 
+  <div class="foot"><span class="footver"></span></div>
   </section>
 
   <section class="tab" id="tab-hiding" role="tabpanel" aria-labelledby="nb-hiding">
+  <div class="notices"></div>
 
   <div class="sec"><i></i><b>Apps to hide from</b></div>
   <div class="card" id="cardPerUID">
@@ -220,8 +224,10 @@
     </div>
   </div>
 
+  <div class="foot"><span class="footver"></span></div>
   </section>
   <section class="tab" id="tab-rules" role="tabpanel" aria-labelledby="nb-rules">
+  <div class="notices"></div>
   <div class="sec"><i></i><b>Served content</b></div>
   <div class="card">
     <div class="card-h clp" role="button" tabindex="0" aria-expanded="false" data-act="toggleRules" data-act-key="activateOnEnter">
@@ -291,9 +297,11 @@
     <div class="list u-hide" id="modules"></div>
   </div>
 
+  <div class="foot"><span class="footver"></span></div>
   </section>
 
   <section class="tab" id="tab-diag" role="tabpanel" aria-labelledby="nb-diag">
+  <div class="notices"></div>
 
   <div class="sec"><i></i><b>Diagnosis</b></div>
   <div class="card" id="cardChecks">
@@ -415,9 +423,10 @@
     </div>
   </details>
 
+  <div class="foot"><span class="footver"></span></div>
 </section>
 
-  <div class="foot"><span id="footver"></span></div>
+  </div>
 </div>
 
 <svg width="0" height="0" aria-hidden="true" focusable="false" class="u-abs">
@@ -466,6 +475,8 @@
     </div>
   </div>
 </div>
+
+<svg class="edge" id="edge" viewBox="0 0 34 170" aria-hidden="true"><path d="M0 0C0 40 30 50 30 85S0 130 0 170Z" fill="#59606f" fill-opacity=".92"/><path d="M15 78l-7 7 7 7" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
 
 <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
