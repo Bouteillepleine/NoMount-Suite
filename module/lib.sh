@@ -185,15 +185,20 @@ nm_stage() {
     unset _st_cur _st_b _st_s
 }
 
+# The last stage of the boot before this one, whether or not this one wrote its own yet.
+nm_stage_last() {
+    _sl_boot=""; _sl_stage=""
+    [ -f "$NMDIR/stage" ] && read -r _sl_boot _sl_stage < "$NMDIR/stage"
+    if [ "$_sl_boot" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
+        _sl_boot=""; _sl_stage=""
+        [ -f "$NMDIR/stage.prev" ] && read -r _sl_boot _sl_stage < "$NMDIR/stage.prev"
+    fi
+}
+
 # Called once per boot when the guard counts it: the previous boot's last stage and why
 # the device restarted, capped at five lines, so a park shows a pattern rather than a count.
 nm_stage_history() {
-    _sh_boot=""; _sh_stage=""
-    [ -f "$NMDIR/stage" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage"
-    if [ "$_sh_boot" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
-        _sh_boot=""; _sh_stage=""
-        [ -f "$NMDIR/stage.prev" ] && read -r _sh_boot _sh_stage < "$NMDIR/stage.prev"
-    fi
+    nm_stage_last
     _sh_panic=no
     grep -qsE 'Kernel panic|Internal error|BUG:|watchdog' /sys/fs/pstore/console-ramoops* \
         /sys/fs/pstore/dmesg-ramoops* 2>/dev/null && _sh_panic=yes
@@ -201,9 +206,9 @@ nm_stage_history() {
     [ -n "$_sh_why" ] || cat "$NM_BOOT_ID" > "$NMDIR/.history_reason" 2>/dev/null
     {
         tail -n 4 "$NMDIR/guard.history" 2>/dev/null
-        echo "boot $1: the boot before reached ${_sh_stage:-no recorded stage}; bootreason=${_sh_why:-?}; kernel panic in pstore: $_sh_panic"
+        echo "boot $1: the boot before reached ${_sl_stage:-no recorded stage}; bootreason=${_sh_why:-?}; kernel panic in pstore: $_sh_panic"
     } > "$NMDIR/guard.history.nm$$" 2>/dev/null && mv -f "$NMDIR/guard.history.nm$$" "$NMDIR/guard.history"
-    unset _sh_boot _sh_stage _sh_panic _sh_why
+    unset _sl_boot _sl_stage _sh_panic _sh_why
 }
 
 # The OP11 sets ro.boot.bootreason only after post-fs-data, so this boot's history line
@@ -686,6 +691,27 @@ nm_guard_bump() {
         nmlog "disabled, skipping the mount pass"
         return 1
     fi
+# A boot that ran without us (the manager's safe mode, or NoMount turned off) and finished ends
+# the streak: Android stamps the end of every boot, and the last boot we counted never got
+# there. Once per streak, or a phone that dies right at boot_completed would never park.
+nm_guard_other_boot() {
+    _gd=$(stat -c %Y "${NM_BOOTSTAT:-/data/misc/bootstat/last_boot_time_utc}" 2>/dev/null)
+    _go=$(cat "$NMDIR/guard.done" 2>/dev/null)
+    if [ "$COUNT" -gt 0 ] && [ "$_go" = used ]; then
+        _gd=used
+    elif [ "$COUNT" -gt 0 ] && [ -n "$_gd" ] && [ -n "$_go" ] && [ "$_gd" != "$_go" ]; then
+        nm_stage_last
+        case "$_sl_stage" in
+            lkm-load|mount-pass|early-absorb|waiting-for-boot-completed)
+                nmlog "a boot without NoMount finished since the last failed one: the guard counts again from the start"
+                COUNT=0; [ -e "$NMDIR/probation" ] && COUNT=1
+                _gd=used ;;
+        esac
+    fi
+    echo "$_gd" > "$NMDIR/guard.done" 2>/dev/null
+    unset _gd _go _sl_boot _sl_stage
+}
+
     [ "$COUNT" -lt "$GUARD_MAX" ] && return 0
 
     _gprob=0
@@ -710,6 +736,7 @@ nm_guard_bump() {
         echo "suite=$(sed -n 's/^version=//p' "$MODDIR/module.prop" 2>/dev/null | head -1)"
         echo "modules_enabled=$(nm_incident_modules)"
         nm_incident_since_good
+    nm_guard_other_boot
         nm_incident_pstore
         nm_incident_evidence 0
     } > "$NMDIR/incident.nm$$" 2>/dev/null
@@ -880,7 +907,7 @@ nm_soft_session() {
     [ "$(nm_ssc_base)" -gt 0 ]
 }
 
-# A resume or re-arm in this very boot: the probation is for the next one.
+# A resume, re-arm or install in this very boot: the probation is for the next one.
 nm_probation_waits() {
     [ -s "$NMDIR/probation" ] && [ "$(cat "$NMDIR/probation")" = "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]
 }
@@ -938,6 +965,7 @@ nm_watchers_stop() {
 }
 
 # `nomount guard pause` leaves pause-next; the first boot script turns it into `disabled`
+    [ -e "$NMDIR/probation" ] && [ -d "${NM_MODULES}_update/meta-nomount" ] && return 0
 # before anything loads. A park the guard is about to make, or made, wins and drops it. The
 # boot id keeps a script that runs again in the boot it was tapped in from taking it early.
 nm_pause_take() {

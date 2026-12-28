@@ -103,6 +103,51 @@ check "a probation boot snapshots the tombstones it starts with" \
 rm -f "$NM_TOMBSTONES/tombstone_00"; NM_TOMBSTONES=/data/tombstones
 
 echo
+echo "an install while a boot is still running"
+NM_MODULES="$WORK/m/modules"; upd="${NM_MODULES}_update/meta-nomount"
+install() { echo 1 > "$NMDIR/bootcount"; : > "$NMDIR/probation"; mkdir -p "$upd"; }
+held() { echo "$(cat "$NMDIR/bootcount" 2>/dev/null || echo none) $([ -e "$NMDIR/probation" ] && echo on || echo off)"; }
+fresh; boot foreground; c=$(cat "$NMDIR/bootcount"); nm_guard_fg_done; nm_guard_late_hold "$c"; install; nm_guard_late_release
+check "its late pass leaves the new version's probation alone" "$(held)" "1 on"
+nm_guard_pass 1 true
+check "  and so does the pass after the unlock" "$(held)" "1 on"
+rmdir "$upd"; boot foreground; boot foreground
+check "  so one failed boot of the new version parks it" "$(tripped) $(grep -c '^probation=1' "$NMDIR/incident.log")" "tripped 1"
+fresh; boot foreground; c=$(cat "$NMDIR/bootcount"); install; nm_guard_fg_done; nm_guard_late_hold "$c"; nm_guard_late_release
+check "the same when it lands before the first passes are done" "$(held)" "1 on"
+rmdir "$upd"; boot clean
+check "  and a clean boot of the new version ends it" "$(held)" "none off"
+NM_MODULES=/data/adb/modules
+
+echo
+echo "a boot that finished without NoMount: the manager's safe mode, or the module turned off"
+NM_BOOTSTAT="$WORK/last_boot"; t=1000
+# Android stamps the end of every boot, ours or not.
+finished() { t=$((t + 1)); : > "$NM_BOOTSTAT"; touch -d "@$t" "$NM_BOOTSTAT"; }
+dies() { boot foreground; nm_stage "${1:-waiting-for-boot-completed}"; }
+good() { fresh; finished; boot clean; finished; }
+good; dies; dies; finished; boot foreground
+check "after two failed boots the next one runs" "$(tripped) $(cat "$NMDIR/bootcount")" "armed 1"
+check "  and boot.log says why" "$(grep -c 'a boot without NoMount finished' "$BOOTLOG")" "1"
+nm_stage waiting-for-boot-completed; dies; finished; dies
+check "  but only once: a loop that goes on still parks" "$(tripped)" "tripped"
+good; dies; dies; finished; boot clean; finished; dies; dies; finished; boot foreground
+check "  a clean boot in between allows it again" "$(tripped)" "armed"
+good; dies; dies; dies
+check "without such a boot the third parks" "$(tripped)" "tripped"
+good; install; rmdir "$upd"; dies; finished; boot foreground
+check "after an update that failed once the next one runs" "$(tripped) $(held)" "armed 2 on"
+nm_stage mount-pass; boot foreground
+check "  still on probation" "$(tripped)" "tripped"
+good; for i in 1 2 3; do dies foreground-done; finished; done
+check "boots that finish and then die still park" "$(tripped)" "tripped"
+good; for i in 1 2 3 4; do dies; finished; done
+check "  also when they die the moment they finish, one boot later" "$(tripped)" "tripped"
+good; rm -f "$NM_BOOTSTAT"; dies; dies; dies
+check "no such stamp on the phone: counted as before" "$(tripped)" "tripped"
+unset NM_BOOTSTAT upd t c
+
+echo
 echo "what a park records"
 fresh; boot clean
 check "a clean boot saves what it ran on" "$(sed -n 's/^suite=//p' "$NMDIR/lastgood")" "vtest"

@@ -415,6 +415,7 @@ if command -v ksud >/dev/null 2>&1; then
     ksud module metamodule >/dev/null 2>&1
     _mmrc=$?
     [ "$_mmrc" = 2 ] && grep -q metamount.sh "$(command -v ksud)" 2>/dev/null && _mmrc=0
+rm -f "$NMDIR/guard.done"
 elif [ -n "${APATCH:-}" ] || command -v apd >/dev/null 2>&1; then
     # The same string test as ksud's fallback above: a manager that can call metamount.sh names it.
     _apd=$(command -v apd 2>/dev/null)
