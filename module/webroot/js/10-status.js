@@ -94,6 +94,15 @@
       if (!CHECK_RUNNING) renderCheck(CHECK);
       refreshStealth();
     }
+    if (REARMED && (d.ok ? d.rules === 0 : ENGINE_STATE === "absent")) {
+      $("state").textContent = "Reboot to finish";
+      $("substate").textContent = "NoMount comes back on at the next boot.";
+      addAction($("substate"), "rebootDevice", "Reboot");
+      heroDot("down");
+      $("mRules").textContent = " - ";
+      $("mOv").textContent = " - ";
+      return 0;
+    }
     // A paused or parked boot loads no engine module, so its absence is not the news.
     const offNow = GUARD_TRIPPED === true && /no NoMount engine/.test(d.err || "");
     if (!d.ok && !offNow) {
@@ -525,12 +534,14 @@
     const c = cr.errno === 0 ? cr.stdout.trim() : "";
     const paused = dr.stdout.trim() === "paused";
     const disabled = paused || dr.stdout.trim() === "1";
-    const wasTripped = GUARD_TRIPPED, wasPaused = GUARD_PAUSED, wasNext = PAUSE_NEXT;
+    const wasTripped = GUARD_TRIPPED, wasPaused = GUARD_PAUSED, wasNext = PAUSE_NEXT, wasRearmed = REARMED;
     PAUSE_NEXT = dr.stdout.trim() === "next";
     GUARD_PAUSED = paused;
     GUARD_TRIPPED = disabled;
+    REARMED = rearmedNow && !disabled;
     paintHideLine();
-    if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT) {
+    if (wasRearmed !== REARMED) refreshRebootNotice();
+    if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT || wasRearmed !== REARMED) {
       refreshStatus();
       paintModuleMetric();
       if (!CHECK_RUNNING) renderCheck(CHECK); else paintHealthLine(CHECK);

@@ -426,6 +426,8 @@
   let GUARD_PAUSED = false;
   // A pause tapped since the last boot: everything still runs until the reboot.
   let PAUSE_NEXT = false;
+  // Re-armed or resumed in this boot, which started off: the next one serves again.
+  let REARMED = false;
   // The switch for every module: boot takes over the mounts they make. null until read.
   let TAKEOVER = null;
   // Apps on the hide list (-1: could not be checked), and whether the hero is otherwise clean.

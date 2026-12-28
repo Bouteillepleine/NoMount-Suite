@@ -64,6 +64,7 @@ const row = (id, verdict, more) => Object.assign({ id, section: 'device', name: 
 
 // `answers` is a list of [pattern, answer]; the first that matches a command wins.
 async function page(opt = {}) {
+  let waiting = 0;
   const ids = {}, asked = [], store = new Map(Object.entries(opt.store || {}));
   const HID = new Set([...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\shidden[\s>]/g)].map((m) => m[1]));
   const $ = (id) => {
@@ -111,7 +112,8 @@ async function page(opt = {}) {
     if (cmd.startsWith('(\n')) cmd = cmd.slice(2, -2);
     asked.push(cmd);
     const a = reply(cmd);
-    setTimeout(() => w[cb](a.rc, a.out, a.err), a.ms || 0);
+    waiting++;
+    setTimeout(() => { waiting--; w[cb](a.rc, a.out, a.err); }, a.ms || 0);
   } };
   const box = vm.createContext({ window: w, document: doc, console, setTimeout, clearTimeout, atob, TextDecoder, Uint8Array, history: w.history,
     localStorage: storage, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { reload() {} },
@@ -124,12 +126,23 @@ async function page(opt = {}) {
     sent: (re) => asked.filter((c) => re.test(c)).length,
     open: () => !$('confirm').hidden,
     title: () => ($('confirm').hidden ? null : $('cfTitle').textContent),
-    // Wait out the moment in which a new pop-up ignores taps.
-    async yes() { await p.wait(420); $('cfYes').onclick(); await p.idle(); },
-    async no() { await p.wait(420); $('cfNo').onclick(); await p.idle(); },
+    // Once a pop-up is open, wait out the moment in which it ignores taps.
+    async answer(id) {
+      for (let i = 0; i < 200 && !p.open(); i++) await p.wait(20);
+      await p.wait(450);
+      $(id).onclick();
+      await p.idle();
+    },
+    yes: () => p.answer('cfYes'),
+    no: () => p.answer('cfNo'),
     wait: (ms) => new Promise((r) => setTimeout(r, ms)),
-    // Until no command has been asked for a moment.
-    async idle() { let n = -1; while (n !== asked.length) { n = asked.length; await p.wait(60); } } };
+    // Until every command is answered and no new one came for a while.
+    async idle() {
+      for (let quiet = 0, n = -1; quiet < 4; await p.wait(20)) {
+        quiet = !waiting && n === asked.length ? quiet + 1 : 0;
+        n = asked.length;
+      }
+    } };
   for (const f of PARTS) vm.runInContext(fs.readFileSync(path.join(WEBROOT, f), 'utf8'), box, { filename: f });
   await p.idle();
   return p;
@@ -145,7 +158,7 @@ test(async () => {
   p.run('confirmAction("Reboot now?", "b", "Reboot")').then((v) => got.push(['second', v]));
   await p.wait(0);
   check('a second pop-up waits for the first', [p.title(), got], ['Stop hiding?', []]);
-  await p.yes();
+  await p.wait(450); p.$('cfYes').onclick(); await p.wait(0);
   check('  the first got its own answer, then the second opens', [p.title(), got], ['Reboot now?', [['first', true]]]);
   p.$('cfYes').onclick(); await p.wait(0);
   check('  a double tap does not answer the second', [p.title(), got.length], ['Reboot now?', 1]);
@@ -223,6 +236,37 @@ test(async () => {
   p.run('(f) => { setTimeout = f; }')((f, t) => { ms.push(t); return real(() => {}, 0); });
   ['Saved', 'Reloaded · 3 files added, 1 removed · 2 wait for a reboot', 'x'.repeat(150)].forEach((m) => p.run('toast')(m, 'ok'));
   check('a message stays as long as it takes to read', ms, [2400, 4420, 8000]);
+});
+const NO_ENGINE = { rc: 1, err: 'nm: no NoMount engine in this kernel (errno 93)' };
+test(async () => {
+  let parked = true;
+  const p = await page({ answers: [
+    [/D=\/data\/adb\/nomount\/disabled/, () => (parked ? '1' : '0')], [/\$N\/probation/, () => (parked ? '00' : '11')],
+    [/ guard rearm$/, () => { parked = false; return 'guard re-armed - reboot to re-enable the Suite.'; }],
+    [/ guard suspects$/, 'none\tnothing\tx'], [/ vfs list$/, NO_ENGINE], [/nm' v /, NO_ENGINE], [/meta-nomount\/lkm \]/, 'lkm'],
+  ] });
+  check('parked by the guard', p.text('state'), 'Disabled');
+  p.run('rearm')(p.btn()); await p.yes(); await p.no();
+  const want = ['Reboot to finish', 'NoMount comes back on at the next boot. Reboot', false, true];
+  const got = () => [p.text('state'), p.text('substate'), p.$('rebootwarn').hidden, /NoMount comes back on/.test(p.text('rebootwarn'))];
+  check('re-armed, then Cancel: Status says to reboot', got(), want);
+  await p.run('refreshAll')(); await p.idle();
+  check('  also after Refresh', got(), want);
+});
+test(async () => {
+  const p = await page({ answers: [[/ module takeover 'off'$/, 'ok'], [/\$N\/probation/, '11'], [/ vfs list$/, '']] });
+  check('resumed with the engine built in: no advice to press Reload', [p.text('state'), /Reload/.test(p.text('substate'))], ['Reboot to finish', false]);
+});
+test(async () => {
+  const p = await page({ answers: [[/ module takeover 'off'$/, 'ok']] });
+  check('nothing waits for a reboot', p.$('rebootwarn').hidden, true);
+  p.run('setTakeover')(p.btn(), 'off'); await p.yes(); await p.no();
+  const got = () => [p.$('rebootwarn').hidden, /your module choice is saved/.test(p.text('rebootwarn'))];
+  check('a saved choice, then Cancel: the banner stays', got(), [false, true]);
+  await p.run('refreshAll')(); await p.idle();
+  check('  also after Refresh', got(), [false, true]);
+  const q = await page({ store: { nm_reboot_note: JSON.stringify({ boot: 'another-boot', why: ['module'] }) } });
+  check('  not after the reboot', q.$('rebootwarn').hidden, true);
 });
 
 (async () => {

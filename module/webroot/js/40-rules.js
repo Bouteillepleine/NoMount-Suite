@@ -201,6 +201,7 @@
     const r = await nm("module takeover " + shq(to));
     done();
     toast(r.errno === 0 ? "Saved · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
+    if (r.errno === 0) noteReboot("module");
     await refreshModules();
     if (r.errno === 0) rebootDevice(null, "Your choice is saved.");
   }
@@ -241,6 +242,7 @@
       msg = ok ? "Saved. Files on my_* partitions change at the next reboot"
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
+    if (ok && reboot) noteReboot("module");
     // Back to Serve takes it off a list, so that one gets an Undo, and no popup over it.
     const undo = r.errno === 0 && to === "serve";
     if (undo) {
@@ -259,6 +261,7 @@
     let r = skip ? await nm("module skip " + shq(id)) : { errno: 0 };
     if (r.errno === 0 && left) r = await nm("module leave " + shq(id));
     if (r.errno === 0 && skip && !own) r = await nm("reload");
+    if (r.errno === 0 && own) noteReboot("module");
     toast(r.errno !== 0 ? "Could not undo. " + failText(r)
           : own ? "Put back · reboot to finish" : "Put back", r.errno === 0 ? "ok" : "bad");
     RULES = null;

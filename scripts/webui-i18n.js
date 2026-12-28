@@ -207,7 +207,7 @@ const CALLS = [
   [/\b(?:ksuPaint|isoPaint)\(/g, [1]],
   [/\.textContent = /g, [0], ';'],
 ];
-const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS'];
+const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS', 'NOTES'];
 for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWith('.js') && n !== '05-i18n.js')) {
   const src = read('js/' + f);
   for (const [re, idx, stop] of CALLS) {
@@ -283,6 +283,7 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  'NoMount comes back on',
 ];
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 

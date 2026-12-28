@@ -969,6 +969,7 @@
     RESTORE_BUSY = false;
     toast(r.errno === 0 ? "Restored · reboot to finish" : failText(r), r.errno === 0 ? "ok" : "bad");
     if (r.errno !== 0) return;
+    noteReboot("restore");
     await restoreClose();
     await refreshAll();
     rebootDevice(null, "Your settings are restored.");
@@ -1042,6 +1043,24 @@
     if (ok || r.errno === 3) recheck();
   }
 
+  // Choices saved in this boot that only the next one applies, for the banner.
+  const NOTE_KEY = "nm_reboot_note";
+  const NOTES = {
+    module: "your module choice is saved",
+    restore: "your settings are restored",
+  };
+  function rebootNotes() {
+    let n = null;
+    try { n = JSON.parse(localStorage.getItem(NOTE_KEY) || "null"); } catch (e) {}
+    return n && BOOT_ID && n.boot === BOOT_ID && Array.isArray(n.why)
+      ? n.why.filter(function (k) { return Object.prototype.hasOwnProperty.call(NOTES, k); }) : [];
+  }
+  function noteReboot(why) {
+    if (!BOOT_ID) return;
+    const all = new Set(rebootNotes().concat([why]));
+    try { localStorage.setItem(NOTE_KEY, JSON.stringify({ boot: BOOT_ID, why: [...all] })); } catch (e) {}
+    refreshRebootNotice();
+  }
   // Everything that waits for a reboot, in one line.
   async function refreshRebootNotice() {
     const w = $("rebootwarn");
@@ -1063,6 +1082,8 @@
     if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
     // While parked or paused a reboot alone serves nothing.
     if (PENDING_MY > 0 && GUARD_TRIPPED !== true) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
+    if (REARMED) why.push("NoMount comes back on");
+    rebootNotes().forEach(function (k) { why.push(NOTES[k]); });
     if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
     w.hidden = !why.length;
     if (why.length) {
