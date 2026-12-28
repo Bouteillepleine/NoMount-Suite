@@ -39,7 +39,10 @@ list) [ -e /tmp/vanish ] && ! grep -q " /system/etc/hosts " /proc/self/mountinfo
 	cat $T ;;
 clear) : > $T ;;
 add) shift; P=; [ "${1:-}" = --public ] && { P=" (public)"; shift; }
-	while [ $# -ge 2 ]; do drop "$1"; echo "$1 -> $2$P" >> $T; shift 2; done ;;
+	while [ $# -ge 2 ]; do
+		# As the engine: the source has to be there, and what it is now is what gets served.
+		[ ! -e /tmp/serve ] || { mkdir -p "${1%/*}"; cat "$2" > "$1.n" && mv "$1.n" "$1"; } || exit 1
+		drop "$1"; echo "$1 -> $2$P" >> $T; shift 2; done ;;
 del) drop "$2" ;;
 rule) # rule add|del [--public] --uid-range R --uid-excluded LIST target [source]
 	P=; [ "$3" = --public ] && { P=" (public)"; set -- "$1" "$2" "${@:4}"; }
@@ -256,6 +259,26 @@ touch "$M/ads/disable"; boot
 check "disabled: the other mount is taken over" "$(state)" "$OWN"
 rm -r "$M/ads"; boot
 check "removed: the other mount is taken over" "$(state)" "$OWN"
+
+echo "a module's link to a file it adds as well"
+down hosts; down other; rm -r "$M"; L=$M/app/system
+mkdir -p "$L/app/X/lib" "$L/lib64" "$L/etc/newdir"; : > "$R/tmp/serve"
+echo new > "$L/lib64/new.so"; echo patched > "$L/lib64/old.so"; echo f > "$L/etc/newdir/f"
+ln -s /system/lib64/new.so "$L/app/X/lib/new.so"; ln -s /system/lib64/old.so "$L/app/X/lib/old.so"
+ln -s /system/app/X/lib/new.so "$L/app/X/lib/a.so"
+stock() { rm -rf "$R/system/app" "$R/system/lib64" "$R/system/etc/newdir"; mkdir -p "$R/system/lib64"; echo stock > "$R/system/lib64/old.so"; : > "$R/tmp/rules"; }
+links() { for f in new old a; do cat "$R/system/app/X/lib/$f.so" 2>/dev/null || echo none; done | tr '\n' ' '; }
+stock; n plan > "$R/tmp/log"
+check "the plan does not call it unservable" "$(grep -c UNSERVABLE "$R/tmp/log")" 0
+n mount > "$R/tmp/log"; check "the boot pass serves it, with the module's own file" "rc=$? $(links)" "rc=0 new patched new "
+n reload > "$R/tmp/log"; check "  and a reload has nothing left to add" "$(grep -c '+0 ~0 -0 rules.* 0 failed' "$R/tmp/log")" 1
+echo newer > "$L/lib64/n"; mv "$L/lib64/n" "$L/lib64/old.so"; n reload > /dev/null
+check "  a new version of the file reaches the link too" "$(links)" "new newer new "
+stock; touch "$M/app/disable"; n mount > /dev/null; rm "$M/app/disable"
+n reload > "$R/tmp/log"; check "turned on without a reboot: the first reload serves it" "rc=$? $(links)" "rc=0 new newer new "
+ln -s /system/lib64/gone.so "$L/app/X/lib/gone.so"; ln -s /system/etc/newdir "$L/app/X/lib/dir"
+stock; n mount > "$R/tmp/log"; check "a link to nothing still fails" "rc=$? $(grep -c 'module file missing: .*/gone.so' "$R/tmp/log")" "rc=3 1"
+check "  and one to a folder the module adds is left out" "$(grep -c "skipping .*/dir - it is a symlink to a directory" "$R/tmp/log") $(grep -c '^/system/app/X/lib/dir ' "$R/tmp/rules")" "1 0"
 
 [ "$fails" = 0 ] && echo "same file: ok" || echo "same file: $fails failed"
 [ "$fails" = 0 ]
