@@ -497,10 +497,19 @@ fn one_per_copy(procs: &[Proc]) -> Vec<&Proc> {
     procs.iter().filter(|p| seen.insert(p.uid)).collect()
 }
 
+/// How many module mounts one copy of the app sees, and some of them. None when not read.
+type Seen = Option<(usize, Vec<PathBuf>)>;
+
 /// The copy that sees the most mounts. None when none is known to see any and one was not read.
-fn worst(seen: Vec<Option<(usize, Vec<PathBuf>)>>) -> Option<(usize, Vec<PathBuf>)> {
+fn worst(seen: Vec<Seen>) -> Seen {
     let unread = seen.iter().any(Option::is_none);
     seen.into_iter().flatten().max_by_key(|m| m.0).filter(|m| m.0 > 0 || !unread)
+}
+
+/// The copy whose setting matters: the one that sees the most mounts, if any sees one.
+fn copy_with_mounts(seen: &[(u32, Seen)]) -> Option<u32> {
+    let counted = seen.iter().filter_map(|(uid, m)| Some((*uid, m.as_ref()?.0)));
+    counted.filter(|c| c.1 > 0).max_by_key(|c| c.1).map(|c| c.0)
 }
 
 /// Whether the manager unmounts for an app: its own setting, then the switch for all apps.
@@ -631,7 +640,11 @@ fn gather_why(package: &str) -> Why {
     }
     let hidden = w.hidden;
     let may_filter = || hidden != Some(false) && nm.ghost_present() != Some(false);
-    w.mounts = worst(one_per_copy(&procs).into_iter().map(|p| mounts_seen(p, may_filter)).collect());
+    let seen: Vec<_> = one_per_copy(&procs).into_iter().map(|p| (p.uid, mounts_seen(p, may_filter))).collect();
+    if let Some(uid) = copy_with_mounts(&seen) {
+        w.manager_umount = umounts(crate::ksu::uid_should_umount(uid), crate::manager::kernel_umount_enabled);
+    }
+    w.mounts = worst(seen.into_iter().map(|s| s.1).collect());
     w
 }
 
@@ -754,6 +767,8 @@ mod tests {
         assert_eq!(worst(vec![none(), two()]), two(), "a clone still sees them");
         assert_eq!(worst(vec![None, two()]), two());
         assert_eq!(worst(vec![none(), None]), None, "0 is not known for both");
+        assert_eq!(copy_with_mounts(&[(10123, none()), (1010123, two())]), Some(1010123), "its own setting counts");
+        assert_eq!(copy_with_mounts(&[(10123, none()), (1010123, None)]), None);
         assert_eq!(worst(vec![none(), none()]), none());
     }
 
