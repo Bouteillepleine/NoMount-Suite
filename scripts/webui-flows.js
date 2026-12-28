@@ -444,6 +444,19 @@ test(async () => {
   p.tick(p.rows[0]);
   check('  the next tap ticks it again', [p.rows[0].said(), p.picks()], [['✓', 'true', true], 'com.b.shop,com.a.bank']);
 });
+test(async () => {
+  const gone = (n) => 'ok: ' + n + ' saved - not installed now, will apply when it is';
+  const said = (p) => [p.text('toast'), p.$('toast').className, p.picks(), p.title()];
+  let p = await hiding(gone);
+  p.tick(p.rows[0]); p.go(); await p.idle();
+  check('an app removed while the page was open is saved, not failed', said(p), ['1 saved for when installed', 'show ok', '', null]);
+  p = await hiding((n) => (n === 'com.a.bank' ? gone(n) : 'ok: ' + n + ' (uid 10202) hidden - persists across reboots'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('  next to one that is installed', said(p), ['1 app(s) hidden · 1 saved for when installed', 'show ok', '', 'com.b.shop is hidden']);
+  p = await hiding((n) => (n === 'com.a.bank' ? gone(n) : 'x'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('  next to one that failed', said(p), ['0 hidden, 1 failed · 1 saved for when installed', 'show bad', 'com.b.shop', null]);
+});
 const WHY = { package: 'com.a.bank', installed: true, uid: 10201, on_list: true, hidden: true, paused: false, running: true,
   started_before_hiding: false, mounts_seen: 0, mount_sample: [], manager_umount: 'on', public_files: 0, engine_ok: true };
 const NOT_OURS = 'NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.';

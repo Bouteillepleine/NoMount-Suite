@@ -277,6 +277,8 @@ const SAMPLES = [
   'Needs action · FAIL',
   'Check this · WARN',
   '2 hidden, 1 failed',
+  '1 saved for when installed',
+  '0 hidden, 1 failed · 1 saved for when installed',
   '3 app(s) hidden',
   'The hide run did not finish: 2 hidden, 1 not',
   'engine 1.36.14, this Suite has 1.36.15',

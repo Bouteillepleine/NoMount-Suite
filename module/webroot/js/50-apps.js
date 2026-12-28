@@ -860,13 +860,17 @@
     const r = await blockAll(list);
     const mine = function (p) { return list.indexOf(p) >= 0; };
     const hid = justHidden(r.stdout).filter(mine), saved = justHidden(r.stdout, true).filter(mine);
+    // Removed since the list was read: on the hide list, with nothing to hide from yet.
+    const later = [...(r.stdout || "").matchAll(/^ok: (\S+) saved - not installed now\b/gm)].map(function (m) { return m[1]; }).filter(mine);
     done();
     await Promise.all([refreshBlocked(), refreshKsuSource()]);
-    const failed = list.length - saved.length, why = failed ? (r.stderr || "").trim() : "";
-    toast((failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden") +
+    const failed = list.length - saved.length - later.length, why = failed ? (r.stderr || "").trim() : "";
+    const said = failed ? saved.length + " hidden, " + failed + " failed"
+      : saved.length || !later.length ? saved.length + " app(s) hidden" : "";
+    toast([said, later.length ? later.length + " saved for when installed" : ""].filter(Boolean).join(" · ") +
           (why ? "\n" + why : ""), failed ? "bad" : "ok");
     offerRestart(hid);
-    return saved;
+    return saved.concat(later);
   }
   async function ksuAddGap(btn) {
     const gap = ksuGap();

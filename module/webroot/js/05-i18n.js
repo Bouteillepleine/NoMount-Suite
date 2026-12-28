@@ -1399,6 +1399,7 @@
   P(/^The hide run did not finish: (\d+) hidden, (\d+) not(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
     "隐藏操作没有完成：已隐藏 " + a + " 个，未隐藏 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
   P(/^(\d+) app\(s\) hidden$/, "已隐藏 $1 个应用");
+  P(/^(\d+) saved for when installed$/, "已保存 $1 个，安装后生效");
   P(/^(.+) unhidden$/, "$1 已取消隐藏");
   P(/^Something went wrong reading the device\. Press refresh to try again\. ?(.*)$/, (m, a) => "读取设备时出错。请按刷新重试。" + a);
   P(/^engine v(\S+)(?: \((.+)\))?$/, (m, v, b) => "引擎 v" + v + (b ? " (" + b + ")" : ""));
