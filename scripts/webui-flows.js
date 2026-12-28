@@ -436,6 +436,14 @@ test(async () => {
   p.tick(p.rows[1]); await p.idle();
   check('  ticked while a typed name is being hidden', [p.$('uidHide').disabled, p.text('uidHide')], [false, 'Hide 1 selected']);
 });
+test(async () => {
+  const p = await hiding((n) => (n === 'com.a.bank' ? already(n) : 'x'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('an app list opened meanwhile drops the ticks of what was hidden, and only those', p.rows.map((o) => o.said()),
+    [['', 'false', false], ['✓', 'true', true]]);
+  p.tick(p.rows[0]);
+  check('  the next tap ticks it again', [p.rows[0].said(), p.picks()], [['✓', 'true', true], 'com.b.shop,com.a.bank']);
+});
 const WHY = { package: 'com.a.bank', installed: true, uid: 10201, on_list: true, hidden: true, paused: false, running: true,
   started_before_hiding: false, mounts_seen: 0, mount_sample: [], manager_umount: 'on', public_files: 0, engine_ok: true };
 const NOT_OURS = 'NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.';

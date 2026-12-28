@@ -569,6 +569,7 @@
     saved.forEach(function (p) { PICKS.delete(p); });
     // A pattern typed meanwhile is not a filter: it stays for the next tap.
     if (!PICKS.size && $("uid").value.indexOf("*") < 0) $("uid").value = "";
+    $("pkgdd").querySelectorAll(".opt").forEach(function (o) { paintPick(o, PICKS.has(o.getAttribute("data-nm"))); });
     paintPicks();
   }
   // The list is drawn a part at a time: a phone can have hundreds of apps.
@@ -625,10 +626,13 @@
     if (ev) ev.preventDefault();
     const p = el.getAttribute("data-nm"), on = !PICKS.has(p);
     if (on) PICKS.add(p); else PICKS.delete(p);
+    paintPick(el, on);
+    paintPicks();
+  }
+  function paintPick(el, on) {
     el.classList.toggle("on", on);
     el.setAttribute("aria-selected", on ? "true" : "false");
     el.querySelector(".uscb").textContent = on ? "✓" : "";
-    paintPicks();
   }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
