@@ -160,6 +160,9 @@ jobs:
       - name: WebUI swipe between tabs
         run: node scripts/webui-swipe.js
 
+      - name: WebUI taps, page by page
+        run: node scripts/webui-flows.js
+
       - name: WebUI translation coverage
         run: node scripts/webui-i18n.js
 

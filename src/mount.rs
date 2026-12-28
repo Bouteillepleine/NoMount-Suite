@@ -2726,6 +2726,10 @@ mod tests {
                  whether each command it assembles still parses as shell",
             ),
             (
+                "run: node scripts/webui-flows.js",
+                "the taps through the page: pop-ups, Back, Reload, accepting a finding",
+            ),
+            (
                 "\"$RUNNER_TEMP/nm-parse-check\"",
                 "the host check of nm's --uid-excluded parsing, the contract Morphe's \
                  \"NoMount only\" installs depend on, plus do_nm_cmd's single-attribute \
