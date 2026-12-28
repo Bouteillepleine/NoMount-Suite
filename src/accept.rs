@@ -122,6 +122,7 @@ mod tests {
             facts: Vec::new(),
             checks: vec![row("broken", Verdict::Fail), row("broken-2", Verdict::Warn)],
             accepted: vec![row("mine", Verdict::Warn)],
+            accepted_list: Vec::new(),
         };
         let json = r.json();
         assert_eq!(saved_verdict(&json, "broken"), Some("fail"));
