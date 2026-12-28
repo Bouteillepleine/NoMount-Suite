@@ -303,7 +303,8 @@
       " \u00b7 tap for details" : first;
     t._full = more ? full : "";
     t.className = "show " + kind;
-    const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length) : 2400;
+    const ms = kind === "bad" ? Math.min(20000, 6000 + 50 * first.length)
+                              : Math.min(8000, Math.max(2400, 1000 + 60 * first.length));
     clearTimeout(t._t); t._t = setTimeout(() => { t.className = ""; }, ms);
   }
   // "Removed X · Undo". `undo` puts back exactly what was removed.

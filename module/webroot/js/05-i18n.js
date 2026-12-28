@@ -423,7 +423,9 @@
     "Hidden again": "已重新隐藏",
     "Put back": "已放回",
     "Put back · reboot to finish": "已放回 · 重启后完成",
+    "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
+    "nothing changed": "没有变化",
     "Pick a backup": "选择一个备份",
     "Open": "打开",
     "Nothing to restore. It matches your settings": "无需恢复，它与当前设置相同",
@@ -824,6 +826,12 @@
   P(/^Could not delete the incident record; it is still there\. ?(.*)$/, (m, a) => "无法删除故障记录；它仍然存在。" + t(a));
   P(/^(.*) · tap for details$/, (m, a) => t(a) + " · 点击查看详情");
   P(/^Hidden from (\d+) apps?$/, (m, n) => "已对 " + n + " 个应用隐藏");
+  P(/^(\d+) files? (added|changed|removed)((?:, \d+ (?:changed|removed))*)$/, (m, n, v, rest) => {
+    const w = { added: "新增", changed: "更新", removed: "移除" };
+    return w[v] + " " + n + " 个文件" + rest.replace(/, (\d+) (changed|removed)/g, (x, k, d) => "，" + w[d] + " " + k + " 个");
+  });
+  P(/^(\d+) waits? for a reboot$/, "$1 个等待重启");
+  P(/^(\d+) hidden paths? refused by the safety check$/, "$1 个隐藏路径被安全检查拒绝");
   P(/^Reloaded, but (\d+) rules? could not be applied$/, (m, n) => "已重新加载，但有 " + n + " 条规则无法应用");
   P(/^⚠️ The Suite parked itself: (.*)$/, (m, a) => "⚠️ Suite 已自行停用：" + a);
   P(/^(\S+) crashed in code another module loaded, not in a file the Suite serves \(the Suite loads no code\)(?:\. Likely cause, one of: (.*?))?\.?$/,

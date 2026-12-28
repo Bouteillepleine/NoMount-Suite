@@ -153,6 +153,78 @@ test(async () => {
   check('  a later tap does', [p.title(), got[1]], [null, ['second', false]]);
 });
 
+// What a check asks for on this page: no watcher answers, so it runs `check` itself.
+const CHECKED = / check --json --write$/;
+const said = (n) => 'nomount reload: ' + n;
+test(async () => {
+  const both = () => report([row('hosts', 'warn'), row('old', 'warn')]);
+  const p = await page({ report: both(), next: both, answers: [
+    [/ reload$/, () => said('+3 ~0 -1 rules, +0 -0 binds, 0 failed, 12 skipped, 2 my_* change(s) apply at the next boot')],
+  ] });
+  p.next = () => report([row('hosts', 'warn')]);
+  const n = p.sent(CHECKED), blanks = [];
+  const list = p.$('findlist');
+  Object.defineProperty(list, 'innerHTML', { get() { return this.html; }, set(v) { blanks.push(/Checking/.test(v)); this.html = v; } });
+  await p.run('reloadRules')(p.btn());
+  check('Reload says what it did', p.text('toast'), 'Reloaded · 3 files added, 1 removed · 2 wait for a reboot');
+  await p.idle();
+  check('  then one check runs', p.sent(CHECKED) - n, 1);
+  check('  without emptying the list first', blanks.includes(true), false);
+  check('  and the settled finding is gone', [/chk-hosts/.test(list.html), /chk-old/.test(list.html)], [true, false]);
+});
+test(async () => {
+  const p = await page();
+  const say = (out, rc, err) => p.run('reloadSaid')({ errno: rc || 0, stdout: out, stderr: err || '' });
+  check('Reload in words', [
+    say(said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 3 skipped')),
+    say(said('+1 ~2 -3 rules, +0 -0 binds, 0 failed, 0 skipped')),
+    say(said('+0 ~0 -0 rules, +2 -1 binds, 0 failed, 0 skipped')),
+    say(said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 my_* change(s) apply at the next boot')),
+    say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~1 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 left to another writer, 2 saved whiteout(s) refused by the safety check')),
+    say('something else'),
+  ], ['Reloaded · nothing changed', 'Reloaded · 1 file added, 2 changed, 3 removed', 'Reloaded · 2 files added, 1 removed',
+    'Reloaded · 1 waits for a reboot', 'Reloaded · 1 file changed · 2 hidden paths refused by the safety check', 'Reloaded']);
+  check('  a partial one names what failed', say('', 3, 'nomount: WARNING 2 rule(s)\nnomount: failed /system/a'), 'Reloaded, but 2 rules could not be applied\n/system/a');
+});
+test(async () => {
+  let mounts = 3;
+  const fix = (label, arg) => ({ label, args: [arg], confirm: '', reload: false });
+  const p = await page({ answers: [
+      [/ absorb$/, () => { mounts = 0; return 'nomount absorb: 3 mount(s) absorbed as 3 rule(s), 0 ROM director(ies) emptied mountlessly, 0 failed'; }],
+      [/for d in \/data\/adb\/modules/, () => 'm|on|' + mounts + '|M\ndone=1'],
+      [/ reload$/, () => said('+1 ~0 -0 rules, +0 -0 binds, 0 failed, 0 skipped')],
+    ] });
+  p.report = report([row('mounted', 'fail', { fixes: [fix('Take over', 'absorb')] })]);
+  await p.run('loadCheckCache')();
+  let n = p.sent(CHECKED);
+  await p.run('runFix')(p.btn({ 'data-fix': 0 }), null, 'mounted'); await p.idle();
+  check('Take over on a finding', [p.text('toast'), p.sent(CHECKED) - n, /mountless/.test(p.$('modules').html)], ['Mounts taken over', 1, true]);
+  p.report = report([row('unserved', 'warn', { fixes: [fix('Reload', 'reload')] })]);
+  await p.run('loadCheckCache')();
+  n = p.sent(CHECKED);
+  await p.run('runFix')(p.btn({ 'data-fix': 0 }), null, 'unserved'); await p.idle();
+  check('Reload on a finding', [p.text('toast'), p.sent(CHECKED) - n], ['Reloaded · 1 file added', 1]);
+});
+test(async () => {
+  let mounts = 3;
+  const p = await page({ answers: [
+    [/ absorb$/, () => { mounts = 0; return 'nomount absorb: 3 mount(s) absorbed as 3 rule(s), 0 ROM director(ies) emptied mountlessly, 0 failed'; }],
+    [/for d in \/data\/adb\/modules/, () => 'm|on|' + mounts + '|M\ndone=1'],
+  ] });
+  const has = () => />3 mounts</.test(p.$('modules').html);
+  const before = has();
+  p.run('abAbsorb')(p.btn()); await p.yes(); await p.idle();
+  check('Take over updates the module rows too', [before, has()], [true, false]);
+});
+test(async () => {
+  const p = await page();
+  const ms = [];
+  const real = p.run('setTimeout');
+  p.run('(f) => { setTimeout = f; }')((f, t) => { ms.push(t); return real(() => {}, 0); });
+  ['Saved', 'Reloaded · 3 files added, 1 removed · 2 wait for a reboot', 'x'.repeat(150)].forEach((m) => p.run('toast')(m, 'ok'));
+  check('a message stays as long as it takes to read', ms, [2400, 4420, 8000]);
+});
+
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;
   for (const t of only) {

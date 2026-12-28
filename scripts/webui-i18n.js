@@ -279,6 +279,10 @@ const SAMPLES = [
   'The hide run did not finish: 2 hidden, 1 not',
   'engine 1.36.14, this Suite has 1.36.15',
   'engine v36 · 1.36.14 · in kernel',
+  'Reloaded · 3 files added, 1 removed · 2 wait for a reboot',
+  'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
+  'Reloaded · nothing changed',
+  'Nothing taken over',
 ];
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 

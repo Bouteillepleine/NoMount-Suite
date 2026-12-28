@@ -206,7 +206,8 @@
   }
 
   let CHECK_RUNNING = null;
-  let CHECK_AGAIN = false;
+  // The pass to run after this one, for a change it did not see.
+  let CHECK_AGAIN = null;
   // Bumped by every action that changes what a check would find.
   let DIRTY_GEN = 0, CHECK_PASS_GEN = -1;
   const FRESH_KEY = "nm_check_state";
@@ -217,7 +218,7 @@
   async function runCheck(btn) {
     const done = busy(btn, "Checking...");
     // The check in flight answers this tap too, unless something changed after it started.
-    if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = true; }
+    if (CHECK_RUNNING) { if (CHECK_PASS_GEN !== DIRTY_GEN) CHECK_AGAIN = checkPass; }
     else CHECK_RUNNING = checkLoop(checkPass);
     paintHeroDot();
     try { await CHECK_RUNNING; } finally { done(); renderCheck(CHECK); paintHeroDot(); }
@@ -225,12 +226,25 @@
   async function checkLoop(pass) {
     try {
       do {
-        CHECK_AGAIN = false;
+        CHECK_AGAIN = null;
         CHECK_PASS_GEN = DIRTY_GEN;
         await pass();
-        pass = checkPass;
-      } while (CHECK_AGAIN);
-    } finally { CHECK_RUNNING = null; CHECK_AGAIN = false; }
+        pass = CHECK_AGAIN;
+      } while (pass);
+    } finally { CHECK_RUNNING = null; CHECK_AGAIN = null; }
+  }
+  // A check behind the scenes: the findings stay on screen until the new ones are in.
+  async function recheck() {
+    if (CHECK_RUNNING) {
+      if (CHECK_PASS_GEN !== DIRTY_GEN && !CHECK_AGAIN) CHECK_AGAIN = autoPass;
+      return;
+    }
+    CHECK_RUNNING = checkLoop(autoPass);
+    renderCheck(CHECK);
+    paintHeroDot();
+    await CHECK_RUNNING;
+    renderCheck(CHECK);
+    paintHeroDot();
   }
   // This pane's exec is a root shell spawned by an app, so it inherits that app's seccomp
   // filter - and the filter denies setgroups, which the four checks that take on an app's
@@ -390,13 +404,7 @@
   async function autoCheck() {
     if (CHECK_RUNNING) return;
     if (await cachedIsFresh()) return;
-    if (CHECK_RUNNING) return;
-    CHECK_RUNNING = checkLoop(autoPass);
-    renderCheck(CHECK);
-    paintHeroDot();
-    await CHECK_RUNNING;
-    renderCheck(CHECK);
-    paintHeroDot();
+    await recheck();
   }
   async function autoPass() {
     try {
@@ -993,7 +1001,7 @@
 
   // The commands a row may offer. A report from another build must not run anything else.
   const FIX_VERBS = ["public add", "module serve", "module skip"];
-  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload"];
+  const FIX_PLAIN = ["uid apply", "guard rearm", "guard resume", "reload", "absorb"];
   async function runFix(btn, ev, id) {
     const c = checkById(id);
     const f = c && c.fixes && c.fixes[Number(btn.getAttribute("data-fix"))];
@@ -1010,14 +1018,16 @@
     const r = plain
       ? (verb === "uid apply" ? await nm("uid apply")
         : verb === "guard rearm" ? await nm("guard rearm")
-        : verb === "guard resume" ? await nm("guard resume") : await nm("reload"))
+        : verb === "guard resume" ? await nm("guard resume")
+        : verb === "absorb" ? await nm("absorb") : await nm("reload"))
       : verb === "public add"
       ? await nm("public add " + rest.map(function (p) { return `${shq(p)}`; }).join(" "))
       : verb === "module serve" ? await nm("module serve " + shq(rest[0]))
       : await nm("module skip " + shq(rest[0]));
     let ok = r.errno === 0;
-    let msg = ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
-                 : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
+    let msg = verb === "reload" ? reloadSaid(r) : verb === "absorb" ? absorbSaid(r)
+      : ok ? ((r.stdout || "").trim().split("\n").pop().replace(/^ok:\s*/, "") || "Done")
+           : failText(r, ((r.stdout || "") + (r.stderr || "")).trim());
     if (ok && f.reload) {
       const rl = await nm("reload");
       ok = rl.errno === 0;
@@ -1028,7 +1038,8 @@
     PLAN_BY_MODULE = null;
     done();
     await refreshAll();
-    if (ok) runCheck(null);
+    // A partial reload (3) changed something too.
+    if (ok || r.errno === 3) recheck();
   }
 
   // Everything that waits for a reboot, in one line.
