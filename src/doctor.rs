@@ -862,11 +862,14 @@ fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat,
             continue;
         }
         let full = expand_rom_vars(t, vars);
+        let words = rom_words(&full);
+        if full.starts_with("umount ") {
+            own_tmpfs.retain(|d| !words.iter().any(|w| w.trim_end_matches('/') == d));
+        }
         if full.contains("mount -t tmpfs") {
-            own_tmpfs.extend(rom_words(&full).first().map(|w| w.trim_end_matches('/').to_string()));
+            own_tmpfs.extend(words.first().map(|w| w.trim_end_matches('/').to_string()));
         }
         let Some(k) = classify_incompat_line(&full) else { continue };
-        let words = rom_words(&full);
         let on_tmpfs = !words.is_empty()
             && words.iter().all(|w| own_tmpfs.iter().any(|d| Path::new(w).starts_with(d)));
         if (k == Incompat::RomWrite && on_tmpfs) || out.iter().any(|(seen, _)| *seen == k) {
@@ -4131,6 +4134,10 @@ uid=10123
         assert_eq!(kinds_in(late), [Incompat::RomWrite], "written before the tmpfs");
         let beside = "mount -t tmpfs tmpfs /system/etc/security\ncp $M/x /system/etc/security2/x\n";
         assert_eq!(kinds_in(beside), [Incompat::RomWrite], "another folder");
+        let gone = "mount -t tmpfs tmpfs /system/etc/x\numount -l /system/etc/x\ncp $M/x /system/etc/x/\n";
+        assert_eq!(kinds_in(gone), [Incompat::RomWrite], "written after the unmount");
+        let again = "umount /system/etc/x; mount -t tmpfs tmpfs /system/etc/x\ncp $M/x /system/etc/x/\numount /system/etc/x\n";
+        assert_eq!(kinds_in(again), [], "written while it was there");
     }
 
     #[test]
