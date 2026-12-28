@@ -108,7 +108,7 @@ nm_notify_mounted
     if [ -e "$NMDIR/disabled" ]; then
         _desc=$(nm_parked_card)
     elif [ "${_driver_ok:-1}" = 0 ] && nm_lkm_zip; then
-        _desc="⛔ engine module did not load on this kernel - see the WebUI"
+        _desc=$(nm_engine_card)
     elif [ "${_driver_ok:-1}" = 0 ]; then
         _desc="⛔ no NoMount driver - flash a NoMount kernel and reboot"
     elif [ "$_pass_ran" = 0 ]; then
