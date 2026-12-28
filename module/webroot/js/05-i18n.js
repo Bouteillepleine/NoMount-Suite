@@ -749,6 +749,11 @@
     "Hidden apps stop seeing it after the reload this runs. Apps already running keep their view until they restart.":
       "此操作会重新加载，之后被隐藏的应用将看不到它。已在运行的应用在重启前保持原来的视图。",
     "Kept visible. Apps already running keep their view until they restart.": "已保持可见。已在运行的应用在重启前保持原来的视图。",
+    "Saved. It applies at the next boot": "已保存，下次开机时生效",
+    "applies at the next boot": "下次开机时生效",
+    "Saved, but it stays hidden: it replaces a stock file": "已保存，但它仍然隐藏：它替换了原厂文件",
+    "it replaces a stock file, so hidden apps get the stock one": "它替换了原厂文件，所以被隐藏的应用看到的是原厂文件",
+    "stays hidden": "仍然隐藏",
     "This fix is no longer offered. Run the check again.": "已不再提供此修复。请重新运行检查。",
     "Keep them visible": "保持它们可见",
     "Serve it": "提供它",
