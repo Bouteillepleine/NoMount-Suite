@@ -84,8 +84,10 @@ check "not parked" "$(none)" "none running"
 
 echo "turning one off"
 phone 'module fresh 1 "Fresh one"; module old 6'
+echo used > "$NMDIR/guard.done"
 n rearm --turn-off fresh > "$R/log"
 check "it is off and the guard is armed" "$(state fresh)" "armed off"
+check "  what the last streak noted is gone" "$([ -e "$NMDIR/guard.done" ] && echo left)" ""
 check "  the other one is not touched" "$(state old)" "armed on"
 check "  the record says which" "$(grep '^turned_off=' "$NMDIR/incident.prev")" "turned_off=fresh"
 check "  and so does the answer" "$(grep -c '^ok: Fresh one is off' "$R/log")" 1

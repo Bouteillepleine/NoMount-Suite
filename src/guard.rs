@@ -336,7 +336,7 @@ pub fn run_turn_off(id: &str) -> Result<()> {
 fn clear_park(said: &str) -> Result<()> {
     let dir = Path::new(NMDIR);
     // `disabled` last: until it is gone, a failure leaves the guard parked.
-    for name in [PAUSE_NEXT, "bootcount", "disabled"] {
+    for name in [PAUSE_NEXT, "guard.done", "bootcount", "disabled"] {
         let p = dir.join(name);
         let gone = match std::fs::symlink_metadata(&p) {
             Err(_) => Ok(()),
