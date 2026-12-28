@@ -491,6 +491,18 @@ fn processes_of(appid: u32, package: &str) -> Option<Vec<Proc>> {
     Some(out)
 }
 
+/// The process to look into for each user's copy of the app: the main one when it runs.
+fn one_per_copy(procs: &[Proc]) -> Vec<&Proc> {
+    let mut seen = std::collections::HashSet::new();
+    procs.iter().filter(|p| seen.insert(p.uid)).collect()
+}
+
+/// The copy that sees the most mounts. None when none is known to see any and one was not read.
+fn worst(seen: Vec<Option<(usize, Vec<PathBuf>)>>) -> Option<(usize, Vec<PathBuf>)> {
+    let unread = seen.iter().any(Option::is_none);
+    seen.into_iter().flatten().max_by_key(|m| m.0).filter(|m| m.0 > 0 || !unread)
+}
+
 /// Whether the manager unmounts for an app: its own setting, then the switch for all apps.
 fn umounts(app: Option<bool>, switch: impl FnOnce() -> Option<bool>) -> Option<bool> {
     if app? { switch() } else { Some(false) }
@@ -608,7 +620,9 @@ fn gather_why(package: &str) -> Why {
     w.manager_umount = umounts(ksu_umounts_app(id), crate::manager::kernel_umount_enabled);
     let Some(procs) = processes_of(id, package) else { return w };
     w.running = Some(!procs.is_empty());
-    let Some(first) = procs.first() else { return w };
+    if procs.is_empty() {
+        return w;
+    }
     if w.hidden == Some(true) {
         w.started_before_hiding = hidden_since(id).and_then(|since| {
             let starts: Option<Vec<f64>> = procs.iter().map(|p| p.started).collect();
@@ -616,7 +630,8 @@ fn gather_why(package: &str) -> Why {
         });
     }
     let hidden = w.hidden;
-    w.mounts = mounts_seen(first, || hidden != Some(false) && nm.ghost_present() != Some(false));
+    let may_filter = || hidden != Some(false) && nm.ghost_present() != Some(false);
+    w.mounts = worst(one_per_copy(&procs).into_iter().map(|p| mounts_seen(p, may_filter)).collect());
     w
 }
 
@@ -724,6 +739,22 @@ mod tests {
         assert_eq!(umounts(Some(true), || Some(false)), Some(false));
         assert_eq!(umounts(Some(false), || None), Some(false), "off for this app either way");
         assert_eq!(umounts(None, || Some(true)), None);
+    }
+
+    #[test]
+    fn every_users_copy_of_the_app_is_looked_at() {
+        let p = |pid: &str, uid, main| Proc { pid: pid.into(), uid, main, started: None };
+        // As processes_of sorts them: main processes first.
+        let procs = [p("5", 10123, true), p("9", 1_010_123, true), p("6", 10123, false), p("4", 99_910_123, false)];
+        let pids: Vec<&str> = one_per_copy(&procs).iter().map(|p| p.pid.as_str()).collect();
+        assert_eq!(pids, ["5", "9", "4"]);
+
+        let two = || Some((2, vec![PathBuf::from("/system/a")]));
+        let none = || Some((0, Vec::new()));
+        assert_eq!(worst(vec![none(), two()]), two(), "a clone still sees them");
+        assert_eq!(worst(vec![None, two()]), two());
+        assert_eq!(worst(vec![none(), None]), None, "0 is not known for both");
+        assert_eq!(worst(vec![none(), none()]), none());
     }
 
     fn facts() -> Facts {
