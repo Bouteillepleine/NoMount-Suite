@@ -1004,13 +1004,13 @@ fn ours_under(root: &Path, dev: u64, engine_dirs: &[PathBuf]) -> u64 {
 /// `lib/` under `/product/priv-app/Mms` on a CPH2449 - still sits on a filesystem that has
 /// issued numbers to stock directories elsewhere, and a filtered find runs over that whole
 /// mount. Climb while the ancestor is on the same device, so the mount root is the last
-/// one tried, and take the first stock range found.
+/// one tried, and take the first stock range found, with the folder it was read under.
 fn ancestor_stock_range(
     parent: &Path,
     dev: u64,
     engine_dirs: &[PathBuf],
     cache: &mut HashMap<PathBuf, Option<AncestorRange>>,
-) -> Option<AncestorRange> {
+) -> Option<(PathBuf, AncestorRange)> {
     let mut cur = parent.parent();
     while let Some(a) = cur {
         if dev_ino_of(a).map(|(d, _)| d) != Some(dev) {
@@ -1025,8 +1025,8 @@ fn ancestor_stock_range(
                 ours: ours_under(a, dev, engine_dirs),
             })
         });
-        if r.is_some() {
-            return r;
+        if let Some(r) = r {
+            return Some((a.to_path_buf(), r));
         }
         cur = a.parent();
     }
@@ -1104,6 +1104,7 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
         let mut ranged = false;
         for (p, d, i) in dirs {
             let own = ours_per_dev.get(&d).copied().unwrap_or(0);
+            let mut read = parent.clone();
             let (lo, sm, complete, slack) = match (stock_max.get(&d), subtree.get(&d)) {
                 (Some(&sm), _) => {
                     (stock_min.get(&d).copied().unwrap_or(0), sm, subtree_complete, own)
@@ -1111,7 +1112,10 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
                 (None, Some(&(a, b))) => (a, b, subtree_complete, own),
                 (None, None) => {
                     match ancestor_stock_range(&parent, d, engine_dirs, &mut ancestors) {
-                        Some(r) => (r.lo, r.hi, r.complete, r.ours),
+                        Some((folder, r)) => {
+                            read = folder;
+                            (r.lo, r.hi, r.complete, r.ours)
+                        }
                         None => {
                             unranged.push(format!("{} dev {d}", p.display()));
                             continue;
@@ -1133,9 +1137,10 @@ fn check_synth_dir_ino(targets: &[PathBuf], engine_dirs: &[PathBuf]) -> Check {
                 Some((side, dist)) => {
                     ranged = true;
                     outliers.push(format!(
-                        "{} ino={i} is {dist} {side} every stock directory on dev {d} \
+                        "{} ino={i} is {dist} {side} every stock directory under {} \
                          ({lo}..{hi}), so one filtered find returns it alone",
-                        p.display()
+                        p.display(),
+                        read.display()
                     ));
                 }
             }
@@ -3249,12 +3254,42 @@ mod tests {
         let at_root = AncestorRange { lo: want.0, hi: want.1, complete: true, ours: 2 };
         let mut cache = HashMap::new();
         // arm64's parent is lib: Mms has nothing stock, the level above does.
-        assert_eq!(ancestor_stock_range(&lib, dev, &ours, &mut cache), Some(at_root));
+        assert_eq!(
+            ancestor_stock_range(&lib, dev, &ours, &mut cache),
+            Some((root.to_path_buf(), at_root))
+        );
         // lib's parent is Mms: the first ancestor tried already has the range.
-        assert_eq!(ancestor_stock_range(&mms, dev, &ours, &mut cache), Some(at_root));
+        assert_eq!(
+            ancestor_stock_range(&mms, dev, &ours, &mut cache),
+            Some((root.to_path_buf(), at_root))
+        );
         // An ancestor on another device ends the climb: that is where the mount stops.
         assert_eq!(ancestor_stock_range(&lib, dev + 1, &ours, &mut cache), None);
         assert_eq!(stock_range_on_dev(root, dev + 1, &ours, STOCK_SCAN_CAP), (None, true));
+    }
+
+    #[test]
+    fn an_odd_folder_number_names_the_folder_it_was_compared_under() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("fw");
+        fs::create_dir_all(root.join("Mms")).unwrap();
+        let mut made: Vec<PathBuf> = (0..4).map(|i| root.join(format!("s{i}"))).collect();
+        made.iter().for_each(|p| fs::create_dir(p).unwrap());
+        made.push(root.join("Mms"));
+        // The lowest number of all is ours, so it is outside the others' range on any filesystem.
+        let lowest = made.iter().min_by_key(|p| fs::metadata(p).unwrap().ino()).unwrap().clone();
+        let says = |ours: PathBuf| {
+            let c = check_synth_dir_ino(&[], &[ours]);
+            assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
+            let want = format!("below every stock directory under {} (", root.display());
+            assert!(c.evidence.contains(&want), "{}", c.evidence);
+        };
+        says(lowest.clone());
+        // Alone in its parent: the range comes from further up, and so does the name.
+        let parent = made.iter().find(|p| **p != lowest).unwrap();
+        fs::rename(&lowest, parent.join("lib")).unwrap();
+        says(parent.join("lib"));
     }
 
     #[test]
