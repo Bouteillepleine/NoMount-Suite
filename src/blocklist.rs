@@ -607,18 +607,21 @@ pub fn hidden_since(id: u32) -> Option<f64> {
     read_since().get(&id).copied()
 }
 
-/// Only for `nomount why`, so a record that cannot be written stops nothing.
-pub fn note_hidden(uids: &[u32]) {
-    let now = fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
-    let (Some(now), Some(boot), false) = (now, crate::absorb::boot_id(), uids.is_empty()) else {
-        return;
-    };
-    let mut since = read_since();
-    since.extend(uids.iter().map(|u| (appid(*u), now)));
-    let body = since.iter().fold(boot, |b, (u, t)| format!("{b}\n{u} {t}")) + "\n";
-    let _ = crate::statefile::write_atomic(SINCE_PATH, body);
+/// Seconds since boot.
+pub fn uptime() -> Option<f64> {
+    fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
+}
+
+/// Each app with the time its own block went through. Only for `nomount why`, so a record that
+/// cannot be written stops nothing.
+pub fn note_hidden(at: &[(u32, f64)]) {
+    let (Some(boot), false) = (crate::absorb::boot_id(), at.is_empty()) else { return };
+    let _ = crate::statefile::write_atomic(SINCE_PATH, since_body(&boot, read_since(), at));
+}
+
+fn since_body(boot: &str, mut since: BTreeMap<u32, f64>, at: &[(u32, f64)]) -> String {
+    since.extend(at.iter().map(|(u, t)| (appid(*u), *t)));
+    since.iter().fold(boot.to_string(), |b, (u, t)| format!("{b}\n{u} {t}")) + "\n"
 }
 
 /// Keys the Suite writes to `uidhide.conf`. A read-modify-write keeps the others,
@@ -770,7 +773,7 @@ fn umount_in_any_user(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cache, parse_since, resolve_appid_list_in, umount_in_any_user, DENY_MAX};
+    use super::{parse_cache, parse_since, resolve_appid_list_in, since_body, umount_in_any_user, DENY_MAX};
 
     #[test]
     fn when_an_app_was_hidden_counts_only_for_this_boot() {
@@ -779,6 +782,14 @@ mod tests {
         assert_eq!((v.len(), v.get(&10123), v.get(&10456)), (2, Some(&81.25), Some(&7.0)));
         assert!(parse_since(raw, "b2").is_empty(), "another boot's times say nothing");
         assert!(parse_since("\n10123 1\n", "").is_empty(), "the boot id could not be read");
+    }
+
+    #[test]
+    fn apps_hidden_in_one_run_keep_their_own_times() {
+        let old = [(10123, 3.0), (10456, 4.0)].into();
+        let body = since_body("b1", old, &[(1_010_123, 80.5), (10789, 81.25)]);
+        assert_eq!(body, "b1\n10123 80.5\n10456 4\n10789 81.25\n");
+        assert_eq!(parse_since(&body, "b1").len(), 3);
     }
 
     #[test]

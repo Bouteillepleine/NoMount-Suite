@@ -577,7 +577,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
     }
 
     let paused = blocklist::paused();
-    let mut now_hidden: Vec<u32> = Vec::new();
+    let mut now_hidden: Vec<(u32, f64)> = Vec::new();
     for (key, uid) in &desired {
         let uid = *uid;
         if can_retire {
@@ -594,7 +594,7 @@ pub fn reapply_blocklist(nm: &Nm, early: bool) -> ApplyReport {
             rep.hidden += 1;
         } else if nm.uid_block(uid).is_ok() {
             live.push(uid);
-            now_hidden.push(uid);
+            now_hidden.extend(blocklist::uptime().map(|t| (uid, t)));
             rep.hidden += 1;
         } else if nm
             .uid_list_live()
@@ -835,7 +835,7 @@ pub fn handle_uid(action: UidAction) -> Result<()> {
                         println!("ok: {target} (uid {uid}) already hidden - saved so it persists");
                     } else {
                         nm.uid_block(uid)?;
-                        blocklist::note_hidden(&[uid]);
+                        blocklist::note_hidden(blocklist::uptime().map(|t| (uid, t)).as_slice());
                         println!("ok: {target} (uid {uid}) hidden - persists across reboots");
                     }
                 }
