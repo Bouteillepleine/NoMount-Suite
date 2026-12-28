@@ -2584,9 +2584,13 @@ pub(crate) fn apply_accepted(
         .into_iter()
         .partition(|c| c.verdict == Verdict::Warn && accepted.iter().any(|a| names(c, a)));
     *checks = kept;
+    // A row that was not measured this time says nothing about its line.
+    let untested = |a: &String| {
+        checks.iter().any(|c| c.verdict == Verdict::Unmeasured && (names(c, a) || a.starts_with(&c.id)))
+    };
     let unused: Vec<&str> = accepted
         .iter()
-        .filter(|a| !rows.iter().any(|c| names(c, a)))
+        .filter(|a| !rows.iter().any(|c| names(c, a)) && !untested(a))
         .map(String::as_str)
         .collect();
     if all_ran && !unused.is_empty() {
@@ -3386,6 +3390,9 @@ mod tests {
         assert!(v.iter().any(|c| c.verdict == Verdict::Fail), "a FAIL cannot be accepted");
         let unused = v.iter().find(|c| c.id == "accepted-line-without-a-warning").unwrap();
         assert!(unused.evidence.ends_with("zero-mount-posture, typo"), "{}", unused.evidence);
+        let mut v = vec![unmeasured(N_SYNTH_DIR_INO, "e".into())];
+        apply_accepted(&mut v, &accepted_rows(Some("synthesized-dir-inode-range\n")), true);
+        assert_eq!(v.len(), 1, "not measured, so its line may still be right");
         let mut v = vec![warn()];
         apply_accepted(&mut v, &acc, false);
         assert!(!v.iter().any(|c| c.id == "accepted-line-without-a-warning"), "only half the rows ran");
