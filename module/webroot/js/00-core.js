@@ -327,15 +327,21 @@
     if (t._full) confirmAction("Details", t._full, "Close", "info");
   });
 
-  let _cfClose = null;
+  let _cfClose = null, _cfLast = Promise.resolve();
+  // A tap this soon after a pop-up appeared was meant for what it covers.
+  const CF_ARM_MS = 400;
   // kind "info" is a read-only popup: one neutral Close, no Cancel, nothing confirmed.
   // kind "ok" confirms something that is not destructive: a neutral verb, with Cancel.
+  // One at a time: a late one waits until the open one is answered.
   function confirmAction(title, body, verb, kind, noLabel) {
+    _cfLast = _cfLast.then(function () { return openConfirm(title, body, verb, kind, noLabel); });
+    return _cfLast;
+  }
+  function openConfirm(title, body, verb, kind, noLabel) {
     return new Promise(function (resolve) {
       const wrap = $("confirm"), yes = $("cfYes"), no = $("cfNo");
       if (!wrap) { resolve(false); return; }
-      if (_cfClose) _cfClose(false);
-      const info = kind === "info";
+      const info = kind === "info", shown = Date.now();
       $("cfTitle").textContent = title;
       $("cfBody").textContent = body;
       yes.textContent = verb;
@@ -355,7 +361,8 @@
                    : first;
         try { next.focus(); } catch (err) {}
       };
-      const onWrap = function (e) { if (e.target === wrap) done(false); };
+      const tap = function (v) { if (Date.now() - shown >= CF_ARM_MS) done(v); };
+      const onWrap = function (e) { if (e.target === wrap) tap(false); };
       function done(v) {
         if (_cfClose !== done) return;
         _cfClose = null;
@@ -366,8 +373,8 @@
         resolve(v);
       }
       _cfClose = done;
-      yes.onclick = function () { done(true); };
-      no.onclick = function () { done(false); };
+      yes.onclick = function () { tap(true); };
+      no.onclick = function () { tap(false); };
       wrap.onclick = onWrap;
       document.addEventListener("keydown", onKey);
       try { (info ? yes : no).focus(); } catch (e) {}
