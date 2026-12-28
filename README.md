@@ -137,6 +137,17 @@ does not cover; on KernelSU, its DenyList unmounts them per app.
 - The Suite hides what it serves. The root manager, Zygisk/LSPosed, props and
   SUSFS-level traces are other tools' job.
 
+### An app still finds root, or stops working
+
+- **It still finds root:** WebUI → **Hiding**, tap **Still finds root?** under the app. It
+  says what the app can still see and what to do, most often restarting the app or turning
+  on "Umount modules" for it in your root manager. In a shell: `nomount why <package>`.
+- **It stops working once hidden:** tap the eye on its row, **Show until reboot**. The app
+  sees your module files again. If that fixes it, it needs one of them: take it off the
+  list, or add that file under **Always visible**.
+- NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked
+  bootloader, and it does not fix Play Integrity.
+
 ## Pausing it
 
 **Checks → Bootloop guard → Pause**, or `nomount guard pause`, then reboot. Everything

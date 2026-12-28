@@ -101,6 +101,12 @@ maps 隐藏的是库的名称，不是它占用的内存。如果某个 root 库
 - 从 Magic Mount 或 overlay 类元模块迁移？KernelSU 应用配置中的“卸载模块”在这里不起作用，需在 **Hiding → Apps set to “Umount modules” in KernelSU** 下选择 **跟随**（Follow，`nomount uid ksu on`）。KernelSU 的“默认卸载模块”开启时（这是它的默认设置），跟随会被拒绝，因为那会对几乎所有应用隐藏：请在 **隐藏** 中逐个添加应用，或先关闭该设置。
 - Suite 只隐藏它自己提供的内容。root 管理器、Zygisk/LSPosed、属性和 SUSFS 层面的痕迹需要其他工具处理。
 
+### 应用仍能发现 root，或无法正常使用
+
+- **仍能发现 root：** 打开 WebUI → **隐藏**，点该应用下方的 **仍能发现 root？**（Still finds root?）。它会说明该应用还能看到什么、该怎么做，最常见的是重启该应用，或在 root 管理器中对它开启“卸载模块”。也可在 shell 中运行 `nomount why <包名>`。
+- **隐藏后无法正常使用：** 点该应用那一行的眼睛图标，**显示到重启**（Show until reboot），该应用会重新看到模块文件。如果这样就正常了，说明它需要其中某个文件：把它移出列表，或把该文件加入 **始终可见**（Always visible）。
+- NoMount 不隐藏 root 管理器应用、Zygisk、被修改的属性或已解锁的 bootloader，也不能修复 Play Integrity。
+
 ## 暂停
 
 在 **检查 → 开机循环保护 → 暂停**（Pause）中操作，或运行 `nomount guard pause`，然后重启。重启前一切照常，此时点 **恢复** 即可取消；重启后不提供也不隐藏任何内容，被隐藏的应用会失去保护。点 **恢复**（Resume）或运行 `nomount guard resume`，再重启一次即可恢复。
