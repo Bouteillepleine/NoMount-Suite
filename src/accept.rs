@@ -54,9 +54,10 @@ fn edited(raw: &str, id: &str, report: &str, undo: bool) -> Option<String> {
     Some(kept.iter().map(|l| format!("{l}\n")).collect())
 }
 
-/// The saved verdict that rules out an accept.
+/// The saved verdict that rules out an accept. Any other can be older than the warning just
+/// shown: a plain `nomount check` saves nothing.
 fn refused<'a>(report: &'a str, id: &str) -> Option<&'a str> {
-    saved_rows(report).find(|r| r.id == id).map(|r| r.verdict).filter(|v| *v != "warn")
+    saved_rows(report).find(|r| r.id == id).map(|r| r.verdict).filter(|v| matches!(*v, "fail" | "reboot"))
 }
 
 pub fn run(id: &str, undo: bool) -> Result<()> {
@@ -177,5 +178,18 @@ mod tests {
         assert_eq!(saved_verdict(&json, "broken-2"), Some("warn"));
         assert_eq!(saved_verdict(&json, "mine"), Some("warn"));
         assert_eq!(saved_verdict(&json, "gone"), None);
+    }
+
+    #[test]
+    fn only_a_saved_fail_or_reboot_refuses_an_accept() {
+        use Verdict::*;
+        let json = |v| format!("[{}]", Check::new(Section::Device, "a", "a", v, "e").json().render());
+        for v in [Fail, Reboot] {
+            assert_eq!(refused(&json(v), "a"), Some(v.slug()));
+        }
+        for v in [Warn, Pass, Unmeasured, NotApplicable, Note] {
+            assert_eq!(refused(&json(v), "a"), None, "{v:?}: a later check can have shown a warning");
+        }
+        assert_eq!(refused("", "a"), None);
     }
 }
