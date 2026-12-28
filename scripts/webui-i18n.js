@@ -7,7 +7,8 @@
 //     SKIP list and its whole-element rule for elements whose children are all inline tags;
 //  2. every string the js/ parts hand to the screen as a plain literal (toast, busy, confirm,
 //     textContent, addAction, the posture card's say(), and the closed word tables);
-//  3. SAMPLES below: strings the page builds from a template, one instance of each.
+//  3. SAMPLES below: strings the page builds from a template, one instance of each;
+//  4. every finding, fix button and absorb line, read from src/*.rs by webui-findings.js.
 // A string fails when tr() leaves it untranslated and it still has an English word that is not
 // an identifier (a package, path, version, all-caps code, or a name in ALLOW).
 'use strict';
@@ -306,9 +307,55 @@ for (const m of why.matchAll(/(?:push|return|\? |: )\(?\[?((?:"[^"]*"(?:\s*\+\s*
 }
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 
+// ---- 4. what `nomount check` and `nomount absorb` print ------------------------------------------
+// Words that stay as they are inside Chinese, next to paths, `commands` and names with _ / : or a digit.
+const TERMS = new Set([...ALLOW, ...('app-zygote ghostpaths APK DenyList Zygisk Xposed Magisk ROM FIFO FD EROFS ENOENT apkscope bind chroot erofs ' +
+  'exec find forkSystemServer fork ghost hook hosts inode maps mirror nsenter open pid readdir redacted rmdir root ' +
+  'seccomp Seccomp setgroups setresuid shell stat tmpfs vs WebUI xattr zip').split(' ')]);
+function leftover(s) {
+  return (s.replace(/`[^`]*`/g, ' ').replace(/(^|[^\w.])\/[\w./~=-]+/g, '$1 ').replace(/com\.demo\.app|--include-dirs|product\(3\) system\(4\)|\.replace\b/g, ' ')
+    .match(/[A-Za-z][\w./*@:-]*/g) || [])
+    .filter((w) => !/[_\d/*@:]|\.(?:sh|txt|log|list|conf|ko)$/.test(w) && !TERMS.has(w.replace(/[.-]+$/, '')));
+}
+function shown(where, s, out) {
+  if (out === null) { miss(where + ' (no Chinese)', s); return; }
+  const left = leftover(out);
+  if (left.length) miss(where + ' (left in English: ' + left.join(' ') + ')', s);
+}
+const X = require('./webui-findings.js').findings(ROOT);
+for (const e of X.errors) misses.push(e);
+for (const k of ['names', 'meanings', 'fixes']) for (const [w, s] of X[k]) shown(w, s, I.tr(s));
+for (const [w, s] of X.owners) shown(w + ' owner', s, I.trHtml('From: <b>' + s + '</b>').replace(/<\/?b>/g, ''));
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// The Status card shows a meaning inside its own sentence.
+for (const [w, s] of X.meanings) {
+  if (/\.$/.test(s)) shown(w + ' on Status', s, decode(I.trHtml(esc(s).replace(/&quot;/g, '"') + ' Open <b>Checks</b>.').replace(/<\/?b>/g, '')));
+}
+// Take over shows the whole output as one text, Scan one row a line, built by the page's own code.
+const all = X.lines.map(([, s]) => s);
+shown('src/absorb.rs, as Take over shows it', all[0] + ' ...', I.tr(all.join('\n')));
+const rules = read('js/40-rules.js');
+const scan = (rules.match(/const KINDS = \[[\s\S]*?\n      \];\n[\s\S]*?box\.innerHTML = lines\.map\((function \(l\) \{[\s\S]*?\n      \})\)\.join/) || [])[0];
+if (!scan) misses.push('js/40-rules.js: the code that draws a Scan line was not found');
+else {
+  const draw = vm.runInNewContext('(function (esc) {' + scan.replace(/box\.innerHTML = lines\.map\(/, 'return (').replace(/\)\.join$/, ');') + '})')(esc);
+  for (const [w, s] of X.lines) {
+    for (const m of draw(s).matchAll(/<(?:div|span) class="(empty|ab-why|tag[^"]*)">([^<]*)</g)) {
+      const text = decode(m[2]);
+      if (leftover(text).length) shown(w + ' as Scan shows it', text, I.tr(text));
+    }
+  }
+}
+const uniq = (k) => new Set(X[k].map(([, s]) => s)).size;
+const sites = (k) => new Set(X[k].map(([w]) => w)).size;
+const found = `${uniq('names')} names, ${uniq('meanings')} forms of ${sites('meanings')} meanings, ${uniq('fixes')} button texts, ` +
+  `${uniq('lines')} forms of ${sites('lines')} absorb lines`;
+
 if (misses.length) {
   console.error(misses.length + ' string(s) show in English on the zh-CN page:');
   for (const m of misses) console.error('  ' + m);
   process.exit(1);
 }
 console.log('zh-CN coverage OK');
+console.log(`  from src: ${found}`);
+console.log(`  not checked: ${X.quiet} texts of rows the page never shows, ${X.stderr} absorb error lines`);
