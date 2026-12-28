@@ -357,6 +357,7 @@
       no.textContent = noLabel || "Cancel";
       no.classList.toggle("u-hide", info);
       wrap.hidden = false;
+      syncBack();
       const returnTo = document.activeElement;
       const onKey = function (e) {
         if (e.key === "Escape") { done(false); return; }
@@ -375,6 +376,7 @@
         if (_cfClose !== done) return;
         _cfClose = null;
         wrap.hidden = true;
+        syncBack();
         yes.onclick = null; no.onclick = null; wrap.onclick = null;
         document.removeEventListener("keydown", onKey);
         try { if (returnTo && returnTo.focus) returnTo.focus(); } catch (err) {}

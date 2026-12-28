@@ -88,9 +88,10 @@ async function page(opt = {}) {
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   const hist = { at: 0, len: 1, state: null, left: false,
     pushState(st) { this.at++; this.len = this.at + 1; this.states = (this.states || [null]).slice(0, this.at).concat([st]); this.state = st; },
-    back() { setTimeout(() => {
-      if (!this.at) { this.left = true; return; }
-      this.at--; this.state = this.states[this.at]; (won.popstate || []).forEach((f) => f({ state: this.state })); }, 0); } };
+    back() { this.go(-1); },
+    go(n) { setTimeout(() => {
+      if (this.at + n < 0) { this.left = true; return; }
+      this.at += n; this.state = this.states[this.at]; (won.popstate || []).forEach((f) => f({ state: this.state })); }, 0); } };
   const answers = (opt.answers || []).concat([
     [/^echo %41$/, '%41'], [/ro\.product\.cpu\.abi/, 'arm64-v8a'], [/^\/system\/bin\/cat \/proc\/sys\/kernel\/random\/boot_id$/, BOOT],
     [/md5sum$/, '0'.repeat(32) + '  -'], [/nm' v /, '36 1.36.18'],
@@ -371,6 +372,38 @@ test(async () => {
   w = null;
   await p.run('whyOne')('com.a.bank', p.btn());
   check('no answer is an error', [p.open(), p.text('toast')], [false, 'Failed: no answer']);
+});
+test(async () => {
+  const p = await page();
+  const tab = () => (p.doc.querySelector('.tab.on') || {}).id;
+  const go = async (t) => { p.run('showTab')(t, p.$('nb-' + t)); await p.wait(20); };
+  const back = async () => { p.hist.back(); await p.wait(30); return [p.open(), tab(), p.hist.left]; };
+  await go('hiding'); await go('rules');
+  let said = 'none';
+  p.run('confirmAction')('T', 'B', 'V').then((v) => { said = v; });
+  await p.wait(30);
+  check('Back closes the pop-up first', await back(), [false, 'tab-rules', false]);
+  check('  as a no', said, false);
+  check('  then goes to Status', await back(), [false, 'tab-status', false]);
+  check('  then leaves', await back(), [false, 'tab-status', true]);
+});
+test(async () => {
+  const p = await page();
+  const tab = () => (p.doc.querySelector('.tab.on') || {}).id;
+  p.run('showTab')('status', p.$('nb-status'));
+  p.run('confirmAction')('T', 'B', 'V'); await p.yes();
+  check('a pop-up that was answered leaves nothing to go back to', p.hist.at, 0);
+  p.run('showTab')('hiding', p.$('nb-hiding'));
+  p.$('pkgdd').set.add('show'); p.run('syncBack')(); await p.wait(30);
+  p.hist.back(); await p.wait(30);
+  check('Back closes the app list', [p.$('pkgdd').set.has('show'), tab(), p.hist.at], [false, 'tab-hiding', 1]);
+  p.run('showTab')('status', p.$('nb-status')); await p.wait(30);
+  check('Status by hand: the next Back leaves', p.hist.at, 0);
+});
+test(async () => {
+  const p = await page({ noHistory: true });
+  p.run('showTab')('hiding', p.$('nb-hiding')); await p.wait(30);
+  check('a page without a history still works', p.doc.querySelector('.tab.on').id, 'tab-hiding');
 });
 
 (async () => {

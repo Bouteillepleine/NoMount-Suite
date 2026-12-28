@@ -588,7 +588,7 @@
     if (this.scrollTop + this.clientHeight * 2 >= this.scrollHeight) pkgMore();
   }, { passive: true });
   function pkgType() { _pkgSel = -1; clearTimeout(_pkgT); _pkgT = setTimeout(pkgFilter, 120); }
-  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; }
+  function pkgHide() { clearTimeout(_pkgT); _pkgT = 0; _pkgRest = []; const d = $("pkgdd"); d.classList.remove("show"); d.innerHTML = ""; _pkgSel = -1; syncBack(); }
   function pkgBlur() { setTimeout(pkgHide, 130); }
   function pkgFilter() {
     const q = ($("uid").value || "").trim().toLowerCase();
@@ -600,7 +600,7 @@
       : _pkgs;
     // Shown once is seen: the marks stay for this visit and are gone the next time.
     if (!q) saveSeenApps();
-    if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
+    if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); syncBack(); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
     d.innerHTML = head + '<button type="button" class="act primary pkggo" id="pkgGo" data-act-down="pkgGo" hidden></button>';
@@ -610,6 +610,7 @@
     paintPicks();
     d.scrollTop = 0;
     d.classList.add("show");
+    syncBack();
   }
   function pkgPick(el, ev) {
     // Keeps the field focused, so the list stays open for the next tick.

@@ -91,7 +91,37 @@
     // The tab in view again goes to its top; another opens where it was left.
     const same = !!was && was === pane;
     window.scrollTo({ top: same || !pane ? 0 : TAB_Y[pane.id] || 0, behavior: same ? "smooth" : "instant" });
+    syncBack();
   }
+
+  // Back closes an open pop-up or list, then goes to Status, then leaves. Root managers step back
+  // in the page's history before they close it, so it gets one entry for each of those steps.
+  let BACK_AT = (window.history && history.state && history.state.nm) || 0;
+  let _backOwn = false, _backT = 0;
+  function overOpen() { return !$("confirm").hidden || $("pkgdd").classList.contains("show"); }
+  function syncBack() {
+    clearTimeout(_backT);
+    _backT = setTimeout(function () {
+      // An entry made before the first tap would be skipped by the browser.
+      if (!window.history || _backOwn || (navigator.userActivation && !navigator.userActivation.hasBeenActive)) return;
+      const tab = document.querySelector(".tab.on");
+      const want = (tab && tab.id !== "tab-status" ? 1 : 0) + (overOpen() ? 1 : 0);
+      while (BACK_AT < want) history.pushState({ nm: ++BACK_AT }, "");
+      if (BACK_AT > want) { _backOwn = true; history.go(want - BACK_AT); }
+    }, 0);
+  }
+  window.addEventListener("popstate", function (ev) {
+    const to = (ev.state && ev.state.nm) || 0, back = !_backOwn && to < BACK_AT;
+    _backOwn = false;
+    BACK_AT = to;
+    if (back) {
+      if (_cfClose) _cfClose(false);
+      else if (overOpen()) { pkgHide(); $("uid").blur(); }
+      else showTab("status", $("nb-status"));
+    }
+    syncBack();
+  });
+  document.addEventListener("click", syncBack);
 
   // A swipe to the left opens the next tab, to the right the previous one.
   const SWIPE_MIN = 60, SWIPE_EDGE = 30;
