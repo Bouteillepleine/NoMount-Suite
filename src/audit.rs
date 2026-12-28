@@ -2030,8 +2030,27 @@ fn check_no_foreign_rom_mount() -> Check {
         return unmeasured(N_FOREIGN_MOUNT, "cannot read /proc/self/mountinfo".into())
             .meaning("Could not read the mount table, so whether anything foreign is mounted over the ROM is unknown.");
     };
-    let hits = crate::absorb::foreign_rom_mounts(&crate::absorb::parse_mountinfo_bytes(&mi));
-    if hits.is_empty() {
+    foreign_mount_row(&crate::absorb::parse_mountinfo_bytes(&mi))
+}
+
+fn foreign_mount_row(rows: &[crate::absorb::MountRow]) -> Check {
+    let hits = crate::absorb::foreign_rom_mounts(rows);
+    let stock: Vec<String> = rows
+        .iter()
+        .filter(|r| crate::absorb::rom_over_rom(r, rows))
+        .map(|r| format!("{} (root={}, dev={})", r.target.display(), r.root, r.dev))
+        .collect();
+    if hits.is_empty() && !stock.is_empty() {
+        chk(
+            N_FOREIGN_MOUNT,
+            Verdict::Note,
+            format!("{} ROM file(s) mounted over other ROM files: {}", stock.len(), stock.join(", ")),
+        )
+        .meaning(
+            "Some phones do this themselves at boot, to pick the files for a region. NoMount did \
+             not make these mounts and they carry no module's files.",
+        )
+    } else if hits.is_empty() {
         pass(N_FOREIGN_MOUNT, "no non-/data/adb bind or image mounted over a ROM partition".into())
             .meaning("Nothing outside the module system is mounted over a read-only ROM partition.")
     } else {
@@ -3252,6 +3271,19 @@ mod tests {
         assert_eq!(c.verdict.tag(), "WARN", "{}", c.evidence);
         assert!(c.evidence.contains("2 opened with the bytes root sees"), "{}", c.evidence);
         assert!(c.evidence.contains("/system/etc/hosts and 1 more"), "{}", c.evidence);
+    }
+
+    #[test]
+    fn the_phone_makers_own_file_mounts_are_a_note() {
+        let odm = "70 58 254:5 / /odm ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                   71 70 254:5 /overlay/prj_1/x.cnt /odm/firmware/x.cnt ro - erofs /dev/block/dm-5 ro,seclabel\n";
+        let row = |mi: &str| foreign_mount_row(&crate::absorb::parse_mountinfo(mi));
+        let c = row(odm);
+        assert_eq!(c.verdict, Verdict::Note, "{}", c.evidence);
+        assert!(c.evidence.contains("/odm/firmware/x.cnt"), "{}", c.evidence);
+        assert_eq!(row(odm.lines().next().unwrap()).verdict, Verdict::Pass);
+        let module = format!("{odm}73 58 8:9 /x /product/etc/y rw - ext4 /dev/block/sda9 rw,seclabel\n");
+        assert_eq!(row(&module).verdict, Verdict::Fail);
     }
 
     #[test]

@@ -2517,6 +2517,9 @@ fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<Str
         if r.root.starts_with("/adb/modules/") || r.root.starts_with("/data/adb/modules/") {
             continue;
         }
+        if rom_over_rom(r, rows) {
+            continue;
+        }
         let subtree_bind = r.root != "/";
         let off_userdata = data_dev.as_deref() == Some(r.dev.as_str());
         let loop_image = is_loop_dev(&r.dev);
@@ -2529,6 +2532,20 @@ fn foreign_rom_rows_with(rows: &[MountRow], backing: &dyn Fn(&str) -> Option<Str
         }
     }
     hits
+}
+
+/// A ROM file or folder mounted over another one. Motorola, OnePlus and Realme do this from
+/// init to pick a region's files.
+pub(crate) fn rom_over_rom(r: &MountRow, rows: &[MountRow]) -> bool {
+    let on_rom = |t: &Path| ROM_ROOTS_SEEN.iter().any(|root| format!("{}/", t.display()).starts_with(root));
+    r.root != "/"
+        && on_rom(&r.target)
+        && !is_loop_dev(&r.dev)
+        && r.superopts.split(',').next() == Some("ro")
+        && rows.iter().any(|o| {
+            let partition = o.target.components().count() == 2 && on_rom(&o.target);
+            o.dev == r.dev && o.root == "/" && (o.target == Path::new("/") || partition)
+        })
 }
 
 /// Overlays laid over a ROM path with a layer that is not ROM content, each with that layer.
@@ -3933,6 +3950,25 @@ mod tests {
             .map(|(_, l)| l.display().to_string())
             .collect();
         assert_eq!(layers, ["/mnt/img/etc"]);
+    }
+
+    #[test]
+    fn a_rom_file_bound_over_another_rom_file_by_init_is_stock() {
+        let mi = "58 1 254:24 / / ro,relatime - erofs /dev/block/dm-24 ro,seclabel\n\
+                  20 58 254:86 / /data rw,nosuid - f2fs /dev/block/dm-86 rw,seclabel\n\
+                  70 58 254:5 / /odm ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                  71 70 254:5 /overlay/prj_19825/odm/firmware/tfa98xx.cnt /odm/firmware/tfa98xx.cnt ro,relatime - erofs /dev/block/dm-5 ro,seclabel\n\
+                  72 58 254:86 /local/tmp/x /product/etc/x rw - f2fs /dev/block/dm-86 rw,seclabel\n\
+                  73 58 8:9 /x /product/etc/y rw - ext4 /dev/block/sda9 rw,seclabel\n\
+                  74 58 7:8 /x /product/etc/z ro - erofs /dev/block/loop1 ro,seclabel\n\
+                  75 58 254:9 /x /product/etc/w ro - erofs /dev/block/dm-9 ro,seclabel\n\
+                  76 58 0:40 / /product/etc/t rw - tmpfs tmpfs ro,seclabel\n\
+                  77 58 0:40 /x /product/etc/v rw - tmpfs tmpfs ro,seclabel\n";
+        let rows = super::parse_mountinfo(mi);
+        let hits = super::foreign_rom_mounts(&rows);
+        let targets: Vec<&str> = hits.iter().filter_map(|h| h.split(' ').next()).collect();
+        let foreign = ["/product/etc/x", "/product/etc/y", "/product/etc/z", "/product/etc/w", "/product/etc/v"];
+        assert_eq!(targets, foreign, "{hits:?}");
     }
 
     /// Issue 115, HyperOS on 6.6 with no such module: mi_ext laid over the ROM from /, the ROM
