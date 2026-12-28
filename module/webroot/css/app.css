@@ -715,6 +715,24 @@
   .tab.on { display: block; animation: tabin .18s ease both; }
   @keyframes tabin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
+  /* ---------- the small window a tab becomes under a swipe (20-chrome.js) ---------- */
+  .tab { touch-action: pan-y pinch-zoom; }
+  .tab.swiped { animation: none; }
+  .tab.win { display: block; animation: none; will-change: transform; }
+  .tab.win.go { transition: transform .26s cubic-bezier(.2, 0, 0, 1), clip-path .26s cubic-bezier(.2, 0, 0, 1); }
+  @property --wb { syntax: "<length>"; inherits: false; initial-value: 0px; }
+  .tab.win::before {
+    --wb: inherit;
+    content: ""; position: absolute; z-index: -1; inset: var(--wt) -16px var(--wb); pointer-events: none;
+    border-radius: 28px; background: var(--surf); box-shadow: inset 0 0 0 1px var(--outl);
+  }
+  .wrap::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background: rgba(0, 0, 0, .4); opacity: 0; transition: opacity .2s;
+  }
+  html[data-theme="light"] .wrap::before { background: rgba(24, 32, 64, .16); }
+  html.swiping .wrap::before { opacity: 1; }
+
   /* ---------- the capsule bar: unchanged, it is the product's signature ---------- */
   .navwrap {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
