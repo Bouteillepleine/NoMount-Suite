@@ -1100,7 +1100,7 @@
       ok = rl.errno === 0;
       msg = ok ? msg.replace(/ - Reload\b.*$/, "") : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
     }
-    toast(msg, ok ? "ok" : "bad");
+    toast(msg, ok && !(verb === "absorb" && absorbFailed(r)) ? "ok" : "bad");
     RULES = null;
     PLAN_BY_MODULE = null;
     done();
@@ -1148,7 +1148,7 @@
     if (upd > 0) why.push(upd + " module update" + (upd > 1 ? "s" : "") + " staged");
     // While parked or paused a reboot alone serves nothing.
     if (PENDING_MY > 0 && GUARD_TRIPPED !== true) why.push(PENDING_MY + " my_* file" + (PENDING_MY > 1 ? "s" : "") + " wait for the boot pass");
-    if (REARMED) why.push("NoMount comes back on");
+    if (REARMED && !PAUSE_NEXT) why.push("NoMount comes back on");
     rebootNotes().forEach(function (k) { why.push(NOTES[k]); });
     if (rows > 0) why.push(rows + " finding" + (rows > 1 ? "s" : "") + " in Checks finish at reboot");
     w.hidden = !why.length;

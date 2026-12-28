@@ -212,7 +212,8 @@
       toast("Failed: " + (r.stderr || "error"), "bad");
     }
     done();
-    if (op === "unblock" && r.errno === 0) { PICKS.clear(); paintPicks(); }
+    if (op === "unblock" && r.errno === 0) PICKS.clear();
+    paintPicks();
     if (r.errno === 0 && op === "block" && v.indexOf("*") < 0) {
       offerRestart(justHidden(r.stdout).filter(function (p) { return p === v; }));
     }
@@ -451,8 +452,8 @@
     if (w.mounts_seen > 0) {
       yes.push("It can see " + w.mounts_seen + " module mount" + (w.mounts_seen === 1 ? "" : "s") +
                (sample ? ": " + sample : "") + ".");
-      yes.push(w.manager_umount === "on" ? "Umount modules is on for it. Restart the app, or use Take over in Rules."
-        : "Turn on Umount modules for it in your root manager, then restart it.");
+      if (w.manager_umount === "on") yes.push("Umount modules is on for it. Restart the app, or use Take over in Rules.");
+      else if (w.manager_umount === "off") yes.push("Turn on Umount modules for it in your root manager, then restart it.");
     } else if (w.mounts_seen === null) {
       unknown.push(w.running === false ? "Not measured: the mounts it can see. Open the app, then tap this again."
                                        : "Not measured: the mounts it can see.");
@@ -554,18 +555,21 @@
   // Apps ticked in the list, hidden together in one go.
   const PICKS = new Set();
   function paintPicks() {
-    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app";
-    $("uidHide").textContent = label;
+    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app", hiding = $("uidHide").disabled;
+    if (!hiding) $("uidHide").textContent = label;
     $("uidHide").classList.toggle("primary", n > 0);
     const b = $("pkgGo");
-    if (b) { b.textContent = label; b.hidden = !n; }
+    if (b) { b.textContent = label; b.hidden = !n || hiding; }
   }
   async function hidePicks(btn) {
+    // One run at a time: a second would leave the button disabled.
+    if (btn.disabled) return;
     pkgHide();
     const saved = await hideAll([...PICKS], btn);
     saved.forEach(function (p) { PICKS.delete(p); });
     // A pattern typed meanwhile is not a filter: it stays for the next tap.
     if (!PICKS.size && $("uid").value.indexOf("*") < 0) $("uid").value = "";
+    $("pkgdd").querySelectorAll(".opt").forEach(function (o) { paintPick(o, PICKS.has(o.getAttribute("data-nm"))); });
     paintPicks();
   }
   // The list is drawn a part at a time: a phone can have hundreds of apps.
@@ -622,10 +626,13 @@
     if (ev) ev.preventDefault();
     const p = el.getAttribute("data-nm"), on = !PICKS.has(p);
     if (on) PICKS.add(p); else PICKS.delete(p);
+    paintPick(el, on);
+    paintPicks();
+  }
+  function paintPick(el, on) {
     el.classList.toggle("on", on);
     el.setAttribute("aria-selected", on ? "true" : "false");
     el.querySelector(".uscb").textContent = on ? "✓" : "";
-    paintPicks();
   }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
@@ -853,13 +860,17 @@
     const r = await blockAll(list);
     const mine = function (p) { return list.indexOf(p) >= 0; };
     const hid = justHidden(r.stdout).filter(mine), saved = justHidden(r.stdout, true).filter(mine);
+    // Removed since the list was read: on the hide list, with nothing to hide from yet.
+    const later = [...(r.stdout || "").matchAll(/^ok: (\S+) saved - not installed now\b/gm)].map(function (m) { return m[1]; }).filter(mine);
     done();
     await Promise.all([refreshBlocked(), refreshKsuSource()]);
-    const failed = list.length - saved.length, why = failed ? (r.stderr || "").trim() : "";
-    toast((failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden") +
+    const failed = list.length - saved.length - later.length, why = failed ? (r.stderr || "").trim() : "";
+    const said = failed ? saved.length + " hidden, " + failed + " failed"
+      : saved.length || !later.length ? saved.length + " app(s) hidden" : "";
+    toast([said, later.length ? later.length + " saved for when installed" : ""].filter(Boolean).join(" · ") +
           (why ? "\n" + why : ""), failed ? "bad" : "ok");
     offerRestart(hid);
-    return saved;
+    return saved.concat(later);
   }
   async function ksuAddGap(btn) {
     const gap = ksuGap();

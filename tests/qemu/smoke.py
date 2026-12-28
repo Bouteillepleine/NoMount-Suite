@@ -138,9 +138,7 @@ def victim_tree(root):
         for n in names:
             with open(os.path.join(root, d, n), "w") as f:
                 f.write("t\n")
-    # An empty folder, and one whose only folder is the last thing made.
     os.makedirs(os.path.join(root, "void"))
-    os.makedirs(os.path.join(root, "last", "stock"))
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
     os.makedirs(os.path.join(etc, "wo"))
@@ -167,6 +165,9 @@ def build_images(work):
     ext4 = os.path.join(work, "victim.ext4")
     sh("mkfs.erofs", "-T0", "--all-root", "-U" + FS_UUID, erofs, tree, stdout=subprocess.DEVNULL)
     sh("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-E", "root_owner=0:0", "-U", FS_UUID, "-d", tree, ext4, "8M")
+    # After -d, so last/stock gets the highest number whatever order mkfs copies in.
+    for d in ("/last", "/last/stock"):
+        sh("debugfs", "-w", "-R", "mkdir " + d, ext4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # Empty: the init copies the module tree in, so the files stay root's.
     module = os.path.join(work, "module.ext4")
     sh("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-E", "root_owner=0:0", "-U", FS_UUID, module, "8M")
@@ -474,7 +475,7 @@ def main():
         ap.error("--bl-like needs --bl 1")
     if args.bl_like and args.bl_hidden:
         ap.error("--bl-like reads the redirect lines a hidden load does not print")
-    for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4"):
+    for tool in (args.cc, args.qemu, "mkfs.erofs", "mkfs.ext4", "debugfs"):
         if not shutil.which(tool):
             sys.exit("smoke: %s is not installed" % tool)
 

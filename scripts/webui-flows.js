@@ -9,6 +9,7 @@ const html = fs.readFileSync(path.join(WEBROOT, 'index.html'), 'utf8');
 const PARTS = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
 const BOOT = '11111111-2222-3333-4444-555555555555';
 let bad = 0;
+process.on('beforeExit', () => { console.log('FAIL a test never finished'); process.exit(1); });
 const FAULTS = [];
 process.on('unhandledRejection', (e) => FAULTS.push(String((e && e.stack) || e)));
 function check(what, got, want) {
@@ -214,10 +215,21 @@ test(async () => {
     say(said('+0 ~0 -0 rules, +2 -1 binds, 0 failed, 0 skipped')),
     say(said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 my_* change(s) apply at the next boot')),
     say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~1 -0 rules, +0 -0 binds, 0 failed, 0 skipped, 1 left to another writer, 2 saved whiteout(s) refused by the safety check')),
+    say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 5 skipped')),
+    say('nomount: 1 public.txt change(s) on absorbed paths apply at the next boot\n' + said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 5 skipped, 2 my_* change(s) apply at the next boot')),
     say('something else'),
   ], ['Reloaded · nothing changed', 'Reloaded · 1 file added, 2 changed, 3 removed', 'Reloaded · 2 files added, 1 removed',
-    'Reloaded · 1 waits for a reboot', 'Reloaded · 1 file changed · 2 hidden paths refused by the safety check', 'Reloaded']);
+    'Reloaded · 1 waits for a reboot', 'Reloaded · 1 file changed · 1 waits for a reboot · 2 hidden paths refused by the safety check',
+    'Reloaded · 1 waits for a reboot', 'Reloaded · 3 wait for a reboot', 'Reloaded']);
   check('  a partial one names what failed', say('', 3, 'nomount: WARNING 2 rule(s)\nnomount: failed /system/a'), 'Reloaded, but 2 rules could not be applied\n/system/a');
+});
+test(async () => {
+  let state = '';
+  const p = await page({ answers: [[/ public add '\/system\/a'$/, 'ok: 1 path(s) added - Reload to apply.'], [/ public list$/, () => '/system/a\t' + state],
+    [/ reload$/, () => said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 1 skipped')]] });
+  const add = async (s) => { state = s; await p.run('pubEdit')('add', '/system/a', p.btn()); return p.text('toast'); };
+  check('Always visible says when it applies', [await add('applied'), await add('not applied yet - Reload'), await add('not applied yet - reboot'), await add('stays hidden: it replaces a stock file')],
+    ['Kept visible. Apps already running keep their view until they restart.', 'Saved. It applies at the next boot', 'Saved. It applies at the next boot', 'Saved, but it stays hidden: it replaces a stock file']);
 });
 test(async () => {
   let mounts = 3;
@@ -250,6 +262,24 @@ test(async () => {
   check('Take over updates the module rows too', [before, has()], [true, false]);
 });
 test(async () => {
+  let took = 2, failed = 1;
+  const p = await page({ answers: [[/ absorb$/, () => ({ out: 'nomount absorb: ' + took + ' mount(s) absorbed as ' + took + ' rule(s), 0 ROM director(ies) emptied mountlessly, ' + failed + ' failed',
+    err: 'nomount: /system/a still has a mount on it after the unmount' })]] });
+  p.report = report([row('mounted', 'fail', { fixes: [{ label: 'Take over', args: ['absorb'], confirm: '', reload: false }] })]);
+  p.next = () => p.report;
+  await p.run('loadCheckCache')();
+  const said = () => [p.text('toast'), p.$('toast').className];
+  const fix = async () => { await p.run('runFix')(p.btn({ 'data-fix': 0 }), null, 'mounted'); await p.idle(); return said(); };
+  const button = async () => { p.run('abAbsorb')(p.btn()); await p.yes(); return said(); };
+  check('Take over that failed in part', [await fix(), await button()],
+    [['Mounts taken over · 1 failed', 'show bad'], ['Mounts taken over · 1 failed · see output', 'show bad']]);
+  took = 0; failed = 3;
+  check('  that failed whole', [await fix(), await button()],
+    [['Nothing taken over · 3 failed', 'show bad'], ['Nothing taken over · 3 failed · see output', 'show bad']]);
+  failed = 0;
+  check('  that had nothing to do', [await fix(), await button()], [['Nothing taken over', 'show ok'], ['Nothing taken over · see output', 'show ok']]);
+});
+test(async () => {
   const p = await page();
   const ms = [];
   const real = p.run('setTimeout');
@@ -276,6 +306,19 @@ test(async () => {
 test(async () => {
   const p = await page({ answers: [[/ module takeover 'off'$/, 'ok'], [/\$N\/probation/, '11'], [/ vfs list$/, '']] });
   check('resumed with the engine built in: no advice to press Reload', [p.text('state'), /Reload/.test(p.text('substate'))], ['Reboot to finish', false]);
+});
+test(async () => {
+  let park = 'next';
+  const p = await page({ answers: [
+    [/D=\/data\/adb\/nomount\/disabled/, () => park], [/\$N\/probation/, '11'], [/ guard resume$/, () => { park = '0'; return 'ok: resumed - reboot to serve again'; }],
+    [/ vfs list$/, NO_ENGINE], [/nm' v /, NO_ENGINE], [/meta-nomount\/lkm \]/, 'lkm'],
+  ] });
+  const got = () => [p.text('state'), p.text('substate'), p.text('gstate'), p.$('rebootwarn').hidden];
+  check('re-armed, then paused in the same boot: no promise to come back', got(),
+    ['Paused', 'NoMount stays paused after a reboot. To bring it back, tap Resume first. Resume', 'Pauses at the next reboot', true]);
+  p.run('resumeSuite')(p.btn()); await p.no();
+  check('  resumed: it comes back, the banner too', got(),
+    ['Reboot to finish', 'NoMount comes back on at the next boot. Reboot', 'Re-armed · reboot to finish', false]);
 });
 test(async () => {
   const p = await page({ answers: [[/ module takeover 'off'$/, 'ok']] });
@@ -363,6 +406,57 @@ test(async () => {
   p.run('uidOp')('block', p.$('uidHide')); await p.idle();
   check('a typed pattern still works', p.sent(/ uid block '\*\.duckdetector'$/), 1);
 });
+// Hiding takes a moment; the app list can be opened again meanwhile.
+async function hiding(line) {
+  const p = await page({ answers: [
+    [/^pm list packages -3 -U/, 'package:com.a.bank uid:10201\npackage:com.b.shop uid:10202'],
+    [/ uid block /, (c) => ({ ms: 1500, out: [...c.matchAll(/ uid block '([^']+)'/g)].map((m) => line(m[1])).join('\n') })],
+  ] });
+  const rows = ['com.a.bank', 'com.b.shop'].map((n) => {
+    const o = p.btn({ 'data-nm': n }), tick = p.btn();
+    o.querySelector = () => tick;
+    o.said = () => [tick.textContent, o.getAttribute('aria-selected'), o.set.has('on')];
+    return o;
+  });
+  p.$('pkgdd').querySelectorAll = () => rows;
+  return Object.assign(p, { rows, tick: (o) => p.run('ACTIONS.pkgPick')(o), go: () => p.run('ACTIONS.pkgGo')(), picks: () => p.run('[...PICKS].join()') });
+}
+const already = (n) => 'ok: ' + n + ' (uid 10201) already hidden - saved so it persists';
+test(async () => {
+  const p = await hiding(already);
+  p.tick(p.rows[0]); p.go(); await p.wait(300);
+  p.tick(p.rows[1]);
+  check('ticked while others are being hidden: the button still says so', /Hiding\.\.\./.test(p.$('uidHide').html), true);
+  p.go(); await p.idle();
+  check('  a second tap meanwhile sends nothing', [p.sent(/ uid block /), p.picks()], [1, 'com.b.shop']);
+  check('  and the button works again after it', [p.$('uidHide').disabled, p.text('uidHide')], [false, 'Hide 1 selected']);
+  p.go(); await p.idle();
+  check('  then the new tick can be hidden', [p.sent(/ uid block 'com\.b\.shop'$/), p.picks(), p.text('uidHide')], [1, '', 'Hide from app']);
+  p.$('uid').value = 'com.a.bank'; p.run('uidOp')('block', p.$('uidHide')); await p.wait(300);
+  p.tick(p.rows[1]); await p.idle();
+  check('  ticked while a typed name is being hidden', [p.$('uidHide').disabled, p.text('uidHide')], [false, 'Hide 1 selected']);
+});
+test(async () => {
+  const p = await hiding((n) => (n === 'com.a.bank' ? already(n) : 'x'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('an app list opened meanwhile drops the ticks of what was hidden, and only those', p.rows.map((o) => o.said()),
+    [['', 'false', false], ['✓', 'true', true]]);
+  p.tick(p.rows[0]);
+  check('  the next tap ticks it again', [p.rows[0].said(), p.picks()], [['✓', 'true', true], 'com.b.shop,com.a.bank']);
+});
+test(async () => {
+  const gone = (n) => 'ok: ' + n + ' saved - not installed now, will apply when it is';
+  const said = (p) => [p.text('toast'), p.$('toast').className, p.picks(), p.title()];
+  let p = await hiding(gone);
+  p.tick(p.rows[0]); p.go(); await p.idle();
+  check('an app removed while the page was open is saved, not failed', said(p), ['1 saved for when installed', 'show ok', '', null]);
+  p = await hiding((n) => (n === 'com.a.bank' ? gone(n) : 'ok: ' + n + ' (uid 10202) hidden - persists across reboots'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('  next to one that is installed', said(p), ['1 app(s) hidden · 1 saved for when installed', 'show ok', '', 'com.b.shop is hidden']);
+  p = await hiding((n) => (n === 'com.a.bank' ? gone(n) : 'x'));
+  p.rows.forEach(p.tick); p.go(); await p.idle();
+  check('  next to one that failed', said(p), ['0 hidden, 1 failed · 1 saved for when installed', 'show bad', 'com.b.shop', null]);
+});
 const WHY = { package: 'com.a.bank', installed: true, uid: 10201, on_list: true, hidden: true, paused: false, running: true,
   started_before_hiding: false, mounts_seen: 0, mount_sample: [], manager_umount: 'on', public_files: 0, engine_ok: true };
 const NOT_OURS = 'NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.';
@@ -383,6 +477,8 @@ test(async () => {
     [['It was open before you hid it, so it can remember what it saw. Restart it.', NOT_OURS], 'Restart app']);
   check('mounts, with Umount modules off', await ask({ mounts_seen: 2, mount_sample: ['/system/a', '/system/b'], manager_umount: 'off' }),
     [['It can see 2 module mounts: /system/a, /system/b.', 'Turn on Umount modules for it in your root manager, then restart it.', NOT_OURS], 'Close']);
+  check('mounts, Umount modules not measured: no advice to turn it on', await ask({ mounts_seen: 2, manager_umount: null }),
+    [['It can see 2 module mounts.', 'Not measured: whether Umount modules is on for it in your root manager.', NOT_OURS], 'Close']);
   check('what was not measured is said', await ask({ running: false, started_before_hiding: null, mounts_seen: null, manager_umount: null }),
     [['NoMount found nothing it can fix for this app.', 'Not measured: the mounts it can see. Open the app, then tap this again.',
       'Not measured: whether Umount modules is on for it in your root manager.', NOT_OURS], 'Close']);

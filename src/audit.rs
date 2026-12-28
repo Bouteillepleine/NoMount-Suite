@@ -2997,6 +2997,7 @@ mod tests {
         assert!(!crate::check::Tally::of(std::slice::from_ref(&row)).complete());
         let r = crate::check::Report {
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -3118,6 +3119,7 @@ mod tests {
         assert_eq!(by_design.verdict.severity(), "info");
         let r = crate::check::Report {
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -3476,6 +3478,7 @@ mod tests {
         apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))), false);
         let r = crate::check::Report {
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,

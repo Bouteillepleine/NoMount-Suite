@@ -17,7 +17,7 @@ const STATE: &str = "/data/adb/nomount/rulestate.list";
 
 /// dev:ino of what a source resolves to. A missing source is None, which never
 /// matches a record, so the rule re-applies once the file is back.
-fn identity(source: &Path) -> Option<String> {
+pub(crate) fn identity(source: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(source).ok()?;
     Some(format!("{}:{}", m.dev(), m.ino()))
@@ -72,9 +72,10 @@ pub fn write_keeping(
     }
 }
 
-/// Absorb put these rules on. A target the plan serves too keeps its row, now naming the file
-/// the engine holds; one without a row gets none, since a row says the plan serves it.
-pub fn replaced(by: &[(PathBuf, PathBuf)]) {
+/// Absorb put these rules on, each with the identity it serves. A target the plan serves too
+/// keeps its row, now naming that file; one without a row gets none, since a row says the plan
+/// serves it.
+pub fn replaced(by: &[(PathBuf, String)]) {
     let mut now = read();
     let before = now.clone();
     adopt(&mut now, by);
@@ -85,10 +86,10 @@ pub fn replaced(by: &[(PathBuf, PathBuf)]) {
     write_keeping(&[], &now, &keep);
 }
 
-fn adopt(now: &mut HashMap<PathBuf, String>, by: &[(PathBuf, PathBuf)]) {
-    for (t, s) in by {
-        if let (Some(row), Some(id)) = (now.get_mut(t), identity(s)) {
-            *row = id;
+pub(crate) fn adopt(now: &mut HashMap<PathBuf, String>, by: &[(PathBuf, String)]) {
+    for (t, id) in by {
+        if let Some(row) = now.get_mut(t) {
+            row.clone_from(id);
         }
     }
 }
@@ -164,7 +165,8 @@ mod tests {
         let t = PathBuf::from("/system/etc/x");
         let mut rec = HashMap::from([(t.clone(), identity(&base).unwrap())]);
         assert!(is_stale(&rec, &t, &newer));
-        adopt(&mut rec, &[(t.clone(), newer.clone()), ("/system/etc/y".into(), newer.clone())]);
+        let id = identity(&newer).unwrap();
+        adopt(&mut rec, &[(t.clone(), id.clone()), ("/system/etc/y".into(), id)]);
         assert!(!is_stale(&rec, &t, &newer));
         assert_eq!(rec.len(), 1, "a target the plan does not serve gets no row");
     }

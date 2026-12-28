@@ -425,6 +425,7 @@
     "Put back · reboot to finish": "已放回 · 重启后完成",
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
+    "see output": "查看输出",
     "nothing changed": "没有变化",
     "Another NoMount built in": "内核中有另一个 NoMount",
     "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it.":
@@ -468,6 +469,7 @@
     "Back in the findings": "已移回发现列表",
     "accepted": "已接受",
     "NoMount comes back on at the next boot.": "NoMount 将在下次开机时恢复。",
+    "NoMount stays paused after a reboot. To bring it back, tap Resume first.": "重启后 NoMount 仍处于暂停状态。要恢复，请先点“恢复”。",
     "NoMount comes back on": "NoMount 恢复运行",
     "your module choice is saved": "你的模块选择已保存",
     "your settings are restored": "你的设置已恢复",
@@ -747,6 +749,11 @@
     "Hidden apps stop seeing it after the reload this runs. Apps already running keep their view until they restart.":
       "此操作会重新加载，之后被隐藏的应用将看不到它。已在运行的应用在重启前保持原来的视图。",
     "Kept visible. Apps already running keep their view until they restart.": "已保持可见。已在运行的应用在重启前保持原来的视图。",
+    "Saved. It applies at the next boot": "已保存，下次开机时生效",
+    "applies at the next boot": "下次开机时生效",
+    "Saved, but it stays hidden: it replaces a stock file": "已保存，但它仍然隐藏：它替换了原厂文件",
+    "it replaces a stock file, so hidden apps get the stock one": "它替换了原厂文件，所以被隐藏的应用看到的是原厂文件",
+    "stays hidden": "仍然隐藏",
     "This fix is no longer offered. Run the check again.": "已不再提供此修复。请重新运行检查。",
     "Keep them visible": "保持它们可见",
     "Serve it": "提供它",
@@ -1386,11 +1393,13 @@
   P(/^Hide (\d+) selected$/, "隐藏选中的 $1 个");
   P(/^Candidates · (\d+)$/, "候选 · $1");
   P(/^(\d+) name\(s\) rejected by the name check$/, "$1 个名称未通过名称检查");
+  P(/^(\d+) failed$/, "失败 $1 个");
   P(/^(\d+) hidden, (\d+) failed(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
     "已隐藏 " + a + " 个，失败 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
   P(/^The hide run did not finish: (\d+) hidden, (\d+) not(?:, (\d+) rejected by the name check)?$/, (m, a, b, c) =>
     "隐藏操作没有完成：已隐藏 " + a + " 个，未隐藏 " + b + " 个" + (c ? "，" + c + " 个未通过名称检查" : ""));
   P(/^(\d+) app\(s\) hidden$/, "已隐藏 $1 个应用");
+  P(/^(\d+) saved for when installed$/, "已保存 $1 个，安装后生效");
   P(/^(.+) unhidden$/, "$1 已取消隐藏");
   P(/^Something went wrong reading the device\. Press refresh to try again\. ?(.*)$/, (m, a) => "读取设备时出错。请按刷新重试。" + a);
   P(/^engine v(\S+)(?: \((.+)\))?$/, (m, v, b) => "引擎 v" + v + (b ? " (" + b + ")" : ""));

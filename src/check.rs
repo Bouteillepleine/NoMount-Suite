@@ -132,7 +132,7 @@ impl Check {
         self.id = format!("{}-{k}", self.id);
         self
     }
-    fn json(&self) -> J {
+    pub(crate) fn json(&self) -> J {
         let mut o = vec![
             ("id", J::s(&self.id)),
             ("name", J::s(&self.name)),
@@ -236,6 +236,7 @@ fn num_or_null(n: Option<usize>) -> J {
     }
 }
 
+#[derive(Default)]
 pub struct Report {
     pub ts: i64,
     /// When the check started, in ms: tells a request and a check start in one second apart.
@@ -248,6 +249,8 @@ pub struct Report {
     pub checks: Vec<Check>,
     /// Warnings accepted.list took out of `checks`.
     pub accepted: Vec<Check>,
+    /// The lines of accepted.list this run went by.
+    pub accepted_list: Vec<String>,
     /// `ts` of the cached report `--write` kept instead of overwriting it with this one.
     pub cache_kept: Option<i64>,
 }
@@ -537,7 +540,7 @@ pub fn build(plan: bool, device: bool) -> Result<Report> {
         sections.push(Section::Device);
     }
     let mut r =
-        Report { ts: started_ms / 1000, started_ms, sections, engine, rules, directories, facts, checks, accepted, cache_kept: None };
+        Report { ts: started_ms / 1000, started_ms, sections, engine, rules, directories, facts, checks, accepted, accepted_list: list, cache_kept: None };
     r.sort();
     Ok(r)
 }
@@ -595,15 +598,16 @@ fn cached_report_to_keep(r: &Report) -> Option<i64> {
     let cached = std::fs::read_to_string(HEALTH).unwrap_or_default();
     let t = r.tally();
     let mut facts = r.facts.clone();
-    facts.extend(accepted_fact(&r.accepted));
+    facts.extend(accepted_fact(r));
     let unexplained = r
         .checks
         .iter()
         .any(|c| c.verdict == Verdict::Unmeasured && !is_context_row(c));
+    let saved = std::fs::read_to_string(CACHE).unwrap_or_default();
     keep_cached(
         !t.complete(),
         crate::audit::probe_blocked_reason().is_some(),
-        t.fail > 0 || t.reboot > 0 || t.warn > 0 || unexplained,
+        t.fail > 0 || t.reboot > 0 || t.warn > 0 || unexplained || accepted_is_news(r, &saved),
         &cached,
         boot_epoch(),
         crate::absorb::boot_id().as_deref(),
@@ -611,11 +615,18 @@ fn cached_report_to_keep(r: &Report) -> Option<i64> {
     )
 }
 
-/// The accepted rows, as the health.txt line that tells a kept report from one made after an
-/// accept or an undo.
-fn accepted_fact(rows: &[Check]) -> Option<Fact> {
-    let ids: Vec<&str> = rows.iter().map(|c| c.id.as_str()).collect();
-    (!ids.is_empty()).then(|| ("accepted".to_string(), ids.join(",")))
+/// An accepted warning the saved report does not have: a name line also takes out new rows.
+fn accepted_is_news(r: &Report, saved: &str) -> bool {
+    r.accepted.iter().any(|c| !crate::accept::is_saved_warning(saved, &c.id))
+}
+
+/// accepted.list, as the health.txt line that tells a kept report from one made after an accept
+/// or an undo. Its lines, not the rows they took out: a filtered run cannot measure all of those.
+fn accepted_fact(r: &Report) -> Option<Fact> {
+    let mut lines = r.accepted_list.clone();
+    lines.sort();
+    lines.dedup();
+    (!lines.is_empty()).then(|| ("accepted".to_string(), lines.join(",")))
 }
 
 /// The decision on its own, so the staleness rules can be tested rather than trusted.
@@ -719,7 +730,7 @@ pub fn run_check(plan: bool, device: bool, json: bool, write: bool, strict: bool
             save(CACHE, r.json());
             if want_device {
                 let mut body = r.fingerprint_text();
-                if let Some((k, v)) = accepted_fact(&r.accepted) {
+                if let Some((k, v)) = accepted_fact(&r) {
                     body.push_str(&format!("{k}={v}\n"));
                 }
                 body.push_str(&format!(
@@ -812,16 +823,49 @@ mod tests {
         assert_eq!(keep_cached(true, true, false, CACHED_OK, Some(1000), None, &short), None);
     }
 
+    /// What health.txt keeps after a run that found `rows` with this accepted.list, and whether
+    /// a filtered run that finds `later` with `now` keeps it.
+    fn kept_after(was: &str, rows: Vec<Check>, now: &str, later: Vec<Check>) -> Option<i64> {
+        let run = |raw: &str, mut checks: Vec<Check>| {
+            let list = crate::audit::accepted_rows(Some(raw));
+            let accepted = crate::audit::apply_accepted(&mut checks, &list, true);
+            Report { accepted, accepted_list: list, checks, ..Report::default() }
+        };
+        let mut cached = CACHED_OK.to_string();
+        if let Some((k, v)) = accepted_fact(&run(was, rows)) {
+            cached.push_str(&format!("{k}={v}\n"));
+        }
+        let facts: Vec<Fact> = facts5().into_iter().chain(accepted_fact(&run(now, later))).collect();
+        keep_cached(true, true, false, &cached, Some(1000), None, &facts)
+    }
+
     #[test]
     fn a_report_from_before_an_accept_or_an_undo_is_not_kept() {
-        let rows = [c("isolated-process-pools-neither", Verdict::Warn)];
-        let plain = facts5();
-        let with: Vec<Fact> = plain.iter().cloned().chain(accepted_fact(&rows)).collect();
-        let keep = |cached: &str, f: &[Fact]| keep_cached(true, true, false, cached, Some(1000), None, f);
-        assert_eq!(keep(CACHED_OK, &with), None, "accepted since");
-        let cached = format!("{CACHED_OK}accepted=isolated-process-pools-neither\n");
-        assert_eq!(keep(&cached, &with), Some(2000));
-        assert_eq!(keep(&cached, &plain), None, "undone since");
+        let rows = || vec![c("isolated-process-pools-neither", Verdict::Warn)];
+        let id = "isolated-process-pools-neither\n";
+        assert_eq!(kept_after("", rows(), id, rows()), None, "accepted since");
+        assert_eq!(kept_after(id, rows(), id, rows()), Some(2000));
+        assert_eq!(kept_after(id, rows(), "", rows()), None, "undone since");
+    }
+
+    #[test]
+    fn an_accepted_warning_the_saved_report_lacks_is_news() {
+        let run = |id: &str| Report { accepted: vec![c(id, Verdict::Warn)], ..Report::default() };
+        let saved = run("needs-magisk-s-mirror-a").json();
+        assert!(!accepted_is_news(&run("needs-magisk-s-mirror-a"), &saved));
+        assert!(accepted_is_news(&run("needs-magisk-s-mirror-b"), &saved), "another module, same line");
+        assert!(!accepted_is_news(&Report::default(), &saved), "not measured now");
+    }
+
+    #[test]
+    fn an_accepted_warning_a_filtered_run_cannot_measure_does_not_drop_the_report() {
+        let id = "xattr-agrees-with-open-for-a-hidden-app";
+        let full = || vec![c(id, Verdict::Warn).kind("added-file")];
+        let filtered = || vec![c(id, Verdict::Unmeasured)];
+        let list = format!("{id}-added-file\nb\n");
+        assert_eq!(kept_after(&list, full(), &list, filtered()), Some(2000));
+        assert_eq!(kept_after(&list, full(), &format!("# mine\nb\n\n{list}"), filtered()), Some(2000), "the same lines");
+        assert_eq!(kept_after(&list, full(), "b\n", filtered()), None, "undone since");
     }
 
     #[test]
@@ -837,6 +881,7 @@ mod tests {
             facts: Vec::new(),
             checks: Vec::new(),
             accepted,
+            accepted_list: Vec::new(),
         };
         let row = Check::new(Section::Plan, "a-m", "a", Verdict::Warn, "e").meaning("why").owner("m");
         let j = r(vec![row]).json();
@@ -912,6 +957,7 @@ mod tests {
         let r = |v: Vec<Check>| Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -963,6 +1009,7 @@ mod tests {
         let mut r = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -990,6 +1037,7 @@ mod tests {
         let r = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -1010,6 +1058,7 @@ mod tests {
         let r = |v: Vec<Check>| Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -1030,6 +1079,7 @@ mod tests {
         let r = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -1048,6 +1098,7 @@ mod tests {
         let ok = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -1074,6 +1125,7 @@ mod tests {
         let clean_plan = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Plan, Section::Device],
@@ -1090,6 +1142,7 @@ mod tests {
         let device_only = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 0,
             started_ms: 0,
             sections: vec![Section::Device],
@@ -1117,6 +1170,7 @@ mod tests {
         let r = Report {
             cache_kept: None,
             accepted: Vec::new(),
+            accepted_list: Vec::new(),
             ts: 7,
             started_ms: 7000,
             sections: vec![Section::Device],

@@ -527,7 +527,7 @@
       ok = rl.errno === 0;
       const row = ok && verb === "add" ? (await publicRows() || []).find(function (e) { return e.path === path; }) : null;
       msg = ok && row && /^stays hidden/.test(row.state) ? "Saved, but it stays hidden: it replaces a stock file"
-               : ok && row && /reboot$/.test(row.state) ? "Saved. It applies at the next boot"
+               : ok && row && /^not applied/.test(row.state) ? "Saved. It applies at the next boot"
                : ok ? (verb === "add" ? "Kept visible" : "Removed " + path) +
                  ". Apps already running keep their view until they restart."
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
@@ -764,12 +764,13 @@
     const done = busy(btn, "Taking over...");
     markDirty();
     const r = await nm("absorb");
-    const out = ((r.stdout || "") + (r.stderr || "")).trim();
+    const out = [r.stdout, r.stderr].map(function (s) { return (s || "").trim(); }).filter(Boolean).join("\n");
     $("abFound").classList.remove("u-hide");
     delete $("abFound").dataset.from;
     $("abFound").innerHTML = `<div class="empty">${esc(out || "(no output)")}</div>`;
-    toast(absorbSaid(r) + (r.errno === 0 && absorbedNone(out) && !absorbDeferred(out) ? " · see output" : ""),
-          r.errno === 0 ? "ok" : "bad");
+    const failed = absorbFailed(r);
+    toast(absorbSaid(r) + (r.errno === 0 && (failed || (absorbedNone(out) && !absorbDeferred(out))) ? " · see output" : ""),
+          r.errno === 0 && !failed ? "ok" : "bad");
     forgetAbsorbScan();
     forgetStealthProbe();
     done();
@@ -785,13 +786,17 @@
   function absorbedNone(out) {
     return /nothing to absorb|nothing mounted over the ROM/.test(out) || /: 0 mount\(s\) absorbed/.test(out);
   }
+  // The summary line's own count: absorb exits 0 with it.
+  function absorbFailed(r) {
+    return Number(((r.stdout || "").match(/^nomount absorb: \d+ mount\(s\) absorbed.*, (\d+) failed\b/m) || [])[1] || 0);
+  }
   function absorbSaid(r) {
     if (r.errno !== 0) return failText(r);
-    const out = (r.stdout || "") + (r.stderr || ""), none = absorbedNone(out);
-    return absorbDeferred(out)
+    const out = (r.stdout || "") + (r.stderr || ""), none = absorbedNone(out), failed = absorbFailed(r);
+    return (absorbDeferred(out)
       ? (none ? "Deferred: my_* mounts cannot be taken over while Android is running"
               : "Taken over, with my_* mounts deferred")
-      : none ? "Nothing taken over" : "Mounts taken over";
+      : none ? "Nothing taken over" : "Mounts taken over") + (failed ? " · " + failed + " failed" : "");
   }
 
   async function woScan(btn) {
@@ -944,7 +949,8 @@
     const num = function (re) { return Number((out.match(re) || [])[1] || 0); };
     const did = [[Number(m[1]) + Number(m[4]), "added"], [Number(m[2]), "changed"],
                  [Number(m[3]) + Number(m[5]), "removed"]].filter(function (x) { return x[0] > 0; });
-    const wait = num(/, (\d+) my_\* change\(s\) apply at the next boot/);
+    const wait = num(/, (\d+) my_\* change\(s\) apply at the next boot/) +
+      num(/^nomount: (\d+) public\.txt change\(s\) on absorbed paths apply at the next boot/m);
     const refused = num(/, (\d+) saved whiteout\(s\) refused by the safety check/);
     return ["Reloaded", did.length ? did.map(function (x, i) {
       return x[0] + (i ? " " : x[0] === 1 ? " file " : " files ") + x[1];

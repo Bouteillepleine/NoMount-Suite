@@ -491,11 +491,63 @@ fn processes_of(appid: u32, package: &str) -> Option<Vec<Proc>> {
     Some(out)
 }
 
+/// The process to look into for each user's copy of the app: the main one when it runs.
+fn one_per_copy(procs: &[Proc]) -> Vec<&Proc> {
+    let mut seen = std::collections::HashSet::new();
+    procs.iter().filter(|p| seen.insert(p.uid)).collect()
+}
+
+/// How many module mounts one copy of the app sees, and some of them. None when not read.
+type Seen = Option<(usize, Vec<PathBuf>)>;
+
+/// The copy that sees the most mounts. None when none is known to see any and one was not read.
+fn worst(seen: Vec<Seen>) -> Seen {
+    let unread = seen.iter().any(Option::is_none);
+    seen.into_iter().flatten().max_by_key(|m| m.0).filter(|m| m.0 > 0 || !unread)
+}
+
+/// The copy whose setting matters: the one that sees the most mounts, if any sees one.
+fn copy_with_mounts(seen: &[(u32, Seen)]) -> Option<u32> {
+    let counted = seen.iter().filter_map(|(uid, m)| Some((*uid, m.as_ref()?.0)));
+    counted.filter(|c| c.1 > 0).max_by_key(|c| c.1).map(|c| c.0)
+}
+
+/// Whether the manager unmounts for an app: its own setting, then the switch for all apps.
+fn umounts(app: Option<bool>, switch: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if app? { switch() } else { Some(false) }
+}
+
+/// Files any of these copies of the app is served even while it is hidden.
+fn public_files(rules: &[crate::nm::LiveRule], copies: &[u32]) -> usize {
+    let inject = crate::nm::LiveKind::Inject;
+    let kept = rules.iter().filter(|r| r.public && r.kind == inject && copies.iter().any(|u| r.serves(*u)));
+    kept.map(|r| &r.target).collect::<std::collections::HashSet<_>>().len()
+}
+
+/// Loop devices that read a ROM file, as OxygenOS does for /system_ext/opex. Root only.
+fn rom_loops(
+    rows: &[crate::absorb::MountRow],
+    backing: impl Fn(&str) -> Option<String>,
+) -> std::collections::HashSet<String> {
+    use crate::absorb::{is_loop_dev, on_rom_path_seen};
+    rows.iter()
+        .filter(|r| is_loop_dev(&r.dev) && backing(&r.dev).is_some_and(|f| on_rom_path_seen(&f)))
+        .map(|r| r.dev.clone())
+        .collect()
+}
+
 /// Mounts of module files in a mount table, as (mount id, path).
-fn module_mounts(rows: &[crate::absorb::MountRow]) -> Vec<(u32, PathBuf)> {
+fn module_mounts(
+    rows: &[crate::absorb::MountRow],
+    rom_loops: &std::collections::HashSet<String>,
+) -> Vec<(u32, PathBuf)> {
+    use crate::absorb::{is_loop_dev, on_rom_path_seen};
     let roots = crate::absorb::fs_roots(rows);
     let from_a_module = |r: &&crate::absorb::MountRow| {
         crate::absorb::source_of(r, &roots).is_some_and(|s| s.starts_with("/data/adb"))
+            || (is_loop_dev(&r.dev)
+                && !rom_loops.contains(&r.dev)
+                && on_rom_path_seen(&r.target.to_string_lossy()))
     };
     rows.iter()
         .filter(from_a_module)
@@ -513,9 +565,13 @@ fn mounts_seen(p: &Proc, may_filter: impl Fn() -> bool) -> Option<(usize, Vec<Pa
     let read = |mut f: std::fs::File| {
         let mut b = Vec::new();
         f.read_to_end(&mut b).ok()?;
-        Some(module_mounts(&crate::absorb::parse_mountinfo_bytes(&b)))
+        Some(crate::absorb::parse_mountinfo_bytes(&b))
     };
-    let all = read(open()?)?;
+    let rows = read(open()?)?;
+    let loops = rom_loops(&rows, |dev| {
+        std::fs::read_to_string(format!("/sys/dev/block/{dev}/loop/backing_file")).ok()
+    });
+    let all = module_mounts(&rows, &loops);
     let sample = |ids: &[u32]| -> Vec<PathBuf> {
         ids.iter().filter_map(|id| all.iter().find(|(i, _)| i == id)).map(|(_, t)| t.clone()).collect()
     };
@@ -524,7 +580,8 @@ fn mounts_seen(p: &Proc, may_filter: impl Fn() -> bool) -> Option<(usize, Vec<Pa
     }
     let table = open()?;
     let seen = crate::audit::probe_as_uid(p.uid, move || match read(table) {
-        Some(v) => {
+        Some(rows) => {
+            let v = module_mounts(&rows, &loops);
             let id = |i: usize| v.get(i).map_or(0, |m| m.0);
             [1, v.len() as u32, id(0), id(1), id(2)]
         }
@@ -560,23 +617,25 @@ fn gather_why(package: &str) -> Why {
     let nm = crate::nm::Nm::new();
     let mut w = Why { package: package.into(), engine_ok: nm.version().is_ok(), ..Why::default() };
     let rules = nm.list_retry().ok().map(|l| crate::nm::parse_list(&l));
-    w.public_files = rules.map(|rs| {
-        let kept = rs.into_iter().filter(|r| r.public && r.kind == crate::nm::LiveKind::Inject);
-        kept.map(|r| r.target).collect::<std::collections::HashSet<_>>().len()
-    });
     let Some(installed) = crate::blocklist::installed_packages() else { return w };
     let id = installed.iter().find(|(p, _)| p == package).map(|(_, u)| appid(*u));
     w.installed = Some(id.is_some());
     w.uid = id;
     let Some(id) = id else { return w };
+    let copies: Vec<u32> = crate::ghost::device_user_ids()
+        .iter()
+        .map(|user| user * crate::blocklist::PER_USER_RANGE + id)
+        .collect();
+    w.public_files = rules.map(|rs| public_files(&rs, &copies));
     w.on_list = on_hide_list(id, &installed);
     w.hidden = nm.uid_list_live().ok().map(|l| l.iter().any(|u| appid(*u) == id));
     w.paused = paused().contains(&id);
-    w.manager_umount = ksu_umounts_app(id)
-        .map(|on| on && crate::manager::kernel_umount_enabled() != Some(false));
+    w.manager_umount = umounts(ksu_umounts_app(id), crate::manager::kernel_umount_enabled);
     let Some(procs) = processes_of(id, package) else { return w };
     w.running = Some(!procs.is_empty());
-    let Some(first) = procs.first() else { return w };
+    if procs.is_empty() {
+        return w;
+    }
     if w.hidden == Some(true) {
         w.started_before_hiding = hidden_since(id).and_then(|since| {
             let starts: Option<Vec<f64>> = procs.iter().map(|p| p.started).collect();
@@ -584,7 +643,12 @@ fn gather_why(package: &str) -> Why {
         });
     }
     let hidden = w.hidden;
-    w.mounts = mounts_seen(first, || hidden != Some(false) && nm.ghost_present() != Some(false));
+    let may_filter = || hidden != Some(false) && nm.ghost_present() != Some(false);
+    let seen: Vec<_> = one_per_copy(&procs).into_iter().map(|p| (p.uid, mounts_seen(p, may_filter))).collect();
+    if let Some(uid) = copy_with_mounts(&seen) {
+        w.manager_umount = umounts(crate::ksu::uid_should_umount(uid), crate::manager::kernel_umount_enabled);
+    }
+    w.mounts = worst(seen.into_iter().map(|s| s.1).collect());
     w
 }
 
@@ -646,8 +710,72 @@ mod tests {
                   31 1 254:5 / /my_product ro - erofs /dev/block/dm-5 ro\n\
                   40 31 254:86 /adb/modules/m/my_product/a /my_product/a rw - f2fs /dev/block/dm-86 rw\n\
                   41 31 254:86 /user/0/com.bank /data/data/com.bank rw - f2fs /dev/block/dm-86 rw\n";
-        let v = module_mounts(&crate::absorb::parse_mountinfo(mi));
+        let v = module_mounts(&crate::absorb::parse_mountinfo(mi), &Default::default());
         assert_eq!(v, [(40, PathBuf::from("/my_product/a"))]);
+    }
+
+    #[test]
+    fn an_image_mounted_over_the_rom_counts_unless_the_rom_ships_it() {
+        let head = "20 1 254:86 / /data rw - f2fs /dev/block/dm-86 rw\n\
+                    30 1 254:2 / /system ro - erofs /dev/block/dm-2 ro\n";
+        let ids = |l: &str| {
+            let rows = crate::absorb::parse_mountinfo(&format!("{head}{l}"));
+            let loops = rom_loops(&rows, |dev| match dev {
+                "7:5" => Some("/data/adb/m.img".into()),
+                "7:9" => Some("/system_ext/opex/a.opex".into()),
+                _ => None,
+            });
+            module_mounts(&rows, &loops).iter().map(|m| m.0).collect::<Vec<_>>()
+        };
+        let from = "39 1 7:5 / /mnt/x rw - ext4 /dev/block/loop5 rw\n";
+        assert_eq!(ids("40 30 7:5 / /system/etc ro - ext4 /dev/block/loop5 ro\n"), [40]);
+        assert_eq!(ids(&format!("{from}40 30 7:5 /etc/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n")), [40]);
+        assert_eq!(ids("40 30 7:5 /etc/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n"), [40], "the image is not in the app's table");
+        assert_eq!(ids("40 30 7:6 / /system/etc ro - ext4 /dev/block/loop6 ro\n"), [40], "what the loop reads is unknown");
+        let under_adb = from.replace("/mnt/x", "/data/adb/metamodule/mnt");
+        assert_eq!(ids(&format!("{under_adb}40 30 7:5 /m/hosts /system/etc/hosts rw - ext4 /dev/block/loop5 rw\n")), [40], "once");
+        assert!(ids("40 30 7:9 / /system_ext/app/a ro - erofs /dev/block/loop9 ro\n").is_empty(), "OxygenOS's own");
+        assert!(ids(from).is_empty(), "not over the ROM");
+    }
+
+    #[test]
+    fn a_public_file_the_app_is_left_out_of_does_not_count() {
+        let a = "/data/adb/modules/m/product/overlay";
+        let rules = crate::nm::parse_list(&format!(
+            "/product/overlay/A.apk -> {a}/A.apk (public) [SCOPE: 0-4294967295] [DENY: 10123]\n\
+             /product/overlay/B.apk -> {a}/B.apk (public)\n\
+             /product/overlay/C.apk -> {a}/C.apk (public) [UID: 1010123] [SCOPE: 1010123-1010123]\n\
+             /system/etc/hosts -> /data/adb/modules/m/system/etc/hosts\n"
+        ));
+        assert_eq!((public_files(&rules, &[10123]), public_files(&rules, &[10456])), (1, 2));
+        assert_eq!(public_files(&rules, &[10123, 1010123]), 2, "the clone gets one more");
+    }
+
+    #[test]
+    fn an_unread_umount_switch_is_not_measured() {
+        assert_eq!(umounts(Some(true), || None), None);
+        assert_eq!(umounts(Some(true), || Some(true)), Some(true));
+        assert_eq!(umounts(Some(true), || Some(false)), Some(false));
+        assert_eq!(umounts(Some(false), || None), Some(false), "off for this app either way");
+        assert_eq!(umounts(None, || Some(true)), None);
+    }
+
+    #[test]
+    fn every_users_copy_of_the_app_is_looked_at() {
+        let p = |pid: &str, uid, main| Proc { pid: pid.into(), uid, main, started: None };
+        // As processes_of sorts them: main processes first.
+        let procs = [p("5", 10123, true), p("9", 1_010_123, true), p("6", 10123, false), p("4", 99_910_123, false)];
+        let pids: Vec<&str> = one_per_copy(&procs).iter().map(|p| p.pid.as_str()).collect();
+        assert_eq!(pids, ["5", "9", "4"]);
+
+        let two = || Some((2, vec![PathBuf::from("/system/a")]));
+        let none = || Some((0, Vec::new()));
+        assert_eq!(worst(vec![none(), two()]), two(), "a clone still sees them");
+        assert_eq!(worst(vec![None, two()]), two());
+        assert_eq!(worst(vec![none(), None]), None, "0 is not known for both");
+        assert_eq!(copy_with_mounts(&[(10123, none()), (1010123, two())]), Some(1010123), "its own setting counts");
+        assert_eq!(copy_with_mounts(&[(10123, none()), (1010123, None)]), None);
+        assert_eq!(worst(vec![none(), none()]), none());
     }
 
     fn facts() -> Facts {

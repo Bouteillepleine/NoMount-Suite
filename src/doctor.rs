@@ -29,6 +29,7 @@ struct Finding {
     detail: String,
     // The module a per-module finding is about. Set where the module is known: parsed
     // back out of `detail`, a reworded detail dropped it and the WebUI stopped flagging it.
+    // Several are joined with ", ", all of them: the row's id is made of this.
     owner: Option<String>,
 }
 
@@ -551,9 +552,7 @@ fn reconcile_plan_and_live(
             if more > 0 { format!(", and {more} more") } else { String::new() }
         )
     };
-    let modules = |of: BTreeSet<&str>| {
-        Some(first_few(&of.into_iter().map(str::to_string).collect::<Vec<_>>(), 3))
-    };
+    let modules = |of: BTreeSet<&str>| Some(of.into_iter().collect::<Vec<_>>().join(", "));
     if !missing.is_empty() {
         missing.sort();
         out.push(Finding {
@@ -829,11 +828,27 @@ fn b_at(s: &str, i: usize) -> u8 {
 }
 
 /// `[ -e "$(magisk --path)/.magisk/mirror/x" ]`: the script asks whether there is a mirror and
-/// has another way when there is none.
+/// has another way when there is none. Not when the same line then stops the script.
 fn tests_for_a_mirror(t: &str) -> bool {
     t.split("[ ").skip(1).any(|c| {
-        let c = c.split(" ]").next().unwrap_or(c).trim_start_matches("! ");
-        c.starts_with('-') && c.contains("mirror/")
+        let (test, after) = c.split_once(" ]").unwrap_or((c, ""));
+        let there = test.trim_start_matches("! ");
+        let without = match (there == test, after.split_once("||"), after.split_once("else ")) {
+            (true, Some((_, no)), _) | (true, None, Some((_, no))) => no,
+            (true, None, None) => "",
+            (false, _, Some((no, _))) | (false, Some((no, _)), None) => no,
+            (false, None, None) => after,
+        };
+        there.starts_with('-') && there.contains("mirror/") && !stops_the_script(without)
+    })
+}
+
+/// Whether one of these commands is `exit` or `abort`. In quotes it is only text.
+fn stops_the_script(commands: &str) -> bool {
+    let bare = commands.split(['"', '\'']).step_by(2).collect::<Vec<_>>().join(" ");
+    bare.split([';', '{', '}', '&', '|']).any(|c| {
+        let mut words = c.split_whitespace().skip_while(|w| matches!(*w, "then" | "else" | "do"));
+        matches!(words.next(), Some("exit" | "abort"))
     })
 }
 
@@ -855,11 +870,15 @@ fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat,
             continue;
         }
         let full = expand_rom_vars(t, vars);
+        let words = rom_words(&full);
+        if full.starts_with("umount ") {
+            let gone = rom_words(full.split([';', '&', '|']).next().unwrap_or(&full));
+            own_tmpfs.retain(|d| !gone.iter().any(|w| w.trim_end_matches('/') == d));
+        }
         if full.contains("mount -t tmpfs") {
-            own_tmpfs.extend(rom_words(&full).first().map(|w| w.trim_end_matches('/').to_string()));
+            own_tmpfs.extend(words.first().map(|w| w.trim_end_matches('/').to_string()));
         }
         let Some(k) = classify_incompat_line(&full) else { continue };
-        let words = rom_words(&full);
         let on_tmpfs = !words.is_empty()
             && words.iter().all(|w| own_tmpfs.iter().any(|d| Path::new(w).starts_with(d)));
         if (k == Incompat::RomWrite && on_tmpfs) || out.iter().any(|(seen, _)| *seen == k) {
@@ -1287,10 +1306,12 @@ fn subject_of(f: &Finding) -> Option<&str> {
 }
 
 
-/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id.
+/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id. Several are
+/// joined with `+`, which none can hold: `a-b, c` and `a, b-c` are not the same modules.
 fn id_part(owner: &str) -> String {
     let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    owner.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+    let one = |m: &str| m.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    owner.split(", ").map(one).collect::<Vec<_>>().join("+")
 }
 
 /// accepted.list names rows by these ids, so they are made of what the row is about, never of
@@ -1318,7 +1339,7 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
             )
             .meaning(x.detail);
             if let Some(o) = owner {
-                c = c.owner(o);
+                c = c.owner(first_few(&o.split(", ").map(str::to_string).collect::<Vec<_>>(), 3));
             }
             c
         })
@@ -1457,14 +1478,15 @@ fn mount_reason(
     }
 }
 
-/// Whether a plain `nomount absorb` on a running system takes this mount.
-fn taken_by_absorb(s: &crate::absorb::Surveyed) -> bool {
+/// Whether a plain `nomount absorb` on a running system takes this mount. `droppable` is
+/// absorb's own test of the target.
+fn taken_by_absorb(s: &crate::absorb::Surveyed, droppable: impl Fn(&Path) -> bool) -> bool {
     use crate::absorb::{is_hiding_bind, on_my_partition, Disposition};
     match &s.disposition {
         _ if on_my_partition(&s.target) => false,
         Disposition::Absorb => !s.source.is_dir() || is_hiding_bind(&s.source),
         Disposition::Shadowed(w) => !on_my_partition(&w.at),
-        Disposition::Redundant => true,
+        Disposition::Redundant => droppable(&s.target),
         _ => false,
     }
 }
@@ -2798,9 +2820,11 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     }
     let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
     let surveyed = surveyed.unwrap_or_default();
+    let aliases = crate::absorb::aliases_here();
+    let droppable = |t: &Path| crate::absorb::runtime_droppable(t, &aliases);
     let takeable: Vec<Option<String>> = surveyed
         .iter()
-        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s))
+        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s, droppable))
         .map(|s| mount_owner(&s.source))
         .collect();
     f.extend(mount_findings(&surveyed, takeover_off));
@@ -4002,10 +4026,14 @@ uid=10123
         std::fs::write(d.path().join("f"), "x").unwrap();
         let mut folder = on("/product/etc/d", "folders", Disposition::Absorb);
         folder.source = d.path().into();
-        assert!(!taken_by_absorb(&folder), "needs --include-dirs");
-        assert!(!taken_by_absorb(&on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
-        assert!(!taken_by_absorb(&on("/apex/x", "m", Disposition::Leaking("no"))));
-        assert!(taken_by_absorb(&on("/system/etc/x", "m", Disposition::Absorb)));
+        let taken = |s| taken_by_absorb(&s, |_| true);
+        assert!(!taken(folder), "needs --include-dirs");
+        assert!(!taken(on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
+        assert!(!taken(on("/apex/x", "m", Disposition::Leaking("no"))));
+        assert!(taken(on("/system/etc/x", "m", Disposition::Absorb)));
+        assert!(taken(on("/system/etc/x", "m", Disposition::Redundant)));
+        let twin = on("/mnt/x", "m", Disposition::Redundant);
+        assert!(!taken_by_absorb(&twin, |t| t != Path::new("/mnt/x")), "its rule is on a my_* path");
 
         let row = |name, owner: &str| Check::new(Section::Plan, "x", name, Verdict::Warn, "e").owner(owner);
         let mut c = vec![row(NOT_LIVE, "a"), row(NOT_ABSORBED, "m"), row(NOT_ABSORBED, "folders"), row(CANNOT_TAKE, "m")];
@@ -4030,7 +4058,28 @@ uid=10123
         assert_eq!(both, ["module-content-not-served-my_mod", "module-content-not-served-my-mod"]);
         assert_eq!(ids(vec![row(UNSERVED, b, "10 file(s)")]), both[1..], "the other row is gone");
         let pair = |o| ids(vec![row("target claimed twice", o, "x")]).remove(0);
-        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b-font_a");
+        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b+font_a");
+        assert_ne!(pair("a-b, c"), pair("a, b-c"), "a dash can be part of a name");
+        for one in ["a-b", "1.a-1.b"] {
+            assert_ne!(pair("a, b"), pair(one), "two modules, or one");
+        }
+        let missing = |mods: [&str; 5]| {
+            let plan: Vec<PlanEntry> = mods
+                .iter()
+                .map(|m| PlanEntry {
+                    kind: PlanKind::Inject,
+                    target: format!("/system/etc/{m}").into(),
+                    source: "/x".into(),
+                    module: m.to_string(),
+                })
+                .collect();
+            let none = HashSet::new();
+            let f = reconcile_plan_and_live(&plan, &[], Some(&none), Some(&none), &HashSet::new());
+            to_checks(f).remove(0)
+        };
+        let (one, other) = (missing(["a", "b", "c", "d", "e"]), missing(["a", "b", "c", "x", "y"]));
+        assert_ne!(one.id, other.id, "the modules past the third count too");
+        assert_eq!(one.owner.as_deref(), Some("a, b, c and 2 more"));
         assert_ne!(pair("font_b, font_a"), pair("font_a, font_b"), "the other one wins");
         let sampled = |p: &str| {
             ids(vec![Finding {
@@ -4055,6 +4104,22 @@ uid=10123
             "[ -d \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d\" ] && cp -Tf \"$MODPATH/oem.rc\" \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d/oem.rc\"",
         ] {
             assert_eq!(kinds_in(t), [], "{t}");
+        }
+        for t in [
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || exit 1",
+            "[ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ] && exit",
+            "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then abort \"no mirror\"; fi",
+        ] {
+            assert_eq!(kinds_in(t), [Incompat::MagiskMirror], "stops without it: {t}");
+        }
+        for t in [
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] && { cp a b; exit 0; }",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || return",
+            "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then M=/; else exit 0; fi",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || echo \"do not exit here\"",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || log no exit",
+        ] {
+            assert_eq!(kinds_in(t), [], "goes on without it: {t}");
         }
         let reads = "cp -af $(magisk --path)/.magisk/mirror/system/etc/x $MODDIR/x";
         assert_eq!(kinds_in(reads), [Incompat::MagiskMirror]);
@@ -4082,6 +4147,13 @@ uid=10123
         assert_eq!(kinds_in(late), [Incompat::RomWrite], "written before the tmpfs");
         let beside = "mount -t tmpfs tmpfs /system/etc/security\ncp $M/x /system/etc/security2/x\n";
         assert_eq!(kinds_in(beside), [Incompat::RomWrite], "another folder");
+        let gone = "mount -t tmpfs tmpfs /system/etc/x\numount -l /system/etc/x\ncp $M/x /system/etc/x/\n";
+        assert_eq!(kinds_in(gone), [Incompat::RomWrite], "written after the unmount");
+        let other = "mount -t tmpfs tmpfs /system/etc/a\nmount -t tmpfs tmpfs /system/etc/b\n\
+                     umount /system/etc/a; ls /system/etc/b\ncp $M/x /system/etc/b/\n";
+        assert_eq!(kinds_in(other), [], "only the first one was unmounted");
+        let again = "umount /system/etc/x; mount -t tmpfs tmpfs /system/etc/x\ncp $M/x /system/etc/x/\numount /system/etc/x\n";
+        assert_eq!(kinds_in(again), [], "written while it was there");
     }
 
     #[test]
