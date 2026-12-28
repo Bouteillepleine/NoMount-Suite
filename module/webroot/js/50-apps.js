@@ -212,7 +212,8 @@
       toast("Failed: " + (r.stderr || "error"), "bad");
     }
     done();
-    if (op === "unblock" && r.errno === 0) { PICKS.clear(); paintPicks(); }
+    if (op === "unblock" && r.errno === 0) PICKS.clear();
+    paintPicks();
     if (r.errno === 0 && op === "block" && v.indexOf("*") < 0) {
       offerRestart(justHidden(r.stdout).filter(function (p) { return p === v; }));
     }
@@ -554,13 +555,15 @@
   // Apps ticked in the list, hidden together in one go.
   const PICKS = new Set();
   function paintPicks() {
-    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app";
-    $("uidHide").textContent = label;
+    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app", hiding = $("uidHide").disabled;
+    if (!hiding) $("uidHide").textContent = label;
     $("uidHide").classList.toggle("primary", n > 0);
     const b = $("pkgGo");
-    if (b) { b.textContent = label; b.hidden = !n; }
+    if (b) { b.textContent = label; b.hidden = !n || hiding; }
   }
   async function hidePicks(btn) {
+    // One run at a time: a second would leave the button disabled.
+    if (btn.disabled) return;
     pkgHide();
     const saved = await hideAll([...PICKS], btn);
     saved.forEach(function (p) { PICKS.delete(p); });

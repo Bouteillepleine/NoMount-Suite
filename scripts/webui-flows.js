@@ -406,6 +406,36 @@ test(async () => {
   p.run('uidOp')('block', p.$('uidHide')); await p.idle();
   check('a typed pattern still works', p.sent(/ uid block '\*\.duckdetector'$/), 1);
 });
+// Hiding takes a moment; the app list can be opened again meanwhile.
+async function hiding(line) {
+  const p = await page({ answers: [
+    [/^pm list packages -3 -U/, 'package:com.a.bank uid:10201\npackage:com.b.shop uid:10202'],
+    [/ uid block /, (c) => ({ ms: 1500, out: [...c.matchAll(/ uid block '([^']+)'/g)].map((m) => line(m[1])).join('\n') })],
+  ] });
+  const rows = ['com.a.bank', 'com.b.shop'].map((n) => {
+    const o = p.btn({ 'data-nm': n }), tick = p.btn();
+    o.querySelector = () => tick;
+    o.said = () => [tick.textContent, o.getAttribute('aria-selected'), o.set.has('on')];
+    return o;
+  });
+  p.$('pkgdd').querySelectorAll = () => rows;
+  return Object.assign(p, { rows, tick: (o) => p.run('ACTIONS.pkgPick')(o), go: () => p.run('ACTIONS.pkgGo')(), picks: () => p.run('[...PICKS].join()') });
+}
+const already = (n) => 'ok: ' + n + ' (uid 10201) already hidden - saved so it persists';
+test(async () => {
+  const p = await hiding(already);
+  p.tick(p.rows[0]); p.go(); await p.wait(300);
+  p.tick(p.rows[1]);
+  check('ticked while others are being hidden: the button still says so', /Hiding\.\.\./.test(p.$('uidHide').html), true);
+  p.go(); await p.idle();
+  check('  a second tap meanwhile sends nothing', [p.sent(/ uid block /), p.picks()], [1, 'com.b.shop']);
+  check('  and the button works again after it', [p.$('uidHide').disabled, p.text('uidHide')], [false, 'Hide 1 selected']);
+  p.go(); await p.idle();
+  check('  then the new tick can be hidden', [p.sent(/ uid block 'com\.b\.shop'$/), p.picks(), p.text('uidHide')], [1, '', 'Hide from app']);
+  p.$('uid').value = 'com.a.bank'; p.run('uidOp')('block', p.$('uidHide')); await p.wait(300);
+  p.tick(p.rows[1]); await p.idle();
+  check('  ticked while a typed name is being hidden', [p.$('uidHide').disabled, p.text('uidHide')], [false, 'Hide 1 selected']);
+});
 const WHY = { package: 'com.a.bank', installed: true, uid: 10201, on_list: true, hidden: true, paused: false, running: true,
   started_before_hiding: false, mounts_seen: 0, mount_sample: [], manager_umount: 'on', public_files: 0, engine_ok: true };
 const NOT_OURS = 'NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.';
