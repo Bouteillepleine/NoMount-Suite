@@ -9,6 +9,7 @@ const html = fs.readFileSync(path.join(WEBROOT, 'index.html'), 'utf8');
 const PARTS = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
 const BOOT = '11111111-2222-3333-4444-555555555555';
 let bad = 0;
+process.on('beforeExit', () => { console.log('FAIL a test never finished'); process.exit(1); });
 const FAULTS = [];
 process.on('unhandledRejection', (e) => FAULTS.push(String((e && e.stack) || e)));
 function check(what, got, want) {

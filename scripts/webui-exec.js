@@ -10,6 +10,7 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'module', 'webroot', 'js'
   .replace(/\/system\/bin\/(base64|sed)/g, '$1');
 const SH = process.env.SH_UNDER_TEST || 'sh';
 let bad = 0;
+process.on('beforeExit', () => { console.log('FAIL a test never finished'); process.exit(1); });
 function check(what, got, want) {
   const ok = JSON.stringify(got) === JSON.stringify(want);
   if (!ok) bad++;

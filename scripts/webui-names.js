@@ -7,6 +7,7 @@ const vm = require('vm');
 const JS = path.join(process.argv[2] || path.join(__dirname, '..'), 'module', 'webroot', 'js');
 const src = ['00-core.js', '50-apps.js'].map((f) => fs.readFileSync(path.join(JS, f), 'utf8')).join('\n;');
 let bad = 0;
+process.on('beforeExit', () => { console.log('FAIL a test never finished'); process.exit(1); });
 function check(what, got, want) {
   const ok = JSON.stringify(got) === JSON.stringify(want);
   if (!ok) bad++;
