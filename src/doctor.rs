@@ -1462,6 +1462,18 @@ fn mount_reason(
     }
 }
 
+/// Whether a plain `nomount absorb` on a running system takes this mount.
+fn taken_by_absorb(s: &crate::absorb::Surveyed) -> bool {
+    use crate::absorb::{is_hiding_bind, on_my_partition, Disposition};
+    match &s.disposition {
+        _ if on_my_partition(&s.target) => false,
+        Disposition::Absorb => !s.source.is_dir() || is_hiding_bind(&s.source),
+        Disposition::Shadowed(w) => !on_my_partition(&w.at),
+        Disposition::Redundant => true,
+        _ => false,
+    }
+}
+
 /// One row for each module and kind, with every reason and a few of the paths.
 fn mount_findings(
     surveyed: &[crate::absorb::Surveyed],
@@ -1631,9 +1643,15 @@ fn zygote_inherited(live: &[LiveRule], mapped: &HashSet<PathBuf>) -> Vec<PathBuf
 const UNSERVED: &str = "module content not served";
 const ZYGOTE_MAPPED: &str = "zygote maps a rule hidden apps are not served";
 
-/// The doctor's own advice on two rows, as commands the WebUI offers. `visible` are the added
-/// files zygote maps; `marked` the modules a skip_mount marker leaves unserved.
-fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
+/// The doctor's own advice on a row, as commands the WebUI offers. `visible` are the added
+/// files zygote maps; `marked` the modules a skip_mount marker leaves unserved; `takeable`
+/// whose mounts a plain `nomount absorb` takes.
+fn attach_fixes(
+    checks: &mut [Check],
+    visible: &[PathBuf],
+    marked: &[String],
+    takeable: &[Option<String>],
+) {
     let s = |v: &str| v.to_string();
     for c in checks {
         if c.name == ZYGOTE_MAPPED && !visible.is_empty() {
@@ -1655,6 +1673,22 @@ fn attach_fixes(checks: &mut [Check], visible: &[PathBuf], marked: &[String]) {
                 label: "Hide them now",
                 args: vec![s("uid"), s("apply")],
                 confirm: String::new(),
+                reload: false,
+            });
+        } else if c.name == NOT_LIVE {
+            c.fixes.push(Fix {
+                label: "Reload",
+                args: vec![s("reload")],
+                confirm: String::new(),
+                reload: false,
+            });
+        } else if c.name == NOT_ABSORBED && takeable.contains(&c.owner) {
+            c.fixes.push(Fix {
+                label: "Take over",
+                args: vec![s("absorb")],
+                confirm: "NoMount serves these files itself and removes the mounts, for every \
+                          module where it can. An open app keeps what it saw until it restarts."
+                    .into(),
                 reload: false,
             });
         } else if c.name == UNSERVED && c.owner.as_ref().is_some_and(|o| marked.contains(o)) {
@@ -2764,7 +2798,13 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     }
     let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
     let app_files_stay = crate::audit::app_files_stay_mounted();
-    f.extend(mount_findings(&surveyed.unwrap_or_default(), takeover_off, app_files_stay));
+    let surveyed = surveyed.unwrap_or_default();
+    let takeable: Vec<Option<String>> = surveyed
+        .iter()
+        .filter(|s| mount_reason(s, takeover_off, app_files_stay).1 == NOT_ABSORBED && taken_by_absorb(s))
+        .map(|s| mount_owner(&s.source))
+        .collect();
+    f.extend(mount_findings(&surveyed, takeover_off, app_files_stay));
 
     let elsewhere = match crate::absorb::survey_elsewhere() {
         Ok(v) => v,
@@ -2829,7 +2869,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     ];
 
     let mut checks = to_checks(f);
-    attach_fixes(&mut checks, &visible, &marked);
+    attach_fixes(&mut checks, &visible, &marked, &takeable);
     Ok((checks, facts))
 }
 
@@ -3954,6 +3994,27 @@ uid=10123
     }
 
     #[test]
+    fn reload_and_take_over_are_buttons_where_they_settle_the_row() {
+        use crate::absorb::Disposition;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("f"), "x").unwrap();
+        let mut folder = on("/product/etc/d", "folders", Disposition::Absorb);
+        folder.source = d.path().into();
+        assert!(!taken_by_absorb(&folder), "needs --include-dirs");
+        assert!(!taken_by_absorb(&on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
+        assert!(!taken_by_absorb(&on("/apex/x", "m", Disposition::Leaking("no"))));
+        assert!(taken_by_absorb(&on("/system/etc/x", "m", Disposition::Absorb)));
+
+        let row = |name, owner: &str| Check::new(Section::Plan, "x", name, Verdict::Warn, "e").owner(owner);
+        let mut c = vec![row(NOT_LIVE, "a"), row(NOT_ABSORBED, "m"), row(NOT_ABSORBED, "folders"), row(CANNOT_TAKE, "m")];
+        attach_fixes(&mut c, &[], &[], &[Some("m".to_string())]);
+        let got: Vec<Vec<(&str, String)>> =
+            c.iter().map(|c| c.fixes.iter().map(|f| (f.label, f.args.join(" "))).collect()).collect();
+        assert_eq!(got, [vec![("Reload", "reload".to_string())], vec![("Take over", "absorb".to_string())], vec![], vec![]]);
+        assert!(!c[1].fixes[0].confirm.is_empty());
+    }
+
+    #[test]
     fn a_rows_id_follows_the_module_not_its_place_in_the_report() {
         let row = |check, owner: &str, detail: &str| Finding {
             owner: Some(owner.into()),
@@ -4199,14 +4260,14 @@ uid=10123
             }
         };
         let mut c = vec![row(ZYGOTE_MAPPED, None), row(UNSERVED, Some("m")), row(UNSERVED, Some("other"))];
-        attach_fixes(&mut c, &[PathBuf::from("/system/lib64/a.so")], &["m".to_string()]);
+        attach_fixes(&mut c, &[PathBuf::from("/system/lib64/a.so")], &["m".to_string()], &[]);
         assert_eq!(c[0].fixes[0].args, ["public", "add", "/system/lib64/a.so"]);
         assert!(c[0].fixes[0].reload && !c[0].fixes[0].confirm.is_empty());
         let a: Vec<String> = c[1].fixes.iter().map(|f| f.args.join(" ")).collect();
         assert_eq!(a, ["module serve m", "module skip m"]);
         assert!(c[2].fixes.is_empty(), "no skip_mount marker, nothing to offer");
         let mut z = vec![row(ZYGOTE_MAPPED, None)];
-        attach_fixes(&mut z, &[], &[]);
+        attach_fixes(&mut z, &[], &[], &[]);
         assert!(z[0].fixes.is_empty(), "only replaced files, which the engine keeps hidden");
     }
 }
