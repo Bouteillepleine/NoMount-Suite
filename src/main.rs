@@ -1,4 +1,5 @@
 mod absorb;
+mod accept;
 mod audit;
 mod bind;
 mod check;
@@ -52,6 +53,7 @@ fn main() -> Result<()> {
         Commands::Check { plan, device, json, write, strict } => {
             check::run_check(plan, device, json, write, strict)
         }
+        Commands::Accept { id, undo } => accept::run(&id, undo),
         Commands::Plan { json } => mount::run_plan(json),
         Commands::Reload => mount::run_reload(),
         Commands::Absorb { dry_run, include_dirs, early, late, auto } => {

@@ -2383,7 +2383,8 @@ fn xattr_verdict(
              xattr, which is the same disagreement with the signs swapped, and a stock file \
              never behaves that way. The two surfaces have to agree in both directions.",
         )
-        .owner("the kernel engine");
+        .owner("the kernel engine")
+        .kind("xattr-refused");
     }
     // The engine decides by app and rule, never by file: one file it kept from this app shows
     // that a replaced file reading the same as root's is the ROM's own content.
@@ -2446,6 +2447,7 @@ fn xattr_verdict(
              the module's copy is identical to stock. Not tested.",
         );
     }
+    let kind = if served_ours > 0 { "added-file" } else { "same-content" };
     let served_ours = if reached { served_ours } else { served_ours + twin };
     if served_ours > 0 {
         return soft(
@@ -2462,7 +2464,8 @@ fn xattr_verdict(
              when the module's copy is identical to stock (a hosts file not yet edited, a \
              folder copied whole). If the module changed them, hiding is not applying to them.",
         )
-        .owner("the module, or the kernel engine");
+        .owner("the module, or the kernel engine")
+        .kind(kind);
     }
     pass(
         NAME,
@@ -2553,7 +2556,6 @@ pub fn device_checks() -> (Vec<Check>, Option<usize>, Option<usize>) {
             ),
         );
     }
-    apply_accepted(&mut checks, &accepted_rows(fs::read_to_string(ACCEPTED_PATH).ok().as_deref()));
     (checks, Some(targets.len()), Some(parents.len()))
 }
 
@@ -2565,7 +2567,7 @@ pub(crate) const ACCEPTED_PATH: &str = "/data/adb/nomount/accepted.list";
 /// Silence has to be ASKED for. A read that failed must never produce it, which is the same
 /// rule the fail-open reads in ghost.rs and blocklist.rs follow: not being able to tell is
 /// not permission.
-fn accepted_rows(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn accepted_rows(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or_default()
         .lines()
         .map(|l| l.split('#').next().unwrap_or_default().trim())
@@ -2586,21 +2588,41 @@ fn accepted_rows(raw: Option<&str>) -> Vec<String> {
 /// Deliberately only Warn. An Unmeasured row cannot be accepted away, because "I know" is
 /// not something you can say about a thing that was never measured, and Fail/Reboot are
 /// about the Suite being broken rather than visible.
-fn apply_accepted(checks: &mut Vec<Check>, accepted: &[String]) {
-    if accepted.is_empty() {
-        return;
+///
+/// Returns the rows taken out. `all_ran`: every row was looked for, so a line that names none
+/// of them can be reported.
+pub(crate) fn apply_accepted(
+    checks: &mut Vec<Check>,
+    accepted: &[String],
+    all_ran: bool,
+) -> Vec<Check> {
+    let names = |c: &Check, a: &String| *a == c.id || *a == c.name;
+    let (rows, kept): (Vec<Check>, Vec<Check>) = std::mem::take(checks)
+        .into_iter()
+        .partition(|c| c.verdict == Verdict::Warn && accepted.iter().any(|a| names(c, a)));
+    *checks = kept;
+    let unused: Vec<&str> = accepted
+        .iter()
+        .filter(|a| !rows.iter().any(|c| names(c, a)))
+        .map(String::as_str)
+        .collect();
+    if all_ran && !unused.is_empty() {
+        checks.push(
+            chk(
+                "accepted line without a warning",
+                Verdict::Note,
+                format!("{} line(s) in {ACCEPTED_PATH}: {}", unused.len(), unused.join(", ")),
+            )
+            .meaning(
+                "These lines match no warning now. Either the problem is gone, or the line is \
+                 misspelled. Only warnings can be accepted.",
+            ),
+        );
     }
-    let mut taken: Vec<String> = Vec::new();
-    checks.retain(|c| {
-        let hit = c.verdict == Verdict::Warn && accepted.iter().any(|a| a == &c.id || a == &c.name);
-        if hit {
-            taken.push(format!("{} ({})", c.name, c.evidence));
-        }
-        !hit
-    });
-    if taken.is_empty() {
-        return;
+    if rows.is_empty() {
+        return rows;
     }
+    let taken: Vec<String> = rows.iter().map(|c| format!("{} ({})", c.name, c.evidence)).collect();
     // One line, and it is not optional. Dropping a row the audit MEASURED without saying so
     // is the false-clean bug this whole ladder exists to prevent -- the report would name no
     // oracle and read clean while one was live. Accepting a trade is the owner's to make;
@@ -2613,10 +2635,11 @@ fn apply_accepted(checks: &mut Vec<Check>, accepted: &[String]) {
         )
         .meaning(
             "These were measured and are still true; you have marked them as trades you \
-             have chosen, so they are kept out of the findings. Remove a line from that \
-             file to hear about one again.",
+             have chosen, so they are kept out of the findings. `nomount accept --undo` with \
+             the row's id brings one back.",
         ),
     );
+    rows
 }
 
 #[cfg(test)]
@@ -2985,6 +3008,7 @@ mod tests {
         let row = unmeasured(N_RULE_DUMP, "1 line(s) ... could not be read".into());
         assert!(!crate::check::Tally::of(std::slice::from_ref(&row)).complete());
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -3039,7 +3063,7 @@ mod tests {
         // permission to go quiet -- that is the bug this audit opened with.
         assert!(accepted_rows(None).is_empty());
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(None));
+        apply_accepted(&mut v, &accepted_rows(None), false);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].verdict.tag(), "WARN", "silence must be asked for");
 
@@ -3051,7 +3075,7 @@ mod tests {
             mk_unmeasured(),
             pass(N_INODE_BAND, "every injected inode shares a bucket".into()),
         ];
-        apply_accepted(&mut v, &acc);
+        apply_accepted(&mut v, &acc, false);
         assert!(
             !v.iter().any(|c| c.id == id),
             "the accepted row must not stay in the findings"
@@ -3067,16 +3091,16 @@ mod tests {
         assert!(v.iter().any(|c| c.verdict.tag() == "PASS"));
         let u_id = mk_unmeasured().id;
         let mut only_u = vec![mk_unmeasured()];
-        apply_accepted(&mut only_u, &accepted_rows(Some(&format!("{u_id}\n"))));
+        apply_accepted(&mut only_u, &accepted_rows(Some(&format!("{u_id}\n"))), false);
         assert_eq!(only_u.len(), 1, "no disclosure row, because nothing was accepted");
         assert_eq!(only_u[0].verdict.tag(), "UNMEASURED");
 
         // By display name too; an unknown name is inert and adds no Note.
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(Some(&format!("{N_SYNTH_DIR_INO}\n"))));
+        apply_accepted(&mut v, &accepted_rows(Some(&format!("{N_SYNTH_DIR_INO}\n"))), false);
         assert!(v.iter().any(|c| c.name == N_ACCEPTED));
         let mut v = vec![mk_warn()];
-        apply_accepted(&mut v, &accepted_rows(Some("no-such-check\n")));
+        apply_accepted(&mut v, &accepted_rows(Some("no-such-check\n")), false);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].verdict.tag(), "WARN");
     }
@@ -3105,6 +3129,7 @@ mod tests {
         assert_eq!(by_design.verdict.tag(), "NOTE");
         assert_eq!(by_design.verdict.severity(), "info");
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,
@@ -3339,6 +3364,30 @@ mod tests {
     }
 
     #[test]
+    fn accepting_one_kind_of_xattr_warning_leaves_the_others() {
+        let id = |n, r| xattr_verdict("uid 10384 (hidden)", 40, n, Some(r), &[]).id;
+        let ids = [id([0; 5], [2, 0]), id([0, 0, 5, 0, 1], [0, 0]), id([0, 3, 5, 0, 0], [0, 0])];
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2], "{ids:?}");
+        assert_eq!(id([0; 5], [2, 0]), id([0; 5], [9, 0]), "a count is no part of it");
+    }
+
+    #[test]
+    fn lines_that_match_no_warning_are_named() {
+        let warn = || soft(N_SYNTH_DIR_INO, "e".into(), "o");
+        let failed = || fail(N_ZERO_MOUNT, "e".into(), "o");
+        let acc = accepted_rows(Some("synthesized-dir-inode-range\nzero-mount-posture\ntypo\n"));
+        let mut v = vec![warn(), failed()];
+        let rows = apply_accepted(&mut v, &acc, true);
+        assert_eq!(rows.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["synthesized-dir-inode-range"]);
+        assert!(v.iter().any(|c| c.verdict == Verdict::Fail), "a FAIL cannot be accepted");
+        let unused = v.iter().find(|c| c.id == "accepted-line-without-a-warning").unwrap();
+        assert!(unused.evidence.ends_with("zero-mount-posture, typo"), "{}", unused.evidence);
+        let mut v = vec![warn()];
+        apply_accepted(&mut v, &acc, false);
+        assert!(!v.iter().any(|c| c.id == "accepted-line-without-a-warning"), "only half the rows ran");
+    }
+
+    #[test]
     fn one_unedited_hosts_file_is_a_note() {
         let v = |n, r| xattr_verdict("uid 10384 (hidden)", 1, n, r, &[]);
         assert_eq!(v([0; 5], Some([1, 0])).verdict.tag(), "NOTE");
@@ -3413,8 +3462,9 @@ mod tests {
         let warn = soft(N_SYNTH_DIR_INO, "ino=89750657".into(), "a filtered find");
         let id = warn.id.clone();
         let mut v = vec![warn, pass(N_SURFACES, "none".into())];
-        apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))));
+        apply_accepted(&mut v, &accepted_rows(Some(&format!("{id}\n"))), false);
         let r = crate::check::Report {
+            accepted: Vec::new(),
             cache_kept: None,
             ts: 0,
             started_ms: 0,

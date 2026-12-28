@@ -453,6 +453,8 @@ fn reconcile_plan_and_live(
         .collect();
 
     let mut missing: Vec<String> = Vec::new();
+    let mut missing_of: BTreeSet<&str> = BTreeSet::new();
+    let mut boot_failed_of: BTreeSet<&str> = BTreeSet::new();
     let mut wrong: Vec<String> = Vec::new();
     // Reload leaves these to the boot pass, so "run reload" would be the wrong advice.
     let mut at_boot: Vec<String> = Vec::new();
@@ -476,6 +478,7 @@ fn reconcile_plan_and_live(
                     .is_some_and(|k| boot_tried.contains(&(k, t.to_path_buf(), e.source.clone())));
                 if tried {
                     boot_failed.push(row);
+                    boot_failed_of.insert(&e.module);
                 } else {
                     at_boot.push(row);
                 }
@@ -483,7 +486,10 @@ fn reconcile_plan_and_live(
             continue;
         }
         match global.get(t) {
-            None => missing.push(format!("{} (from {})", t.display(), e.module)),
+            None => {
+                missing.push(format!("{} (from {})", t.display(), e.module));
+                missing_of.insert(&e.module);
+            }
             Some(r) => {
                 let agrees = match (e.kind, r.kind) {
                     (PlanKind::Inject, crate::nm::LiveKind::Inject) => {
@@ -545,12 +551,15 @@ fn reconcile_plan_and_live(
             if more > 0 { format!(", and {more} more") } else { String::new() }
         )
     };
+    let modules = |of: BTreeSet<&str>| {
+        Some(first_few(&of.into_iter().map(str::to_string).collect::<Vec<_>>(), 3))
+    };
     if !missing.is_empty() {
         missing.sort();
         out.push(Finding {
-            owner: None,
+            owner: modules(missing_of),
             level: Level::Warn,
-            check: "planned rule not live",
+            check: NOT_LIVE,
             detail: format!(
                 "{} rule(s) the plan describes are not in the engine, so those files are not \
                  being served -- the stock ROM version is what apps see. Run `nomount reload`; \
@@ -592,7 +601,7 @@ fn reconcile_plan_and_live(
     if !boot_failed.is_empty() {
         boot_failed.sort();
         out.push(Finding {
-            owner: None,
+            owner: modules(boot_failed_of),
             level: Level::Warn,
             check: "my_* rule the boot pass could not apply",
             detail: format!(
@@ -1263,6 +1272,10 @@ fn subject_of(f: &Finding) -> Option<&str> {
     fn numeric(t: &str) -> bool {
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())
     }
+    // A changing sample of paths: naming one would change the row's id from run to run.
+    if f.check.starts_with("ghost cloak") || f.check == STILL_LISTED {
+        return None;
+    }
     let head = trim(f.detail.split([' ', ':']).next().unwrap_or(""));
     if !head.is_empty() && !numeric(head) && head.len() <= 128 {
         return Some(head);
@@ -1274,15 +1287,24 @@ fn subject_of(f: &Finding) -> Option<&str> {
 }
 
 
+/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id.
+fn id_part(owner: &str) -> String {
+    let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    owner.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// accepted.list names rows by these ids, so they are made of what the row is about, never of
+/// a count or of the row's place in the report.
 fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     findings
         .into_iter()
         .map(|x| {
             let owner = x.owner.clone();
-            let base = match subject_of(&x) {
-                Some(s) => format!("{}-{}", slug(x.check), slug(s)),
-                None => slug(x.check),
+            let base = match (&owner, subject_of(&x)) {
+                (Some(o), _) => format!("{}-{}", slug(x.check), id_part(o)),
+                (None, Some(s)) => format!("{}-{}", slug(x.check), slug(s)),
+                (None, None) => slug(x.check),
             };
             let n = seen.entry(base.clone()).or_insert(0);
             *n += 1;
@@ -1345,6 +1367,7 @@ fn claimed_twice(plan: &[PlanEntry], collisions: Vec<crate::mount::Collision>) -
         .collect()
 }
 
+const NOT_LIVE: &str = "planned rule not live";
 const NOT_ABSORBED: &str = "module mount not absorbed";
 const LEFT: &str = "module mount left by design";
 const CANNOT_TAKE: &str = "foreign mount absorb cannot take";
@@ -1521,6 +1544,7 @@ fn elsewhere_findings(
         .collect()
 }
 
+const STILL_LISTED: &str = "hidden name still listed in its folder";
 const UNAPPLIED: &str = "hidden apps not applied";
 
 /// Installed apps on the saved hide list that the engine is not hiding. `appids_of`: None when
@@ -2602,7 +2626,7 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
                     f.push(Finding {
                         owner: None,
                         level: Level::Warn,
-                        check: "hidden name still listed in its folder",
+                        check: STILL_LISTED,
                         detail: format!(
                             "{} ghostpaths entr{} in a folder apps can list. The cloak answers \
                              \"does not exist\" for the path, but the name is still in the \
@@ -3926,6 +3950,33 @@ uid=10123
         assert_eq!(f[0].owner.as_deref(), Some("font_b, font_a"));
         assert!(f[0].detail.starts_with("font_b and font_a change the same 200 file(s). The version from font_b is used"), "{}", f[0].detail);
         assert!(f[0].detail.ends_with("and 197 more"), "{}", f[0].detail);
+    }
+
+    #[test]
+    fn a_rows_id_follows_the_module_not_its_place_in_the_report() {
+        let row = |check, owner: &str, detail: &str| Finding {
+            owner: Some(owner.into()),
+            level: Level::Warn,
+            check,
+            detail: detail.into(),
+        };
+        let ids = |f: Vec<Finding>| to_checks(f).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let (a, b) = ("my_mod", "my-mod");
+        let both = ids(vec![row(UNSERVED, a, "3 file(s)"), row(UNSERVED, b, "9 file(s)")]);
+        assert_eq!(both, ["module-content-not-served-my_mod", "module-content-not-served-my-mod"]);
+        assert_eq!(ids(vec![row(UNSERVED, b, "10 file(s)")]), both[1..], "the other row is gone");
+        let pair = |o| ids(vec![row("target claimed twice", o, "x")]).remove(0);
+        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b-font_a");
+        assert_ne!(pair("font_b, font_a"), pair("font_a, font_b"), "the other one wins");
+        let sampled = |p: &str| {
+            ids(vec![Finding {
+                owner: None,
+                level: Level::Warn,
+                check: "ghost cloak answers unlike a missing name",
+                detail: format!("2 of 16 sampled path(s) hide from `stat`: {p}"),
+            }])
+        };
+        assert_eq!(sampled("/data/adb/a"), sampled("/data/adb/b"));
     }
 
     fn kinds_in(script: &str) -> Vec<Incompat> {
