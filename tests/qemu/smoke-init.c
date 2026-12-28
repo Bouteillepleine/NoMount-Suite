@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <limits.h>
 #include <linux/loop.h>
 #include <linux/netlink.h>
@@ -2502,6 +2503,105 @@ static int load_module(void)
 	return rc;
 }
 
+static unsigned long dup_ino;
+static const char *dup_at;
+static int dup_hits;
+
+static int dup_walk(const char *path, const struct stat *st, int flag, struct FTW *f)
+{
+	(void)flag;
+	(void)f;
+	if (st->st_ino == dup_ino && strcmp(path, dup_at))
+		dup_hits++;
+	return 0;
+}
+
+/* A made folder's number: just above its only stock neighbour, and nobody else's. */
+static void dir_number_check(void)
+{
+	struct stat one = {0}, two = {0};
+	int rc = nm("add", "/v/fw/two/x", "/m/v/inner.txt");
+
+	rc |= stat("/v/fw/one", &one) | stat("/v/fw/two", &two);
+	dup_ino = two.st_ino;
+	dup_at = "/v/fw/two";
+	rc |= nftw("/v", dup_walk, 16, FTW_PHYS | FTW_MOUNT);
+	check("dir_number", !rc && two.st_ino > one.st_ino && two.st_ino <= one.st_ino + 64 && !dup_hits,
+	      "rc %d, made %lu beside %lu, %d others have it", rc, (unsigned long)two.st_ino,
+	      (unsigned long)one.st_ino, dup_hits);
+	nm("del", "/v/fw/two/x", NULL);
+}
+
+static int put_file(const char *path, const char *text)
+{
+	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+	ssize_t n = fd < 0 ? -1 : write(fd, text, strlen(text));
+
+	if (fd >= 0)
+		close(fd);
+	return n == (ssize_t)strlen(text) ? 0 : -1;
+}
+
+/* An app's own files on a writable filesystem, served by rule and then updated or removed. */
+static void app_file_checks(void)
+{
+	static const char *const dirs[] = { "/w/del", "/w/over", "/w/keep" };
+	char dev[64], p[64], buf[64];
+	int rc, e_link, e_move;
+	size_t i;
+	long got;
+
+	mkdir("/w", 0755);
+	rc = loop_attach("/writable.ext4", "/dev/loop%d", dev, sizeof(dev), 1);
+	if (!rc && mount(dev, "/w", "ext4", 0, NULL))
+		rc = -errno;
+	mkdir("/w/tmp", 0755);
+	for (i = 0; i < 3 && !rc; i++) {
+		mkdir(dirs[i], 0755);
+		snprintf(p, sizeof(p), "%s/base.apk", dirs[i]);
+		rc = put_file(p, "stock\n") | nm("add", p, "/m/v/etc/warm.conf");
+		got = slurp(p, buf, sizeof(buf));
+		if (!same(buf, got, "warm\n"))
+			rc = -EIO;
+	}
+	check("app_file_served", rc == 0, "rc %d", rc);
+	if (rc)
+		return;
+
+	/* As installd does it: the folder is renamed, then emptied. */
+	rc = rename("/w/del", "/w/del2") | unlink("/w/del2/base.apk");
+	rc |= rmdir("/w/del2");
+	check("app_file_deleted", !rc, "%s", strerror(errno));
+
+	rc = put_file("/w/tmp/new.apk", "update\n") | rename("/w/tmp/new.apk", "/w/over/base.apk");
+	check("app_file_replaced", !rc, "%s", strerror(errno));
+
+	e_link = link("/w/keep/base.apk", "/w/tmp/link.apk") ? errno : 0;
+	e_move = rename("/w/keep/base.apk", "/w/keep/moved.apk") ? errno : 0;
+	check("app_file_no_link", e_link == EMLINK && e_move == EXDEV, "link: %s, move: %s", strerror(e_link),
+	      strerror(e_move));
+
+	/* A mount on a served file outlives a move onto it. */
+	rc = mount("/m/v/etc/cold.conf", "/w/keep/base.apk", NULL, MS_BIND, NULL) | put_file("/w/tmp/x", "x\n");
+	e_move = rename("/w/tmp/x", "/w/keep/base.apk") ? errno : 0;
+	rc |= umount("/w/keep/base.apk");
+	check("app_file_mounted", !rc && e_move == EBUSY, "rc %d, move: %s", rc, strerror(e_move));
+
+	nm("clear", NULL, NULL);
+	sync();
+	/* A served file that was read holds its filesystem until it leaves the cache. */
+	put_file("/proc/sys/vm/drop_caches", "2");
+	rc = umount("/w");
+	if (!rc)
+		rc = mount(dev, "/w", "ext4", 0, NULL);
+	got = slurp("/w/over/base.apk", buf, sizeof(buf));
+	check("app_file_on_disk", !rc && same(buf, got, "update\n") && access("/w/del2", F_OK) &&
+	      access("/w/del", F_OK), "%s, read %ld", rc ? strerror(errno) : "mounted", got);
+	got = slurp("/w/keep/base.apk", buf, sizeof(buf));
+	check("app_file_kept", same(buf, got, "stock\n"), "read %ld", got);
+	umount("/w");
+}
+
 int main(void)
 {
 	int con, builtin;
@@ -2561,6 +2661,7 @@ int main(void)
 	victim_checks("/x", "ext4", count_entries("/x/etc", "injected.conf", &hits));
 	seek_end_check("/v/etc", "seek_end_erofs");
 	list_shape_checks();
+	dir_number_check();
 	inotify_added_check();
 	hidden_checks(builtin);
 	if (!builtin)
@@ -2575,6 +2676,7 @@ int main(void)
 	check("clear_restores_listing", rc == 0 && hits == 0, "nm clear rc %d, injected.conf listed %d times", rc,
 	      hits);
 	overlay_checks(builtin);
+	app_file_checks();
 	setxattr_freeze_check();
 out:
 	say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);

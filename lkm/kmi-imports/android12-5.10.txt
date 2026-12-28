@@ -4,6 +4,7 @@
 __netlink_dump_start
 __put_cred
 clear_inode
+d_alloc
 d_drop
 d_find_alias
 d_lookup

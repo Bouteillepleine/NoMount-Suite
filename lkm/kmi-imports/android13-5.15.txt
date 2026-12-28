@@ -3,6 +3,7 @@
 # scripts/kmi-imports.py fails the lkm-smoke job when this list and the module disagree.
 __netlink_dump_start
 __put_cred
+d_alloc
 d_drop
 d_lookup
 dentry_open

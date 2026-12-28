@@ -39,6 +39,7 @@ COMMON = [
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
     "seek_end_erofs", "list_shape_erofs", "list_shape_made", "list_shape_moved", "nested_rule", "retyped_mode",
+    "dir_number",
     "retyped_back_mode",
     "slab_names",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
@@ -49,6 +50,8 @@ COMMON = [
     "maps_devino_ovl", "del_restores", "clear_restores_listing",
     "ovl_hidden_first", "ovl_served_after_hidden", "cached_ovl_hidden", "cached_gone_hidden",
     "cached_moddir_hidden", "xattr_public", "inotify_public_added", "cached_after_clear",
+    "app_file_served", "app_file_deleted", "app_file_replaced", "app_file_no_link", "app_file_mounted",
+    "app_file_on_disk", "app_file_kept",
     "setxattr_freeze",
 ]
 EXPECTED = {
@@ -123,7 +126,7 @@ TWIN_NAMES = ["file%03d%s.apk" % (i, "-long" * (i % 7)) for i in range(240)] + [
 def victim_tree(root):
     # The two lower layers of the overlay ovl_maps_check and overlay_checks mount on /o.
     for name in ("ovl/stock.bin", "ovl2/other.bin", "ovl/repl.bin", "ovl/wo.bin",
-                 "ovl/app/Stock/Stock.apk", "ovl2/app/Two/Two.apk", "app/Stock/Stock.apk"):
+                 "ovl/app/Stock/Stock.apk", "ovl2/app/Two/Two.apk", "app/Stock/Stock.apk", "fw/one/f"):
         os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
         with open(os.path.join(root, name), "wb") as f:
             f.write(b"o" * 6000)
@@ -164,7 +167,10 @@ def build_images(work):
     # Empty: the init copies the module tree in, so the files stay root's.
     module = os.path.join(work, "module.ext4")
     sh("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-E", "root_owner=0:0", "-U", FS_UUID, module, "8M")
-    return erofs, ext4, module
+    # With a journal: a delete that goes to the wrong file only shows through ext4's orphan list.
+    writable = os.path.join(work, "writable.ext4")
+    sh("mkfs.ext4", "-q", "-F", "-E", "root_owner=0:0", "-U", FS_UUID, writable, "8M")
+    return erofs, ext4, module, writable
 
 
 def build_init(cc, work):
@@ -179,7 +185,7 @@ def read(path):
 
 
 def initramfs(args, work):
-    erofs, ext4, module = build_images(work)
+    erofs, ext4, module, writable = build_images(work)
     init = build_init(args.cc, work)
     c = Cpio()
     for d in ("dev", "proc", "sys", "v", "x", "o", "bin", "mnt", "m", "m/v", "m/v/etc", "m/v/etc/sub", "m/x",
@@ -209,6 +215,7 @@ def initramfs(args, work):
     c.file("victim.erofs", read(erofs))
     c.file("victim.ext4", read(ext4))
     c.file("module.ext4", read(module))
+    c.file("writable.ext4", read(writable))
     if args.mode == "lkm":
         c.file("nomount.ko", read(args.ko), 0o600)
         c.file("bin/loader", read(args.loader), 0o755)

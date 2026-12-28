@@ -5,6 +5,7 @@ __netlink_dump_start
 call_rcu
 clear_inode
 copy_from_kernel_nofault
+d_alloc
 d_drop
 d_find_alias
 d_lookup
