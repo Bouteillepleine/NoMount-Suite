@@ -224,6 +224,14 @@ test(async () => {
   check('  a partial one names what failed', say('', 3, 'nomount: WARNING 2 rule(s)\nnomount: failed /system/a'), 'Reloaded, but 2 rules could not be applied\n/system/a');
 });
 test(async () => {
+  let state = '';
+  const p = await page({ answers: [[/ public add '\/system\/a'$/, 'ok: 1 path(s) added - Reload to apply.'], [/ public list$/, () => '/system/a\t' + state],
+    [/ reload$/, () => said('+0 ~0 -0 rules, +0 -0 binds, 0 failed, 1 skipped')]] });
+  const add = async (s) => { state = s; await p.run('pubEdit')('add', '/system/a', p.btn()); return p.text('toast'); };
+  check('Always visible says when it applies', [await add('applied'), await add('not applied yet - Reload'), await add('not applied yet - reboot'), await add('stays hidden: it replaces a stock file')],
+    ['Kept visible. Apps already running keep their view until they restart.', 'Saved. It applies at the next boot', 'Saved. It applies at the next boot', 'Saved, but it stays hidden: it replaces a stock file']);
+});
+test(async () => {
   let mounts = 3;
   const fix = (label, arg) => ({ label, args: [arg], confirm: '', reload: false });
   const p = await page({ answers: [

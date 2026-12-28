@@ -527,7 +527,7 @@
       ok = rl.errno === 0;
       const row = ok && verb === "add" ? (await publicRows() || []).find(function (e) { return e.path === path; }) : null;
       msg = ok && row && /^stays hidden/.test(row.state) ? "Saved, but it stays hidden: it replaces a stock file"
-               : ok && row && /reboot$/.test(row.state) ? "Saved. It applies at the next boot"
+               : ok && row && /^not applied/.test(row.state) ? "Saved. It applies at the next boot"
                : ok ? (verb === "add" ? "Kept visible" : "Removed " + path) +
                  ". Apps already running keep their view until they restart."
                : "Saved, but Reload failed. " + failText(rl, (rl.stderr || "").trim());
