@@ -354,8 +354,10 @@ test(async () => {
   await p.yes();
   check('  for both apps, and no other', [p.open(), p.asked.filter((x) => /am force-stop/.test(x)).map((x) => [...x.matchAll(/force-stop '([^']+)'/g)].map((m) => m[1]))], [false, [['com.a.bank', 'com.c.game']]]);
   check('  the ticks are gone', p.text('uidHide'), 'Hide from app');
-  // A name typed by hand still works.
-  p.$('uid').value = '*.duckdetector';
+  // A name typed by hand still works, also when it was typed before the ticks were hidden.
+  down(b); p.$('uid').value = '*.duckdetector';
+  p.run('uidOp')('block', p.$('uidHide')); await p.no();
+  check('a pattern typed next to a tick is kept', [live.length, p.$('uid').value], [3, '*.duckdetector']);
   p.run('uidOp')('block', p.$('uidHide')); await p.idle();
   check('a typed pattern still works', p.sent(/ uid block '\*\.duckdetector'$/), 1);
 });

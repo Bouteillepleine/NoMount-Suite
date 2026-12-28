@@ -560,7 +560,8 @@
     pkgHide();
     const saved = await hideAll([...PICKS], btn);
     saved.forEach(function (p) { PICKS.delete(p); });
-    if (!PICKS.size) $("uid").value = "";
+    // A pattern typed meanwhile is not a filter: it stays for the next tap.
+    if (!PICKS.size && $("uid").value.indexOf("*") < 0) $("uid").value = "";
     paintPicks();
   }
   // The list is drawn a part at a time: a phone can have hundreds of apps.
