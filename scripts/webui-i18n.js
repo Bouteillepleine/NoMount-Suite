@@ -240,6 +240,7 @@ for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWit
 
 // ---- 3. templated strings, one instance each --------------------------------------------------
 const SAMPLES = [
+  'NoMount stays paused after a reboot. To bring it back, tap Resume first.',
   'Turn off Example Fonts?',
   'New · another update is waiting',
   'Could not turn the module off. x',

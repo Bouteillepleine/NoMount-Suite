@@ -279,6 +279,19 @@ test(async () => {
   check('resumed with the engine built in: no advice to press Reload', [p.text('state'), /Reload/.test(p.text('substate'))], ['Reboot to finish', false]);
 });
 test(async () => {
+  let park = 'next';
+  const p = await page({ answers: [
+    [/D=\/data\/adb\/nomount\/disabled/, () => park], [/\$N\/probation/, '11'], [/ guard resume$/, () => { park = '0'; return 'ok: resumed - reboot to serve again'; }],
+    [/ vfs list$/, NO_ENGINE], [/nm' v /, NO_ENGINE], [/meta-nomount\/lkm \]/, 'lkm'],
+  ] });
+  const got = () => [p.text('state'), p.text('substate'), p.text('gstate'), p.$('rebootwarn').hidden];
+  check('re-armed, then paused in the same boot: no promise to come back', got(),
+    ['Paused', 'NoMount stays paused after a reboot. To bring it back, tap Resume first. Resume', 'Pauses at the next reboot', true]);
+  p.run('resumeSuite')(p.btn()); await p.no();
+  check('  resumed: it comes back, the banner too', got(),
+    ['Reboot to finish', 'NoMount comes back on at the next boot. Reboot', 'Re-armed · reboot to finish', false]);
+});
+test(async () => {
   const p = await page({ answers: [[/ module takeover 'off'$/, 'ok']] });
   check('nothing waits for a reboot', p.$('rebootwarn').hidden, true);
   p.run('setTakeover')(p.btn(), 'off'); await p.yes(); await p.no();

@@ -468,6 +468,7 @@
     "Back in the findings": "已移回发现列表",
     "accepted": "已接受",
     "NoMount comes back on at the next boot.": "NoMount 将在下次开机时恢复。",
+    "NoMount stays paused after a reboot. To bring it back, tap Resume first.": "重启后 NoMount 仍处于暂停状态。要恢复，请先点“恢复”。",
     "NoMount comes back on": "NoMount 恢复运行",
     "your module choice is saved": "你的模块选择已保存",
     "your settings are restored": "你的设置已恢复",

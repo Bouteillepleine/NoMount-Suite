@@ -111,9 +111,12 @@
       refreshStealth();
     }
     if (REARMED && (d.ok ? d.rules === 0 : ENGINE_STATE === "absent")) {
-      $("state").textContent = "Reboot to finish";
-      $("substate").textContent = "NoMount comes back on at the next boot.";
-      addAction($("substate"), "rebootDevice", "Reboot");
+      $("state").textContent = PAUSE_NEXT ? "Paused" : "Reboot to finish";
+      $("substate").textContent = PAUSE_NEXT
+        ? "NoMount stays paused after a reboot. To bring it back, tap Resume first."
+        : "NoMount comes back on at the next boot.";
+      if (PAUSE_NEXT) addAction($("substate"), "resumeSuite", "Resume");
+      else addAction($("substate"), "rebootDevice", "Reboot");
       heroDot("down");
       $("mRules").textContent = " - ";
       $("mOv").textContent = " - ";
@@ -562,7 +565,7 @@
     GUARD_TRIPPED = disabled;
     REARMED = rearmedNow && !disabled;
     paintHideLine();
-    if (wasRearmed !== REARMED) refreshRebootNotice();
+    if (wasRearmed !== REARMED || wasNext !== PAUSE_NEXT) refreshRebootNotice();
     if (wasTripped !== disabled || wasPaused !== paused || wasNext !== PAUSE_NEXT || wasRearmed !== REARMED) {
       refreshStatus();
       paintModuleMetric();
