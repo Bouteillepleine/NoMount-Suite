@@ -125,6 +125,10 @@
            : "They now see the stock ROM, so your module changes don't apply inside them. Any " +
              "that are open keep what they already saw until they restart.\n\n" + list.join("\n")),
       one ? "Restart app" : "Restart these apps", "ok", "Not now"))) return;
+    restartApps(list);
+  }
+  async function restartApps(list) {
+    const one = list.length === 1;
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; rc=0; " +
       list.map(function (p) { return `am force-stop ${shq(p)} || rc=1`; }).join("; ") + "; ( exit $rc )");
     if (r.errno === 0) toast(one ? "Closed. It starts fresh the next time you open it."
@@ -326,6 +330,8 @@
           `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : "";
       const resume = cls === "paused"
         ? `<button class="act u-btn-tight" data-act="resume" data-nmt="${esc(name)}">Hide again</button>` : "";
+      const why = PKG_RE.test(name) && /^(live|paused|pending|drift)$/.test(cls)
+        ? `<button class="bwhy" data-act="why" data-nmt="${esc(name)}">Still finds root?</button>` : "";
       return { paused: cls === "paused",
                active: cls === "live" || cls === "pending" || cls === "drift",
                pending: cls === "pending",
@@ -339,7 +345,7 @@
         <span class="bmid">
           <span class="btop"><span class="bn">${appName(name)}</span><span class="bs">${esc(hideWords(sHead))}</span></span>
           ${sCov ? `<span class="bcov">${esc(sCov)}</span>` : ""}
-          ${apply}${resume}
+          ${apply}${resume}${why}
         </span>
         ${save}
         ${pause}
@@ -390,6 +396,7 @@
     else if (act === "apply") applyNow(b);
     else if (act === "pause") pauseOne(t, b);
     else if (act === "resume") resumeOne(t, b);
+    else if (act === "why") whyOne(t, b);
     else unblockOne(t, b);
   });
   // Other packages with this app's ID: a pause shows the modules' files to them too.
@@ -421,6 +428,56 @@
     toast(r.errno === 0 ? "Shown until reboot" : failText(r), r.errno === 0 ? "ok" : "bad");
     refreshBlocked();
     if (r.errno === 0) offerRestart([pkg], true);
+  }
+  // "Why does this app still see root?", from what `nomount why` measured: one short line each,
+  // with what to do. null is a thing it could not measure, which is no answer either way.
+  function whyLines(w) {
+    const yes = [], unknown = [];
+    if (!w.installed) return ["It is not installed."];
+    if (!w.engine_ok) yes.push("NoMount’s engine is not running, so nothing is hidden. Open Status.");
+    else if (w.paused) yes.push("It is shown until reboot. Tap Hide again.");
+    else if (!w.hidden) {
+      yes.push(w.on_list ? "It is on your list, but not hidden now. Tap Apply now, or Reload on Status."
+                         : "It is not on your hide list. Add it with Hide from app.");
+    }
+    if (w.started_before_hiding === true) yes.push("It was open before you hid it, so it can remember what it saw. Restart it.");
+    else if (w.started_before_hiding === null && w.running !== false) {
+      unknown.push("Not measured: whether it was open before you hid it. Restart it to be sure.");
+    }
+    const sample = (Array.isArray(w.mount_sample) ? w.mount_sample : []).slice(0, 3).join(", ");
+    if (w.mounts_seen > 0) {
+      yes.push("It can see " + w.mounts_seen + " module mount" + (w.mounts_seen === 1 ? "" : "s") +
+               (sample ? ": " + sample : "") + ".");
+      yes.push(w.manager_umount === "on" ? "Umount modules is on for it. Restart the app, or use Take over in Rules."
+        : "Turn on Umount modules for it in your root manager, then restart it.");
+    } else if (w.mounts_seen === null) {
+      unknown.push(w.running === false ? "Not measured: the mounts it can see. Open the app, then tap this again."
+                                       : "Not measured: the mounts it can see.");
+      if (w.manager_umount === "off") yes.push("Umount modules is off for it in your root manager. Turn it on, then restart it.");
+    }
+    if (w.manager_umount === null && w.mounts_seen !== 0) {
+      unknown.push("Not measured: whether Umount modules is on for it in your root manager.");
+    }
+    if (w.public_files > 0) {
+      yes.push(w.public_files === 1 ? "It sees 1 file you keep visible. See Always visible in Hiding."
+        : "It sees " + w.public_files + " files you keep visible. See Always visible in Hiding.");
+    }
+    if (!yes.length) yes.push("NoMount found nothing it can fix for this app.");
+    return yes.concat(unknown, "NoMount does not hide the root manager app, Zygisk, changed properties or an " +
+      "unlocked bootloader, and it does not fix Play Integrity.");
+  }
+  async function whyOne(pkg, btn) {
+    if (!PKG_RE.test(pkg)) return;
+    const done = busy(btn);
+    const r = await nm("why " + shq(pkg) + " --json");
+    done();
+    const w = r.errno === 0 ? parseJson(r) : null;
+    if (!w || typeof w.installed !== "boolean") { toast(r.errno !== 0 ? failText(r) : "Failed: no answer", "bad"); return; }
+    const restart = w.installed && w.running !== false &&
+      (w.started_before_hiding !== false || (w.mounts_seen > 0 && w.manager_umount === "on"));
+    if (!(await confirmAction("Why does " + (LABELS[pkg] || pkg) + " still find root?", whyLines(w),
+      restart ? "Restart app" : "Close", restart ? "ok" : "info", "Close"))) return;
+    if (restart) restartApps([pkg]);
   }
   async function resumeOne(pkg, btn) {
     const done = busy(btn, "Hiding...");

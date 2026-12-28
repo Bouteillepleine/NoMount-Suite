@@ -283,6 +283,10 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  'Why does My Bank still find root?',
+  'It can see 2 module mounts: /system/a, /system/b.',
+  'It can see 1 module mount.',
+  'It sees 2 files you keep visible. See Always visible in Hiding.',
   'Accepted (2)',
   '2 accepted',
   '· 2 accepted',
@@ -290,6 +294,12 @@ const SAMPLES = [
   '15 checks ran across plan and device. Nothing else to report.',
   'NoMount comes back on',
 ];
+// The lines of "Why does this app still find root?".
+const why = read('js/50-apps.js').match(/function whyLines[\s\S]*?\n  \}/)[0];
+for (const m of why.matchAll(/(?:push|return|\? |: )\(?\[?((?:"[^"]*"(?:\s*\+\s*)?)+)/g)) {
+  const s = vm.runInNewContext(m[1].trim().replace(/\+$/, ''));
+  if (/^[A-Z].*\.$/.test(s) && untranslated(s)) miss('js/50-apps.js whyLines', s);
+}
 for (const s of SAMPLES) if (untranslated(s) || I.tr(s) === null) miss('sample', s);
 
 if (misses.length) {

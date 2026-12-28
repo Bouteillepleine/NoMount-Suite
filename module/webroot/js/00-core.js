@@ -45,7 +45,7 @@
   // commands marked READ use it, several to a root shell. All commands share one queue: one at a
   // time, in the order asked. Output comes as base64, as it is handed back inside a script.
   const READ = { read: true };
-  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write)$/;
+  const NM_READ = /^(uid (list|isolated|ksu)|module list|public list|whiteout (list|suggest)|guard suspects|vfs list|verify|absorb --dry-run|check --json --write|why '[\w.]+' --json)$/;
   const SPAWN_MAX = 8;
   const SPAWN_PROBE_MS = 5000;
   let SPAWNS = null;
@@ -344,7 +344,14 @@
       if (!wrap) { resolve(false); return; }
       const info = kind === "info", shown = Date.now();
       $("cfTitle").textContent = title;
-      $("cfBody").textContent = body;
+      // A list is one paragraph each, so each can be translated on its own.
+      if (Array.isArray(body)) {
+        $("cfBody").replaceChildren(...body.map(function (s) {
+          const p = document.createElement("p");
+          p.textContent = s;
+          return p;
+        }));
+      } else $("cfBody").textContent = body;
       yes.textContent = verb;
       yes.classList.toggle("danger", !info && kind !== "ok");
       no.textContent = noLabel || "Cancel";

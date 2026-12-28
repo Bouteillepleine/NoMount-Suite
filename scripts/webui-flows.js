@@ -339,6 +339,39 @@ test(async () => {
   p.run('uidOp')('block', p.$('uidHide')); await p.idle();
   check('a typed pattern still works', p.sent(/ uid block '\*\.duckdetector'$/), 1);
 });
+const WHY = { package: 'com.a.bank', installed: true, uid: 10201, on_list: true, hidden: true, paused: false, running: true,
+  started_before_hiding: false, mounts_seen: 0, mount_sample: [], manager_umount: 'on', public_files: 0, engine_ok: true };
+const NOT_OURS = 'NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.';
+test(async () => {
+  let w = WHY;
+  const p = await page({ answers: [[/ why 'com\.a\.bank' --json$/, () => JSONOF(w)], [/ uid list$/, 'com.a.bank\tuid 10201 · live\ncom.gone\tnot installed']] });
+  check('the question is on the row of a hidden app', [...p.$('blocked').html.matchAll(/data-act="why" data-nmt="([^"]+)"/g)].map((m) => m[1]), ['com.a.bank']);
+  const ask = async (more) => {
+    w = Object.assign({}, WHY, more);
+    p.run('whyOne')('com.a.bank', p.btn());
+    for (let i = 0; i < 100 && !p.open(); i++) await p.wait(20);
+    const got = [p.$('cfBody').kids.map((k) => k.textContent), p.$('cfYes').textContent];
+    await p.no();
+    return got;
+  };
+  check('nothing on its own side: still no all-clear', await ask({}), [['NoMount found nothing it can fix for this app.', NOT_OURS], 'Close']);
+  check('open before it was hidden', await ask({ started_before_hiding: true }),
+    [['It was open before you hid it, so it can remember what it saw. Restart it.', NOT_OURS], 'Restart app']);
+  check('mounts, with Umount modules off', await ask({ mounts_seen: 2, mount_sample: ['/system/a', '/system/b'], manager_umount: 'off' }),
+    [['It can see 2 module mounts: /system/a, /system/b.', 'Turn on Umount modules for it in your root manager, then restart it.', NOT_OURS], 'Close']);
+  check('what was not measured is said', await ask({ running: false, started_before_hiding: null, mounts_seen: null, manager_umount: null }),
+    [['NoMount found nothing it can fix for this app.', 'Not measured: the mounts it can see. Open the app, then tap this again.',
+      'Not measured: whether Umount modules is on for it in your root manager.', NOT_OURS], 'Close']);
+  check('  also for a running app', await ask({ started_before_hiding: null, mounts_seen: null }),
+    [['NoMount found nothing it can fix for this app.', 'Not measured: whether it was open before you hid it. Restart it to be sure.',
+      'Not measured: the mounts it can see.', NOT_OURS], 'Restart app']);
+  check('shown until reboot, and a file kept visible', await ask({ hidden: false, paused: true, public_files: 1 }),
+    [['It is shown until reboot. Tap Hide again.', 'It sees 1 file you keep visible. See Always visible in Hiding.', NOT_OURS], 'Close']);
+  check('engine down', (await ask({ hidden: false, engine_ok: false }))[0][0], 'NoMount’s engine is not running, so nothing is hidden. Open Status.');
+  w = null;
+  await p.run('whyOne')('com.a.bank', p.btn());
+  check('no answer is an error', [p.open(), p.text('toast')], [false, 'Failed: no answer']);
+});
 
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;

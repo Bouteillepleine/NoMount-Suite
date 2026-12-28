@@ -607,6 +607,12 @@
     flex: 0 1 auto; min-width: 0; font-size: 11px; color: var(--onv);
     font-variant-numeric: tabular-nums; font-family: var(--mono);
   }
+  .bwhy {
+    align-self: flex-start; border: 0; background: none; padding: 9px 12px 7px 0; margin-bottom: -5px;
+    font: inherit; font-size: 12px; color: var(--pri); cursor: pointer;
+  }
+  .cfb p { margin: 0 0 9px; }
+  .cfb p:last-child { margin-bottom: 0; color: var(--outl); }
   .blk .bcov { font-size: 11px; line-height: 1.4; color: var(--onv); }
   .blk button.act { align-self: flex-start; margin-top: 6px; }
   .blk.live    .bs { color: var(--sec); }

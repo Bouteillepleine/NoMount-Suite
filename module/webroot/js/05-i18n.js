@@ -426,6 +426,25 @@
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "nothing changed": "没有变化",
+    "Still finds root?": "仍能发现 root？",
+    "It is not installed.": "该应用未安装。",
+    "NoMount’s engine is not running, so nothing is hidden. Open Status.": "NoMount 的引擎没有运行，所以没有隐藏任何内容。请打开“状态”。",
+    "It is shown until reboot. Tap Hide again.": "它被设为显示到重启。请点“重新隐藏”。",
+    "It is on your list, but not hidden now. Tap Apply now, or Reload on Status.": "它在你的列表中，但现在没有隐藏。请点“立即应用”，或在“状态”中点“重新加载”。",
+    "It is not on your hide list. Add it with Hide from app.": "它不在你的隐藏列表中。请用“对应用隐藏”添加。",
+    "It was open before you hid it, so it can remember what it saw. Restart it.": "它在你隐藏之前就已打开，可能记得看到过的内容。请重启该应用。",
+    "Not measured: whether it was open before you hid it. Restart it to be sure.": "未测量：它是否在你隐藏之前就已打开。为保险起见，请重启该应用。",
+    "Umount modules is on for it. Restart the app, or use Take over in Rules.": "已对它开启“卸载模块”。请重启该应用，或在“规则”中使用“接管”。",
+    "Turn on Umount modules for it in your root manager, then restart it.": "请在 root 管理器中对它开启“卸载模块”，然后重启该应用。",
+    "Umount modules is off for it in your root manager. Turn it on, then restart it.": "root 管理器中没有对它开启“卸载模块”。请开启，然后重启该应用。",
+    "Not measured: the mounts it can see. Open the app, then tap this again.": "未测量：它能看到的挂载。请打开该应用，然后再点一次。",
+    "Not measured: the mounts it can see.": "未测量：它能看到的挂载。",
+    "Not measured: whether Umount modules is on for it in your root manager.": "未测量：root 管理器中是否对它开启了“卸载模块”。",
+    "no answer": "没有应答",
+    "It sees 1 file you keep visible. See Always visible in Hiding.": "它能看到 1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。",
+    "NoMount found nothing it can fix for this app.": "NoMount 没有发现自己能为此应用解决的问题。",
+    "NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.":
+      "NoMount 不隐藏 root 管理器应用、Zygisk、被修改的属性或已解锁的 bootloader，也不能修复 Play Integrity。",
     "Tick one app to unhide, or tap ✕ on its row": "只勾选一个要取消隐藏的应用，或点它那一行的 ✕",
     "This is fine for me": "我可以接受",
     "Moved to Accepted": "已移到“已接受”",
@@ -839,6 +858,9 @@
     const w = { added: "新增", changed: "更新", removed: "移除" };
     return w[v] + " " + n + " 个文件" + rest.replace(/, (\d+) (changed|removed)/g, (x, k, d) => "，" + w[d] + " " + k + " 个");
   });
+  P(/^Why does (.+) still find root\?$/, "为什么 $1 仍能发现 root？");
+  P(/^It can see (\d+) module mounts?(?:: (.+))?\.$/, (m, n, s) => "它能看到 " + n + " 个模块挂载" + (s ? "：" + s : "") + "。");
+  P(/^It sees (\d+) files you keep visible\. See Always visible in Hiding\.$/, "它能看到 $1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。");
   P(/^Accepted \((\d+)\)$/, "已接受（$1）");
   P(/^(\d+) accepted$/, "已接受 $1 项");
   P(/^· (\d+) accepted$/, "· 已接受 $1 项");
