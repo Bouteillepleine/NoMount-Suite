@@ -263,7 +263,7 @@ nm_svc_card() {
             _mul=""
         fi
         if [ "${_hookran:-1}" = 0 ] || [ "$_armed" = 0 ] || [ "$(_health_get engine)" = "down" ]; then _mark="⛔"
-        elif [ "$_health" = healthy ] && [ "${_nmlrc:-0}" -eq 0 ] && [ "${_rules:-0}" -gt 0 ] 2>/dev/null; then _mark="✅"
+        elif [ "${_health%%,*}" = healthy ] && [ "${_nmlrc:-0}" -eq 0 ] && [ "${_rules:-0}" -gt 0 ] 2>/dev/null; then _mark="✅"
         else _mark="ℹ️"; _health=${_health#ℹ️ }; fi
         [ "${_wo:-0}" -gt 0 ] 2>/dev/null && _wof=" · $_wo hidden" || _wof=""
         if [ "${_nmlrc:-0}" -ne 0 ]; then

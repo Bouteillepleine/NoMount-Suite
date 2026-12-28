@@ -296,6 +296,12 @@ check "  with accepted findings too, and says how many" "$(card 'clean, 2 accept
 check "  but not with a finding" "$(card '1 finding worth reading')" "ℹ️ 1 finding worth reading - see the WebUI"
 check "  nor with one the plan check adds" "$(card 'clean, 2 accepted' 1)" "ℹ️ 1 finding(s) - see the WebUI"
 
+sed -n '/^ *if .*_hookran.* _mark=/,/^ *else _mark=/p' "$HERE/module/service.sh" > "$WORK/mark"
+mark() { ( _hookran=1 _armed=1 _nmlrc=0 _rules=9 _health=$1; _health_get() { :; }; . "$WORK/mark"; echo "$_mark" ); }
+check "the green mark is for a healthy one, accepted findings included" \
+	"$(mark healthy)$(mark 'healthy, 2 accepted')" "✅✅"
+check "  and for nothing else" "$(mark 'health unknown (no record)')$(mark 'ℹ️ 1 finding(s) - see the WebUI')" "ℹ️ℹ️"
+
 echo
 echo "the saved check after the late passes"
 { sed -n '/^    _late_absorb() {/,/^    }$/p;/^    _late_check() {/,/^    }$/p' "$HERE/module/service.sh"
