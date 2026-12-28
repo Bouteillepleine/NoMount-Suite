@@ -39,7 +39,7 @@ COMMON = [
     "dio_eof_erofs", "dio_eof_ext4", "dio_unaligned_erofs", "dio_unaligned_ext4",
     "dio_short_erofs", "dio_short_ext4", "ioc_flags_erofs", "ioc_flags_ext4",
     "seek_end_erofs", "list_shape_erofs", "list_shape_made", "list_shape_moved", "nested_rule", "retyped_mode",
-    "dir_number",
+    "dir_number", "numbers_apart",
     "retyped_back_mode",
     "slab_names",
     "hidden_stock_bytes", "hidden_stat_stock", "hidden_no_injected", "xattr_hidden", "lock_eof_hidden",
@@ -50,7 +50,7 @@ COMMON = [
     "maps_devino_ovl", "del_restores", "clear_restores_listing",
     "ovl_hidden_first", "ovl_served_after_hidden", "cached_ovl_hidden", "cached_gone_hidden",
     "cached_moddir_hidden", "xattr_public", "inotify_public_added", "cached_after_clear",
-    "app_file_served", "app_file_deleted", "app_file_replaced", "app_file_no_link", "app_file_mounted",
+    "app_file_served", "app_file_deleted", "app_file_replaced", "app_file_no_link", "app_file_mounted", "app_folder_mounted",
     "app_file_on_disk", "app_file_kept",
     "setxattr_freeze",
 ]
@@ -138,6 +138,9 @@ def victim_tree(root):
         for n in names:
             with open(os.path.join(root, d, n), "w") as f:
                 f.write("t\n")
+    # An empty folder, and one whose only folder is the last thing made.
+    os.makedirs(os.path.join(root, "void"))
+    os.makedirs(os.path.join(root, "last", "stock"))
     etc = os.path.join(root, "etc")
     os.makedirs(os.path.join(etc, "sub"))
     os.makedirs(os.path.join(etc, "wo"))
