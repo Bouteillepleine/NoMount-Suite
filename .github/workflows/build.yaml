@@ -110,6 +110,9 @@ jobs:
       - name: Turning a module off after a bootloop
         run: bash tests/bootloop.sh
 
+      - name: Installing, booting and removing the zip
+        run: bash tests/install-boot.sh
+
       - name: Overlay layout check against shifted layouts
         run: sh tests/ovl-layout-check.sh
 
@@ -134,6 +137,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/busybox"
           bash tests/install-log.sh "$RUNNER_TEMP/busybox"
           sh tests/busybox-pass.sh "$RUNNER_TEMP/busybox"
+          bash tests/install-boot.sh "" "$RUNNER_TEMP/busybox"
 
       - name: Packaging gates
         run: sh tests/package-gates.sh

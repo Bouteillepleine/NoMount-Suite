@@ -2708,6 +2708,15 @@ mod tests {
                  Suite, two quick reboots do not",
             ),
             (
+                "run: bash tests/install-boot.sh",
+                "the packaged zip on a throwaway phone: the installer, a KernelSU and a \
+                 Magisk boot, the action button and the uninstaller",
+            ),
+            (
+                "bash tests/install-boot.sh \"\" \"$RUNNER_TEMP/busybox\"",
+                "the same under the busybox a root manager runs them with",
+            ),
+            (
                 "run: node scripts/webui-loadorder.js",
                 "the WebUI load-order and built-command gate: every part's dependencies and \
                  whether each command it assembles still parses as shell",

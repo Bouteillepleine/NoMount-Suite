@@ -44,9 +44,11 @@ need "tests/report.sh" cargo bash tests/report.sh
 need "tests/same-file.sh" cargo bash tests/same-file.sh
 step "tests/install-log.sh" bash tests/install-log.sh
 need "tests/bootloop.sh" cargo bash tests/bootloop.sh
+need "tests/install-boot.sh" cargo bash tests/install-boot.sh
 if [ -n "$BB" ]; then
 	step "tests/install-log.sh, busybox" bash tests/install-log.sh "$BB"
 	step "busybox pass" sh tests/busybox-pass.sh "$BB"
+	need "tests/install-boot.sh, busybox" cargo bash tests/install-boot.sh "" "$BB"
 else
 	skip "busybox pass" "no busybox given"
 fi
