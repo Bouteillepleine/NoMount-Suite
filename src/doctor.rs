@@ -1476,14 +1476,15 @@ fn mount_reason(
     }
 }
 
-/// Whether a plain `nomount absorb` on a running system takes this mount.
-fn taken_by_absorb(s: &crate::absorb::Surveyed) -> bool {
+/// Whether a plain `nomount absorb` on a running system takes this mount. `droppable` is
+/// absorb's own test of the target.
+fn taken_by_absorb(s: &crate::absorb::Surveyed, droppable: impl Fn(&Path) -> bool) -> bool {
     use crate::absorb::{is_hiding_bind, on_my_partition, Disposition};
     match &s.disposition {
         _ if on_my_partition(&s.target) => false,
         Disposition::Absorb => !s.source.is_dir() || is_hiding_bind(&s.source),
         Disposition::Shadowed(w) => !on_my_partition(&w.at),
-        Disposition::Redundant => true,
+        Disposition::Redundant => droppable(&s.target),
         _ => false,
     }
 }
@@ -2817,9 +2818,11 @@ pub fn plan_checks() -> Result<(Vec<Check>, Vec<crate::check::Fact>)> {
     }
     let takeover_off = !crate::absorb::auto_takeover().unwrap_or(true);
     let surveyed = surveyed.unwrap_or_default();
+    let aliases = crate::absorb::aliases_here();
+    let droppable = |t: &Path| crate::absorb::runtime_droppable(t, &aliases);
     let takeable: Vec<Option<String>> = surveyed
         .iter()
-        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s))
+        .filter(|s| mount_reason(s, takeover_off).1 == NOT_ABSORBED && taken_by_absorb(s, droppable))
         .map(|s| mount_owner(&s.source))
         .collect();
     f.extend(mount_findings(&surveyed, takeover_off));
@@ -4021,10 +4024,14 @@ uid=10123
         std::fs::write(d.path().join("f"), "x").unwrap();
         let mut folder = on("/product/etc/d", "folders", Disposition::Absorb);
         folder.source = d.path().into();
-        assert!(!taken_by_absorb(&folder), "needs --include-dirs");
-        assert!(!taken_by_absorb(&on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
-        assert!(!taken_by_absorb(&on("/apex/x", "m", Disposition::Leaking("no"))));
-        assert!(taken_by_absorb(&on("/system/etc/x", "m", Disposition::Absorb)));
+        let taken = |s| taken_by_absorb(&s, |_| true);
+        assert!(!taken(folder), "needs --include-dirs");
+        assert!(!taken(on("/my_product/etc/x", "m", Disposition::Redundant)), "only at boot");
+        assert!(!taken(on("/apex/x", "m", Disposition::Leaking("no"))));
+        assert!(taken(on("/system/etc/x", "m", Disposition::Absorb)));
+        assert!(taken(on("/system/etc/x", "m", Disposition::Redundant)));
+        let twin = on("/mnt/x", "m", Disposition::Redundant);
+        assert!(!taken_by_absorb(&twin, |t| t != Path::new("/mnt/x")), "its rule is on a my_* path");
 
         let row = |name, owner: &str| Check::new(Section::Plan, "x", name, Verdict::Warn, "e").owner(owner);
         let mut c = vec![row(NOT_LIVE, "a"), row(NOT_ABSORBED, "m"), row(NOT_ABSORBED, "folders"), row(CANNOT_TAKE, "m")];

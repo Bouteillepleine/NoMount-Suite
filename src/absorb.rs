@@ -576,6 +576,10 @@ pub(crate) fn mount_aliases(rows: &[MountRow]) -> Vec<(PathBuf, PathBuf)> {
     out
 }
 
+pub(crate) fn aliases_here() -> Vec<(PathBuf, PathBuf)> {
+    mount_aliases(&read_mountinfo(MOUNTINFO).unwrap_or_default())
+}
+
 fn files_under(src: &Path) -> Option<Vec<PathBuf>> {
     fn walk(dir: &Path, prefix: &Path, out: &mut Vec<PathBuf>) -> Option<()> {
         for e in std::fs::read_dir(dir).ok()?.flatten() {
