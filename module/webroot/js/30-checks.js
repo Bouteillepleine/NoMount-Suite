@@ -654,8 +654,8 @@
       return ['data-act="runFix" data-arg="' + esc(c.id) + '" data-fix="' + i + '"', f.label];
     });
     if (ROW_ID_RE.test(c.id || "") && (accepted || c.verdict === "warn")) {
-      acts.push(['data-act="' + (accepted ? "unacceptRow" : "acceptRow") + '" data-arg="' + esc(c.id) + '"',
-                 accepted ? "Undo" : "This is fine for me"]);
+      acts.push(accepted ? ['data-act="unacceptRow" data-arg="' + esc(c.id) + '"', "Undo"]
+        : ['data-act="acceptRow" data-arg="' + esc(c.id) + '"', "This is fine for me"]);
     }
     if (acts.length) {
       b.push('<div class="fmeta">' + acts.map(function (a, i) {
