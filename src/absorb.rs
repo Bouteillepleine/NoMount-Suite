@@ -20,6 +20,8 @@ const TREE_SCAN_DEPTH: u32 = 16;
 /// `off` keeps every automatic pass from taking over other modules' mounts. Absent is on.
 pub(crate) const AUTO_FILE: &str = "/data/adb/nomount/absorb.conf";
 
+/// Named instead of a file when the entry is one of BUILTIN_SKIPS.
+pub(crate) const BUILTIN_LIST: &str = "the built-in list";
 const BUILTIN_SKIPS: &[&str] = &[
     "/apex/com.android.art/bin/dex2oat",
     "/apex/com.android.runtime/bin/dex2oat",
@@ -119,12 +121,12 @@ pub(crate) fn release_for_boot() {
 /// message alone was not enough: it printed and the pass absorbed anyway.
 fn skip_list() -> (Vec<String>, &'static str, bool) {
     let mut entries: Vec<String> = BUILTIN_SKIPS.iter().map(|s| (*s).to_string()).collect();
-    let mut from = "the built-in list";
+    let mut from = BUILTIN_LIST;
     let mut unreadable = false;
     for f in [SKIP_FILE, SKIP_FILE_LEGACY] {
         match std::fs::read_to_string(f) {
             Ok(s) => {
-                if from == "the built-in list" {
+                if from == BUILTIN_LIST {
                     from = f;
                 }
                 entries.extend(crate::statefile::list_entries(&s).into_iter().map(str::to_string));
@@ -230,6 +232,8 @@ pub(crate) fn declined_reason_with(
             return Some(Declined::HooksElsewhere(id));
         }
     }
+    let builtin = BUILTIN_SKIPS.iter().any(|s| is_skipped(src, target, &[(*s).to_string()]));
+    let from = if builtin { BUILTIN_LIST } else { from };
     is_skipped(src, target, skips).then_some(Declined::Listed(from))
 }
 
@@ -4550,6 +4554,21 @@ mod tests {
         assert!(!is_skipped(src, tgt, &["other_module".into()]));
         assert!(!is_skipped(src, tgt, &["/system/".into()]));
         assert!(!is_skipped(src, tgt, &[]));
+    }
+
+    #[test]
+    fn a_built_in_entry_is_not_blamed_on_the_users_file() {
+        let skips: Vec<String> = vec![BUILTIN_SKIPS[0].into(), "/system/etc/hosts".into()];
+        let from = |t: &str| {
+            let src = Path::new("/data/adb/tool/file");
+            match declined_reason_with(src, Path::new(t), &skips, SKIP_FILE, &HashSet::new()) {
+                Some(Declined::Listed(from)) => from,
+                _ => "",
+            }
+        };
+        assert_eq!(from("/apex/com.android.art/bin/dex2oat64"), BUILTIN_LIST);
+        assert_eq!(from("/system/etc/hosts"), SKIP_FILE);
+        assert_eq!(from("/system/etc/other"), "");
     }
 
     #[test]

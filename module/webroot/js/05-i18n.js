@@ -1070,6 +1070,7 @@
       "可以接管。开机时也会自动接管，所以 boot.log 可能会说明为什么没有成功",
     "NoMount cannot take over what it cannot see": "NoMount 无法接管它看不到的挂载",
     "the built-in list": "内置列表",
+    "a known hook path, which NoMount leaves alone": "这是已知的 hook 路径，NoMount 不会接管它",
     "its name is not valid UTF-8, so no rule can name it":
       "名称不是有效的 UTF-8，规则无法写出它",
     "the wire format cannot carry this target path": "规则格式无法容纳此目标路径",
