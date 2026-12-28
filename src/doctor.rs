@@ -29,6 +29,7 @@ struct Finding {
     detail: String,
     // The module a per-module finding is about. Set where the module is known: parsed
     // back out of `detail`, a reworded detail dropped it and the WebUI stopped flagging it.
+    // Several are joined with ", ", all of them: the row's id is made of this.
     owner: Option<String>,
 }
 
@@ -551,9 +552,7 @@ fn reconcile_plan_and_live(
             if more > 0 { format!(", and {more} more") } else { String::new() }
         )
     };
-    let modules = |of: BTreeSet<&str>| {
-        Some(first_few(&of.into_iter().map(str::to_string).collect::<Vec<_>>(), 3))
-    };
+    let modules = |of: BTreeSet<&str>| Some(of.into_iter().collect::<Vec<_>>().join(", "));
     if !missing.is_empty() {
         missing.sort();
         out.push(Finding {
@@ -1287,10 +1286,19 @@ fn subject_of(f: &Finding) -> Option<&str> {
 }
 
 
-/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id.
+/// Module ids kept as they are, so `my_mod` and `my-mod` never share a row's id. Of several,
+/// each has its length in front: `a-b, c` and `a, b-c` are not the same modules.
 fn id_part(owner: &str) -> String {
     let kept = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    owner.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+    let one = |m: &str| m.split(|c| !kept(c)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    if !owner.contains(", ") {
+        return one(owner);
+    }
+    let sized = |m| {
+        let m = one(m);
+        format!("{}.{m}", m.len())
+    };
+    owner.split(", ").map(sized).collect::<Vec<_>>().join("-")
 }
 
 /// accepted.list names rows by these ids, so they are made of what the row is about, never of
@@ -1318,7 +1326,7 @@ fn to_checks(findings: Vec<Finding>) -> Vec<Check> {
             )
             .meaning(x.detail);
             if let Some(o) = owner {
-                c = c.owner(o);
+                c = c.owner(first_few(&o.split(", ").map(str::to_string).collect::<Vec<_>>(), 3));
             }
             c
         })
@@ -4030,7 +4038,26 @@ uid=10123
         assert_eq!(both, ["module-content-not-served-my_mod", "module-content-not-served-my-mod"]);
         assert_eq!(ids(vec![row(UNSERVED, b, "10 file(s)")]), both[1..], "the other row is gone");
         let pair = |o| ids(vec![row("target claimed twice", o, "x")]).remove(0);
-        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-font_b-font_a");
+        assert_eq!(pair("font_b, font_a"), "target-claimed-twice-6.font_b-6.font_a");
+        assert_ne!(pair("a-b, c"), pair("a, b-c"), "a dash can be part of a name");
+        assert_ne!(pair("a, b"), pair("a-b"), "two modules, or one");
+        let missing = |mods: [&str; 5]| {
+            let plan: Vec<PlanEntry> = mods
+                .iter()
+                .map(|m| PlanEntry {
+                    kind: PlanKind::Inject,
+                    target: format!("/system/etc/{m}").into(),
+                    source: "/x".into(),
+                    module: m.to_string(),
+                })
+                .collect();
+            let none = HashSet::new();
+            let f = reconcile_plan_and_live(&plan, &[], Some(&none), Some(&none), &HashSet::new());
+            to_checks(f).remove(0)
+        };
+        let (one, other) = (missing(["a", "b", "c", "d", "e"]), missing(["a", "b", "c", "x", "y"]));
+        assert_ne!(one.id, other.id, "the modules past the third count too");
+        assert_eq!(one.owner.as_deref(), Some("a, b, c and 2 more"));
         assert_ne!(pair("font_b, font_a"), pair("font_a, font_b"), "the other one wins");
         let sampled = |p: &str| {
             ids(vec![Finding {
