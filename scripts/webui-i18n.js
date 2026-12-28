@@ -283,6 +283,7 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  'Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.',
   'Why does My Bank still find root?',
   'It can see 2 module mounts: /system/a, /system/b.',
   'It can see 1 module mount.',

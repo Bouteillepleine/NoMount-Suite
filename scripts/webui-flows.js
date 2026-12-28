@@ -17,6 +17,23 @@ function check(what, got, want) {
   console.log((ok ? 'ok   ' : 'FAIL ') + what + (ok ? '' : ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)));
 }
 
+// One simulated clock for the page and the tests: a busy machine changes nothing.
+const clock = { t: Date.now(), n: 0, due: [], going: false };
+function setTimeout(f, ms) {
+  clock.due.push({ at: clock.t + Math.max(0, Number(ms) || 0), id: ++clock.n, f });
+  if (!clock.going) { clock.going = true; setImmediate(tick); }
+  return clock.n;
+}
+function clearTimeout(id) { clock.due = clock.due.filter((d) => d.id !== id); }
+function tick() {
+  const next = clock.due.sort((a, b) => a.at - b.at || a.id - b.id).shift();
+  clock.going = !!next;
+  if (!next) return;
+  clock.t = next.at;
+  setImmediate(tick);
+  try { next.f(); } catch (e) { FAULTS.push(String((e && e.stack) || e)); }
+}
+
 class Node {
   constructor(id, cls) {
     this.id = id || ''; this.attrs = {}; this.html = ''; this.kids = []; this.on = {}; this.set = new Set(cls || []);
@@ -53,7 +70,7 @@ class Node {
 const JSONOF = (o) => JSON.stringify(o);
 function report(checks, extra) {
   const n = (v) => checks.filter((c) => c.verdict === v).length;
-  const now = Date.now();
+  const now = clock.t;
   return Object.assign({ kind: 'check', ts: Math.floor(now / 1000), started_ms: now, suite: 'dev', engine: 36, engine_source: 'module',
     rules: 3, directories: 2, sections: ['plan', 'device'], boot: BOOT, verdict: '', checks,
     summary: { fail: n('fail'), reboot: 0, unmeasured: 0, warn: n('warn'), pass: n('pass'), not_applicable: 0, note: 0, accepted: 0,
@@ -114,7 +131,7 @@ async function page(opt = {}) {
     asked.push(cmd);
     const a = reply(cmd);
     waiting++;
-    setTimeout(() => { waiting--; w[cb](a.rc, a.out, a.err); }, a.ms || 0);
+    setTimeout(() => { waiting--; w[cb](a.rc, a.out, a.err); }, a.ms || 1);
   } };
   const box = vm.createContext({ window: w, document: doc, console, setTimeout, clearTimeout, atob, TextDecoder, Uint8Array, history: w.history,
     localStorage: storage, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { reload() {} },
@@ -144,6 +161,8 @@ async function page(opt = {}) {
         n = asked.length;
       }
     } };
+  box.__now = () => clock.t;
+  vm.runInContext('Date.now = __now', box);
   for (const f of PARTS) vm.runInContext(fs.readFileSync(path.join(WEBROOT, f), 'utf8'), box, { filename: f });
   await p.idle();
   return p;
@@ -405,10 +424,26 @@ test(async () => {
   p.run('showTab')('hiding', p.$('nb-hiding')); await p.wait(30);
   check('a page without a history still works', p.doc.querySelector('.tab.on').id, 'tab-hiding');
 });
+test(async () => {
+  let am = { out: 'Starting: Intent { act=android.intent.action.VIEW dat=https://github.com/... }' };
+  const p = await page({ answers: [[/nm-report-\*\.zip/, 'nm-report-20261228-101500.zip'], [/ am start /, () => am]] });
+  check('a saved report comes with a way to GitHub', /data-act="openIssue"/.test(p.$('reportbox').html), true);
+  await p.run('openIssue')(p.btn());
+  const cmd = p.asked.find((c) => / am start /.test(c)) || '';
+  check('  it opens a new issue', [cmd.match(/-d '([^']+)'/)[1], p.text('toast')], ['https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md', '']);
+  const lost = 'Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.';
+  am = { out: 'Starting: Intent { }\nError: Activity not started, unable to resolve Intent { }' };
+  await p.run('openIssue')(p.btn());
+  check('  no browser, exit 0: says where to go', p.text('toast'), lost);
+  p.$('toast').textContent = ''; am = { rc: 1, err: 'x' };
+  await p.run('openIssue')(p.btn());
+  check('  am fails: the same', p.text('toast'), lost);
+});
 
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;
   for (const t of only) {
+    clock.due = [];
     try { await t(); } catch (e) { bad++; console.log('FAIL ' + ((e && e.stack) || e)); }
     if (FAULTS.length) { bad++; console.log('FAIL the page threw: ' + FAULTS.splice(0).join('\n')); }
   }

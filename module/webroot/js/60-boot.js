@@ -169,6 +169,7 @@
     deleteCopy: (el, ev, arg) => deleteCopy(el, arg),
     copyReport: (el) => copyReport(el),
     reportProblem: (el) => reportProblem(el),
+    openIssue: (el) => openIssue(el),
     deleteReport: (el, ev, arg) => deleteReport(el, arg),
     reloadRules: (el) => reloadRules(el),
     clearRules: (el) => clearRules(el),

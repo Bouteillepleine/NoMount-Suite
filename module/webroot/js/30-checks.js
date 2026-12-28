@@ -841,6 +841,7 @@
     }).join("") +
       '<p class="note">Nothing was sent. Attach the file to a bug report on GitHub, then delete it here: ' +
       "any app with storage access can read it.</p>" +
+      '<div class="row"><button class="act primary" data-act="openIssue">Open GitHub</button></div>' +
       REPORT_NOTES.map(function (n) { return '<p class="note">' + esc(n) + "</p>"; }).join("");
     box.classList.toggle("u-hide", !files.length);
   }
@@ -861,6 +862,17 @@
       REPORT_NOTES = said("Left out: ", /^left out: (.+)$/m).concat(said("Shortened: ", /^shortened: (.+)$/m));
     }
     refreshReports();
+  }
+  const REPO = "github.com/Bouteillepleine/NoMount-Suite";
+  async function openIssue(btn) {
+    const done = busy(btn, "Opening...");
+    // `am` can print an error and still exit 0.
+    const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; am start -a android.intent.action.VIEW -d " +
+      shq("https://" + REPO + "/issues/new?template=bug_report.md") + " 2>&1");
+    done();
+    if (r.errno !== 0 || /^Error/m.test(r.stdout || "")) {
+      toast("Could not open a browser. Go to " + REPO + ", then Issues.", "bad");
+    }
   }
   async function deleteReport(btn, name) {
     if (!REPORT_RE.test(name || "")) return;

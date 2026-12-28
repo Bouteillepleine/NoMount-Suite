@@ -426,6 +426,8 @@
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "nothing changed": "没有变化",
+    "Open GitHub": "打开 GitHub",
+    "Opening...": "正在打开…",
     "Still finds root?": "仍能发现 root？",
     "It is not installed.": "该应用未安装。",
     "NoMount’s engine is not running, so nothing is hidden. Open Status.": "NoMount 的引擎没有运行，所以没有隐藏任何内容。请打开“状态”。",
@@ -861,6 +863,7 @@
   P(/^Why does (.+) still find root\?$/, "为什么 $1 仍能发现 root？");
   P(/^It can see (\d+) module mounts?(?:: (.+))?\.$/, (m, n, s) => "它能看到 " + n + " 个模块挂载" + (s ? "：" + s : "") + "。");
   P(/^It sees (\d+) files you keep visible\. See Always visible in Hiding\.$/, "它能看到 $1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。");
+  P(/^Could not open a browser\. Go to (\S+), then Issues\.$/, "无法打开浏览器。请访问 $1，然后进入 Issues。");
   P(/^Accepted \((\d+)\)$/, "已接受（$1）");
   P(/^(\d+) accepted$/, "已接受 $1 项");
   P(/^· (\d+) accepted$/, "· 已接受 $1 项");
