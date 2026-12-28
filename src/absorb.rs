@@ -2568,6 +2568,8 @@ pub(crate) fn rom_over_rom(r: &MountRow, rows: &[MountRow]) -> bool {
     let on_rom = |t: &Path| ROM_ROOTS_SEEN.iter().any(|root| format!("{}/", t.display()).starts_with(root));
     r.root != "/"
         && on_rom(&r.target)
+        // A tmpfs or an overlay has no device of its own.
+        && !r.dev.starts_with("0:")
         && !is_loop_dev(&r.dev)
         && r.superopts.split(',').next() == Some("ro")
         && rows.iter().any(|o| {
@@ -3991,11 +3993,13 @@ mod tests {
                   74 58 7:8 /x /product/etc/z ro - erofs /dev/block/loop1 ro,seclabel\n\
                   75 58 254:9 /x /product/etc/w ro - erofs /dev/block/dm-9 ro,seclabel\n\
                   76 58 0:40 / /product/etc/t rw - tmpfs tmpfs ro,seclabel\n\
-                  77 58 0:40 /x /product/etc/v rw - tmpfs tmpfs ro,seclabel\n";
+                  77 58 0:40 /x /product/etc/v rw - tmpfs tmpfs ro,seclabel\n\
+                  78 58 0:41 / /system_ext ro - tmpfs tmpfs ro,seclabel\n\
+                  79 58 0:41 /x /product/etc/u ro - tmpfs tmpfs ro,seclabel\n";
         let rows = super::parse_mountinfo(mi);
         let hits = super::foreign_rom_mounts(&rows);
         let targets: Vec<&str> = hits.iter().filter_map(|h| h.split(' ').next()).collect();
-        let foreign = ["/product/etc/x", "/product/etc/y", "/product/etc/z", "/product/etc/w", "/product/etc/v"];
+        let foreign = ["/product/etc/x", "/product/etc/y", "/product/etc/z", "/product/etc/w", "/product/etc/v", "/product/etc/u"];
         assert_eq!(targets, foreign, "{hits:?}");
     }
 
