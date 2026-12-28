@@ -379,9 +379,276 @@ pub fn run(path: &str, as_pkg: Option<&str>, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// What `nomount why` can say about one app. None is "not measured", never "no".
+#[derive(Default)]
+struct Why {
+    package: String,
+    installed: Option<bool>,
+    uid: Option<u32>,
+    on_list: Option<bool>,
+    hidden: Option<bool>,
+    paused: bool,
+    running: Option<bool>,
+    started_before_hiding: Option<bool>,
+    // Module mounts in the app's own mount table: how many, and the first few paths.
+    mounts: Option<(usize, Vec<PathBuf>)>,
+    // Whether the manager unmounts modules for this app.
+    manager_umount: Option<bool>,
+    public_files: Option<usize>,
+    engine_ok: bool,
+}
+
+impl Why {
+    fn json(&self) -> J {
+        let b = |v: Option<bool>| v.map_or(J::Null, J::Bool);
+        let n = |v: Option<usize>| v.map_or(J::Null, |v| J::Num(v as i64));
+        let sample = self.mounts.iter().flat_map(|m| &m.1).map(|p| J::s(p.display().to_string()));
+        J::Obj(vec![
+            ("package", J::s(&self.package)),
+            ("installed", b(self.installed)),
+            ("uid", n(self.uid.map(|u| u as usize))),
+            ("on_list", b(self.on_list)),
+            ("hidden", b(self.hidden)),
+            ("paused", J::Bool(self.paused)),
+            ("running", b(self.running)),
+            ("started_before_hiding", b(self.started_before_hiding)),
+            ("mounts_seen", n(self.mounts.as_ref().map(|m| m.0))),
+            ("mount_sample", J::Arr(sample.collect())),
+            ("manager_umount", J::os(self.manager_umount.map(|on| if on { "on" } else { "off" }))),
+            ("public_files", n(self.public_files)),
+            ("engine_ok", J::Bool(self.engine_ok)),
+        ])
+    }
+
+    fn text(&self) -> String {
+        let yes = |v: Option<bool>| match v {
+            Some(true) => "yes".to_string(),
+            Some(false) => "no".to_string(),
+            None => "not measured".to_string(),
+        };
+        let count = |v: Option<usize>| v.map_or("not measured".to_string(), |v| v.to_string());
+        let uid = self.uid.map(|u| format!(" (uid {u})")).unwrap_or_default();
+        let paths: Vec<String> =
+            self.mounts.iter().flat_map(|m| &m.1).map(|p| p.display().to_string()).collect();
+        let more = if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) };
+        let rows = [
+            ("installed", yes(self.installed) + &uid),
+            ("on the hide list", yes(self.on_list)),
+            ("hidden now", yes(self.hidden)),
+            ("shown until the next reboot", yes(Some(self.paused))),
+            ("running", yes(self.running)),
+            ("running since before it was hidden", yes(self.started_before_hiding)),
+            ("module mounts it sees", count(self.mounts.as_ref().map(|m| m.0)) + &more),
+            ("manager unmounts modules for it", yes(self.manager_umount)),
+            ("files kept visible to hidden apps", count(self.public_files)),
+            ("engine answers", yes(Some(self.engine_ok))),
+        ];
+        let mut s = format!("{}\n", self.package);
+        for (k, v) in rows {
+            s.push_str(&format!("  {k:36}{v}\n"));
+        }
+        s + "Not covered here: the root manager's own app, Zygisk, system properties and Play \
+             Integrity.\n"
+    }
+}
+
+/// Seconds since boot at which a process started, from /proc/<pid>/stat.
+fn started_at(stat: &str, ticks: f64) -> Option<f64> {
+    // The name can hold spaces and brackets, so count from the last one. starttime is field 22.
+    let t: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    Some(t / ticks)
+}
+
+struct Proc {
+    pid: String,
+    uid: u32,
+    main: bool,
+    started: Option<f64>,
+}
+
+/// Every process of the app, in any user profile. None when /proc cannot be listed.
+fn processes_of(appid: u32, package: &str) -> Option<Vec<Proc>> {
+    use std::os::unix::fs::MetadataExt;
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    let mut out: Vec<Proc> = std::fs::read_dir("/proc")
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let pid = e.file_name().into_string().ok()?;
+            pid.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+            let uid = e.metadata().ok()?.uid();
+            (crate::blocklist::appid(uid) == appid).then_some(())?;
+            let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default();
+            Some(Proc {
+                uid,
+                main: read("cmdline").split('\0').next() == Some(package),
+                started: started_at(&read("stat"), ticks),
+                pid,
+            })
+        })
+        .collect();
+    out.sort_by_key(|p| !p.main);
+    Some(out)
+}
+
+/// Mounts of module files in a mount table, as (mount id, path).
+fn module_mounts(rows: &[crate::absorb::MountRow]) -> Vec<(u32, PathBuf)> {
+    let roots = crate::absorb::fs_roots(rows);
+    let from_a_module = |r: &&crate::absorb::MountRow| {
+        crate::absorb::source_of(r, &roots).is_some_and(|s| s.starts_with("/data/adb"))
+    };
+    rows.iter()
+        .filter(from_a_module)
+        .chain(crate::absorb::foreign_overlays(rows).into_iter().map(|(r, _)| r))
+        .filter_map(|r| Some((r.id.parse().ok()?, r.target.clone())))
+        .collect()
+}
+
+/// The module mounts a process finds in its own table. The kernel can leave records out for a
+/// hidden app, so it is read as that app. Where that is not possible, root's reading counts
+/// only when nothing can have been left out.
+fn mounts_seen(p: &Proc, may_filter: impl Fn() -> bool) -> Option<(usize, Vec<PathBuf>)> {
+    use std::io::Read;
+    let open = || std::fs::File::open(format!("/proc/{}/mountinfo", p.pid)).ok();
+    let read = |mut f: std::fs::File| {
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        Some(module_mounts(&crate::absorb::parse_mountinfo_bytes(&b)))
+    };
+    let all = read(open()?)?;
+    let sample = |ids: &[u32]| -> Vec<PathBuf> {
+        ids.iter().filter_map(|id| all.iter().find(|(i, _)| i == id)).map(|(_, t)| t.clone()).collect()
+    };
+    if all.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let table = open()?;
+    let seen = crate::audit::probe_as_uid(p.uid, move || match read(table) {
+        Some(v) => {
+            let id = |i: usize| v.get(i).map_or(0, |m| m.0);
+            [1, v.len() as u32, id(0), id(1), id(2)]
+        }
+        None => [0; 5],
+    });
+    match seen {
+        Ok([1, n, a, b, c]) => Some((n as usize, sample(&[a, b, c]))),
+        _ if may_filter() => None,
+        _ => {
+            let ids: Vec<u32> = all.iter().take(3).map(|m| m.0).collect();
+            Some((all.len(), sample(&ids)))
+        }
+    }
+}
+
+/// On the saved hide list by name, uid or pattern, or through the followed DenyList.
+fn on_hide_list(id: u32, installed: &[(String, u32)]) -> Option<bool> {
+    use crate::blocklist::{appid, expand, follow_ksu_denylist, ksu_denylist, read_for_report};
+    let covers = |v: Vec<(String, u32)>| v.iter().any(|(_, u)| appid(*u) == id);
+    let saved = read_for_report().ok()?;
+    if saved.iter().any(|e| expand(e, installed).is_ok_and(covers)) {
+        return Some(true);
+    }
+    match follow_ksu_denylist() {
+        Some(false) => Some(false),
+        Some(true) => ksu_denylist(installed).map(covers),
+        None => None,
+    }
+}
+
+fn gather_why(package: &str) -> Why {
+    use crate::blocklist::{appid, hidden_since, ksu_umounts_app, paused};
+    let nm = crate::nm::Nm::new();
+    let mut w = Why { package: package.into(), engine_ok: nm.version().is_ok(), ..Why::default() };
+    let rules = nm.list_retry().ok().map(|l| crate::nm::parse_list(&l));
+    w.public_files = rules.map(|rs| {
+        let kept = rs.into_iter().filter(|r| r.public && r.kind == crate::nm::LiveKind::Inject);
+        kept.map(|r| r.target).collect::<std::collections::HashSet<_>>().len()
+    });
+    let Some(installed) = crate::blocklist::installed_packages() else { return w };
+    let id = installed.iter().find(|(p, _)| p == package).map(|(_, u)| appid(*u));
+    w.installed = Some(id.is_some());
+    w.uid = id;
+    let Some(id) = id else { return w };
+    w.on_list = on_hide_list(id, &installed);
+    w.hidden = nm.uid_list_live().ok().map(|l| l.iter().any(|u| appid(*u) == id));
+    w.paused = paused().contains(&id);
+    w.manager_umount = ksu_umounts_app(id)
+        .map(|on| on && crate::manager::kernel_umount_enabled() != Some(false));
+    let Some(procs) = processes_of(id, package) else { return w };
+    w.running = Some(!procs.is_empty());
+    let Some(first) = procs.first() else { return w };
+    if w.hidden == Some(true) {
+        w.started_before_hiding = hidden_since(id).and_then(|since| {
+            let starts: Option<Vec<f64>> = procs.iter().map(|p| p.started).collect();
+            Some(starts?.iter().any(|t| *t < since))
+        });
+    }
+    let hidden = w.hidden;
+    w.mounts = mounts_seen(first, || hidden != Some(false) && nm.ghost_present() != Some(false));
+    w
+}
+
+/// Facts about one app, for a user who asks why it still finds root. Never a verdict: most of
+/// what an app can look at is outside the Suite.
+pub fn run_why(package: &str, json: bool) -> Result<()> {
+    let package = package.trim();
+    let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_');
+    if package.is_empty() || !package.chars().all(ok) {
+        bail!("give a package name, e.g. com.example.app");
+    }
+    let w = gather_why(package);
+    if json {
+        println!("{}", w.json().render());
+    } else {
+        print!("{}", w.text());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_not_measured_is_null_never_no() {
+        let w = Why { package: "com.bank".into(), installed: Some(true), uid: Some(10123), ..Why::default() };
+        assert_eq!(
+            w.json().render(),
+            "{\"package\":\"com.bank\",\"installed\":true,\"uid\":10123,\"on_list\":null,\
+             \"hidden\":null,\"paused\":false,\"running\":null,\"started_before_hiding\":null,\
+             \"mounts_seen\":null,\"mount_sample\":[],\"manager_umount\":null,\
+             \"public_files\":null,\"engine_ok\":false}"
+        );
+        let full = Why {
+            mounts: Some((4, vec!["/my_product/a".into()])),
+            manager_umount: Some(false),
+            ..w
+        };
+        let j = full.json().render();
+        assert!(j.contains(r#""mounts_seen":4,"mount_sample":["/my_product/a"],"manager_umount":"off""#), "{j}");
+        let t = full.text();
+        assert!(t.contains("not measured") && t.contains("4: /my_product/a"), "{t}");
+        assert!(t.contains("Not covered here"), "{t}");
+    }
+
+    #[test]
+    fn a_start_time_is_read_past_a_name_with_brackets_and_spaces() {
+        let tail = "S 1 1 0 0 -1 4 1 0 0 0 1 2 0 0 20 0 9 0 54321 100 200";
+        for name in ["(com.bank)", "(a) b (c))"] {
+            assert_eq!(started_at(&format!("77 {name} {tail}"), 100.0), Some(543.21), "{name}");
+        }
+        assert_eq!(started_at("77 (x) S 1", 100.0), None);
+    }
+
+    #[test]
+    fn module_mounts_in_an_apps_table_are_found_by_their_source() {
+        let mi = "20 1 254:86 / /data rw - f2fs /dev/block/dm-86 rw\n\
+                  31 1 254:5 / /my_product ro - erofs /dev/block/dm-5 ro\n\
+                  40 31 254:86 /adb/modules/m/my_product/a /my_product/a rw - f2fs /dev/block/dm-86 rw\n\
+                  41 31 254:86 /user/0/com.bank /data/data/com.bank rw - f2fs /dev/block/dm-86 rw\n";
+        let v = module_mounts(&crate::absorb::parse_mountinfo(mi));
+        assert_eq!(v, [(40, PathBuf::from("/my_product/a"))]);
+    }
 
     fn facts() -> Facts {
         Facts {

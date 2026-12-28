@@ -107,6 +107,7 @@ fn main() -> Result<()> {
             cli::ConfigAction::Import { file, dry_run, force } => config::run_import(&file, dry_run, force),
         },
         Commands::Explain { path, as_pkg, json } => explain::run(&path, as_pkg.as_deref(), json),
+        Commands::Why { package, json } => explain::run_why(&package, json),
         Commands::Module { action } => match action {
             cli::ModuleAction::List => modskip::run_list(),
             cli::ModuleAction::Skip { id } => modskip::run_skip(&id),
