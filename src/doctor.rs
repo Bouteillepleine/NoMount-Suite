@@ -1392,9 +1392,6 @@ fn mount_reason(
     app_files_stay: bool,
 ) -> (Level, &'static str, String) {
     use crate::absorb::{Declined, Disposition};
-    if app_file_left(s, app_files_stay) {
-        return (Level::Info, LEFT, APP_FILE_WHY.to_string());
-    }
     let my = |p: &Path| crate::absorb::on_my_partition(p);
     let not_absorbed = |why: String| (Level::Warn, NOT_ABSORBED, why);
     match &s.disposition {
@@ -1416,6 +1413,7 @@ fn mount_reason(
                     .to_string(),
             },
         ),
+        _ if app_file_left(s, app_files_stay) => (Level::Info, LEFT, APP_FILE_WHY.to_string()),
         _ if takeover_off && s.source.starts_with("/data/adb") => (
             Level::Info,
             LEFT,
@@ -3913,6 +3911,9 @@ uid=10123
         assert!(f[0].detail.contains("1.36.18") && f[0].detail.contains(apk), "{}", f[0].detail);
         assert!(!f[1].detail.contains(apk));
         assert_eq!(mount_findings(&v, false, false).len(), 1, "a newer engine takes both");
+        let listed = Disposition::Declined(crate::absorb::Declined::Listed("rules.list"));
+        let why = mount_reason(&on(apk, "rvx", listed), false, true).2;
+        assert!(why.starts_with("listed in rules.list"), "the user's own line comes first: {why}");
         let there = |stay| {
             let e = crate::absorb::Elsewhere { seen_in: "zygote64 (pid 7)".into(), pid: "7".into(), mount: on(apk, "rvx", Disposition::Absorb) };
             verdict_of(&elsewhere_findings(&[e], false, stay)[0].level)
