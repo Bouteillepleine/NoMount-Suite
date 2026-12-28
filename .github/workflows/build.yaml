@@ -857,6 +857,16 @@ jobs:
           path: release/release
           key: smoke-zip-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # A refused save is only a warning, and "Re-run failed jobs" skips a job that passed.
+      - name: Check that the test zip was saved
+        if: ${{ !inputs.release }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release/release
+          key: smoke-zip-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
   # Every shipped engine module, loaded as a phone loads it - ko-loader, on Google's own GKI
   # build of its KMI - and then driven like the built-in engine in hookless-matrix's smoke
   # job. Before this no job ran a line of module code: v1.3.207-217's CFI panic at init on
