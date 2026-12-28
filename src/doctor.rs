@@ -828,11 +828,19 @@ fn b_at(s: &str, i: usize) -> u8 {
 }
 
 /// `[ -e "$(magisk --path)/.magisk/mirror/x" ]`: the script asks whether there is a mirror and
-/// has another way when there is none.
+/// has another way when there is none. Not when the same line then stops the script.
 fn tests_for_a_mirror(t: &str) -> bool {
     t.split("[ ").skip(1).any(|c| {
-        let c = c.split(" ]").next().unwrap_or(c).trim_start_matches("! ");
-        c.starts_with('-') && c.contains("mirror/")
+        let (test, after) = c.split_once(" ]").unwrap_or((c, ""));
+        let there = test.trim_start_matches("! ");
+        let without = match (there == test, after.split_once("||"), after.split_once("else ")) {
+            (true, Some((_, no)), _) | (true, None, Some((_, no))) => no,
+            (true, None, None) => "",
+            (false, _, Some((no, _))) | (false, Some((no, _)), None) => no,
+            (false, None, None) => after,
+        };
+        let stops = without.split([' ', ';', '{', '}']).any(|w| matches!(w, "exit" | "abort"));
+        there.starts_with('-') && there.contains("mirror/") && !stops
     })
 }
 
@@ -4082,6 +4090,20 @@ uid=10123
             "[ -d \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d\" ] && cp -Tf \"$MODPATH/oem.rc\" \"$MAGISKTMP/.magisk/mirror/early-mount/initrc.d/oem.rc\"",
         ] {
             assert_eq!(kinds_in(t), [], "{t}");
+        }
+        for t in [
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || exit 1",
+            "[ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ] && exit",
+            "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then abort \"no mirror\"; fi",
+        ] {
+            assert_eq!(kinds_in(t), [Incompat::MagiskMirror], "stops without it: {t}");
+        }
+        for t in [
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] && { cp a b; exit 0; }",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || return",
+            "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then M=/; else exit 0; fi",
+        ] {
+            assert_eq!(kinds_in(t), [], "goes on without it: {t}");
         }
         let reads = "cp -af $(magisk --path)/.magisk/mirror/system/etc/x $MODDIR/x";
         assert_eq!(kinds_in(reads), [Incompat::MagiskMirror]);
