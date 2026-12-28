@@ -426,6 +426,17 @@
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "nothing changed": "没有变化",
+    "Another NoMount built in": "内核中有另一个 NoMount",
+    "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it.":
+      "这个内核内置了另一个 NoMount，Suite 的引擎无法与它同时运行。请使用不含它的内核。",
+    "the kernel changed, and the Suite kept only the engine for the old one. Reinstall the Suite zip, then reboot.":
+      "内核已更换，而 Suite 只保留了旧内核的引擎。请重新安装 Suite 的 zip，然后重启。",
+    "this version of the Suite has no engine for this kernel. Update the Suite, then reboot.":
+      "这个版本的 Suite 没有适用于此内核的引擎。请更新 Suite，然后重启。",
+    ". FinaSU serves your modules itself, because the Suite has no engine for this kernel.":
+      "。Suite 没有适用于此内核的引擎，所以由 FinaSU 自己提供你的模块。",
+    ". The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks.":
+      "。管理器没有运行 NoMount 的挂载脚本。请重启。如果再次出现，请在“检查”中点“反馈问题”。",
     "Open GitHub": "打开 GitHub",
     "Opening...": "正在打开…",
     "Still finds root?": "仍能发现 root？",
@@ -864,6 +875,8 @@
   P(/^It can see (\d+) module mounts?(?:: (.+))?\.$/, (m, n, s) => "它能看到 " + n + " 个模块挂载" + (s ? "：" + s : "") + "。");
   P(/^It sees (\d+) files you keep visible\. See Always visible in Hiding\.$/, "它能看到 $1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。");
   P(/^Could not open a browser\. Go to (\S+), then Issues\.$/, "无法打开浏览器。请访问 $1，然后进入 Issues。");
+  P(/^\. FinaSU did not call NoMount: its Folk Mount setting is (.+?)\. Set it to Automatic, then reboot\.$/, (m, s) =>
+    "。FinaSU 没有调用 NoMount：它的 Folk Mount 设置是" + (s === "not Automatic" ? "其他模式" : "“" + s + "”") + "。请改为“自动”（Automatic），然后重启。");
   P(/^Accepted \((\d+)\)$/, "已接受（$1）");
   P(/^(\d+) accepted$/, "已接受 $1 项");
   P(/^· (\d+) accepted$/, "· 已接受 $1 项");

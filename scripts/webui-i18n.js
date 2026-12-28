@@ -207,7 +207,7 @@ const CALLS = [
   [/\b(?:ksuPaint|isoPaint)\(/g, [1]],
   [/\.textContent = /g, [0], ';'],
 ];
-const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS', 'NOTES'];
+const TABLES = ['VERDICT_LABEL', 'HIDE_WORDS', 'HERO_DOT', 'ISO_MODES', 'US_REASONS', 'NOTES', 'MISS_TEXT'];
 for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWith('.js') && n !== '05-i18n.js')) {
   const src = read('js/' + f);
   for (const [re, idx, stop] of CALLS) {
@@ -224,12 +224,12 @@ for (const f of fs.readdirSync(path.join(WEBROOT, 'js')).filter((n) => n.endsWit
     }
   }
   for (const t of TABLES) {
-    const m = src.match(new RegExp('const ' + t + ' = (\\{[\\s\\S]*?\\n  \\});'));
+    const m = src.match(new RegExp('const ' + t + ' = (\\{[\\s\\S]*?\\});'));
     if (!m) continue;
     const obj = vm.runInNewContext('(' + m[1] + ')');
     for (const k of Object.keys(obj)) {
       const v = obj[k];
-      const shown = Array.isArray(v) ? [v[1]] : v && typeof v === 'object' ? [v.label] : [v];
+      const shown = t === 'MISS_TEXT' ? v : Array.isArray(v) ? [v[1]] : v && typeof v === 'object' ? [v.label] : [v];
       for (const s of shown) {
         for (const part of String(s).split(' · ')) if (untranslated(part)) miss('js/' + f + ' ' + t, part);
       }
@@ -283,6 +283,9 @@ const SAMPLES = [
   'Reloaded · 1 file changed · 1 hidden path refused by the safety check',
   'Reloaded · nothing changed',
   'Nothing taken over',
+  '. FinaSU did not call NoMount: its Folk Mount setting is Built-in (Magic Mount). Set it to Automatic, then reboot.',
+  '. FinaSU serves your modules itself, because the Suite has no engine for this kernel.',
+  '. The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks.',
   'Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.',
   'Why does My Bank still find root?',
   'It can see 2 module mounts: /system/a, /system/b.',

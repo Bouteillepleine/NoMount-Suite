@@ -439,6 +439,33 @@ test(async () => {
   await p.run('openIssue')(p.btn());
   check('  am fails: the same', p.text('toast'), lost);
 });
+test(async () => {
+  const down = async (word, more) => {
+    const p = await page({ answers: (more || []).concat([[/ vfs list$/, NO_ENGINE], [/nm' v /, NO_ENGINE], [/meta-nomount\/lkm \]/, 'lkm'], [/\.lkm\.why/, word]]) });
+    return [p.text('state'), p.text('substate')];
+  };
+  const builtin = await down('builtin');
+  check('another NoMount in the kernel: no advice to build one in', [builtin[0], /CONFIG_NOMOUNT|with NoMount built in|nomount\.ko/.test(builtin[1]), /Use a kernel without it\./.test(builtin[1])],
+    ['Another NoMount built in', false, true]);
+  check('  also with a zip that has no engine module', (await down('builtin', [[/meta-nomount\/lkm \]/, 'lite']]))[0], 'Another NoMount built in');
+  check('after a kernel change: reinstall the zip', /Reinstall the Suite zip, then reboot\./.test((await down('pruned'))[1]), true);
+  check('a kernel newer than the Suite: update it', /Update the Suite, then reboot\./.test((await down('generation'))[1]), true);
+  for (const word of ['', 'nomodule', 'refused', 'constructor']) {
+    check('  "' + word + '": the text for any other reason', /put a nomount\.ko built for this kernel/.test((await down(word))[1]), true);
+  }
+});
+test(async () => {
+  const warn = async (more) => {
+    const p = await page({ answers: [[/incident\.log/, 'log\nreason=no boot entry point ran: x\n' + more], [/mountpass\.ts/, '1'], [/D=\/data\/adb\/nomount\/disabled; \[/, '0']] });
+    return p.$('incwarn').html;
+  };
+  const folk = await warn('cause=folk\nfolk_mount=builtin');
+  check('FinaSU set to mount without NoMount', [/Folk Mount setting is Built-in \(Magic Mount\)\. Set it to Automatic, then reboot\./.test(folk), /update it/.test(folk)], [true, false]);
+  check('  a mode it does not know', /setting is not Automatic\./.test(await warn('cause=folk\nfolk_mount=<b>x')), true);
+  check('  FinaSU serving in our place', /FinaSU serves your modules itself/.test(await warn('cause=engine\nfolk_mount=nomount')), true);
+  check('the slot is ours, the script did not run', /did not run NoMount’s mount script/.test(await warn('cause=script')), true);
+  check('any other manager keeps its text', /no metamodule support: update it/.test(await warn('cause=support')), true);
+});
 
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;

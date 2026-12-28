@@ -117,6 +117,10 @@ COMMANDS = {
     "variant": "export PATH=/system/bin:/system/xbin:/vendor/bin; "
                "[ -d /data/adb/modules/meta-nomount/lkm ]; "
                "case $? in 0) echo lkm ;; 1) echo lite ;; esac",
+    "enginemiss": 'b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); '
+                  '{ read -r w k < /data/adb/nomount/.lkm.why; } 2>/dev/null; '
+                  '[ -n "$b" ] && [ "$w" = "$b" ] && { echo "$k"; exit 0; }; '
+                  '[ -d /sys/module/nomount ] && [ ! -e /sys/module/nomount/initstate ] && echo builtin; true',
     "watchpid": "p=$(/system/bin/cat /data/adb/nomount/.checkwatch.pid 2>/dev/null); "
                 'case "$p" in ""|*[!0-9]*) exit 0 ;; esac; [ -d /proc/$p ] && echo 1',
     "isolated": "NM_BIN=%s/nm %s/nomount uid isolated" % (BIN, BIN),
@@ -170,6 +174,7 @@ window.ksu = {
     else if (has('guard suspects')) key = 'suspects';
     else if (has('uid ksu')) key = 'uidksu';
     else if (has('meta-nomount/lkm ]')) key = 'variant';
+    else if (has('.lkm.why')) key = 'enginemiss';
     else if (has('.checkwatch.pid')) key = 'watchpid';
     else if (has('vfs list')) key = 'vfslist';
     else if (has('audit.json') && !has('audit.json*|')) key = 'audit';

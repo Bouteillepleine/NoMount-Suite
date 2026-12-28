@@ -1158,6 +1158,17 @@
     }
   }
 
+  // The names of FinaSU's mount settings that leave NoMount out.
+  const FOLK_NAMES = { builtin: "Built-in (Magic Mount)", nomount: "Built-in (VFS)", off: "Mounting off" };
+  // What service.sh found when the manager never called NoMount.
+  function noEntryText(cause, folk) {
+    return cause === "folk" ? "FinaSU did not call NoMount: its Folk Mount setting is " +
+        (Object.prototype.hasOwnProperty.call(FOLK_NAMES, folk) ? FOLK_NAMES[folk] : "not Automatic") +
+        ". Set it to Automatic, then reboot."
+      : cause === "engine" ? "FinaSU serves your modules itself, because the Suite has no engine for this kernel."
+      : cause === "script" ? "The manager did not run NoMount’s mount script. Reboot. If it happens again, tap Report a problem in Checks."
+      : "On KernelSU that means the manager has no metamodule support: update it.";
+  }
   async function refreshIncident() {
     const inc = await readIncident();
     const txt = inc.txt;
@@ -1227,8 +1238,8 @@
           "Another metamodule (<span class=\"mono\">" + esc(holder) + "</span>) holds the " +
           "metamodule slot, so the manager never calls NoMount: remove it, or reinstall NoMount. " + btn
         : now
-        ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. On " +
-          "KernelSU that means the manager has no metamodule support: update it. " + btn
+        ? "\u26d4 The mount pass never ran this boot, so <b>nothing is being injected</b>. " +
+          noEntryText(field("cause"), field("folk_mount")) + " " + btn
         : "\u26a0\ufe0f An earlier boot recorded an incident. The Suite is running now \u2014 " +
           "this is a saved record, not current state. " + btn;
     }

@@ -74,6 +74,22 @@
     }
     paintHeroDot();
   }
+  // Why no engine answers: the word this boot's loader left, or another NoMount in the kernel.
+  async function engineMiss() {
+    const r = await exec("b=$(/system/bin/cat /proc/sys/kernel/random/boot_id 2>/dev/null); " +
+      "{ read -r w k < /data/adb/nomount/.lkm.why; } 2>/dev/null; " +
+      '[ -n "$b" ] && [ "$w" = "$b" ] && { echo "$k"; exit 0; }; ' +
+      "[ -d /sys/module/nomount ] && [ ! -e /sys/module/nomount/initstate ] && echo builtin; true", READ);
+    return (r.stdout || "").trim();
+  }
+  const MISS_TEXT = {
+    builtin: ["Another NoMount built in",
+      "this kernel has another NoMount built in, and the Suite’s engine cannot run beside it. Use a kernel without it."],
+    pruned: ["Engine module not loaded",
+      "the kernel changed, and the Suite kept only the engine for the old one. Reinstall the Suite zip, then reboot."],
+    generation: ["Engine module not loaded",
+      "this version of the Suite has no engine for this kernel. Update the Suite, then reboot."],
+  };
   async function refreshStatus() {
     const gen = ++STATUS_GEN;
     const d = await ruleDump();
@@ -106,6 +122,8 @@
     // A paused or parked boot loads no engine module, so its absence is not the news.
     const offNow = GUARD_TRIPPED === true && /no NoMount engine/.test(d.err || "");
     if (!d.ok && !offNow) {
+      const miss = ENGINE_STATE === "absent" ? await engineMiss() : "";
+      if (gen !== STATUS_GEN) return 0;
       // nm already tells the three cases apart on stderr. Reading only errno asserted the
       // worst one -- "no kernel driver" -- over an SELinux denial on the netlink socket,
       // where the engine is usually live and injecting.
@@ -126,6 +144,10 @@
           "SELinux denied this page the netlink socket, so the engine could not answer. " +
           "Injections may well be live. The check in Checks runs outside this page and can tell.";
         addAction($("substate"), "showTab", "Open Checks", "diag", "nb-diag");
+      } else if (Object.prototype.hasOwnProperty.call(MISS_TEXT, miss)) {
+        $("state").textContent = MISS_TEXT[miss][0];
+        $("substate").textContent = MISS_TEXT[miss][1];
+        addAction($("substate"), "showBootLog", "Boot log");
       } else if (/no NoMount engine/.test(e) && (await zipVariant()) === "lkm") {
         if (gen !== STATUS_GEN) return 0;
         // The zip carries the engine as a module, and none of them loaded on this kernel.
