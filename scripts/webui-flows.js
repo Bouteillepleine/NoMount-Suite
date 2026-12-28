@@ -311,6 +311,34 @@ test(async () => {
   await q.run('acceptRow')(null, "b'; id; '"); await q.run('acceptRow')(null, '--undo');
   check('  an odd id is never sent', q.sent(/ accept /), 1);
 });
+test(async () => {
+  const live = [], names = { 'com.a.bank': 10201, 'com.b.shop': 10202, 'com.c.game': 10203 };
+  const p = await page({ answers: [
+    [/^pm list packages -3 -U/, Object.entries(names).map(([n, u]) => `package:${n} uid:${u}`).join('\n')],
+    [/ uid block /, (c) => { const got = [...c.matchAll(/ uid block '([^']+)'/g)].map((m) => m[1]); live.push(...got);
+      return got.map((n) => `ok: ${n} (uid ${names[n]}) hidden - persists across reboots`).join('\n'); }],
+    [/ uid list$/, () => live.map((n) => `${n}\tuid ${names[n]} · live`).join('\n') || 'no blocked apps'],
+  ] });
+  const opt = (n) => { const o = p.btn({ 'data-nm': n }); const tick = p.btn(); o.querySelector = () => tick; o.tick = () => tick.textContent; return o; };
+  const a = opt('com.a.bank'), b = opt('com.b.shop'), c = opt('com.c.game');
+  let kept = 0;
+  const down = (o) => p.run('ACTIONS.pkgPick')(o, { preventDefault() { kept++; } });
+  [a, b, c, b].forEach(down);
+  check('ticks in the app list', [a, b, c].map((o) => o.tick()), ['✓', '', '✓']);
+  check('  it stays open for the next one', kept, 4);
+  check('  the button says how many', p.text('uidHide'), 'Hide 2 selected');
+  p.run('uidOp')('block', p.$('uidHide'));
+  for (let i = 0; i < 100 && !p.open(); i++) await p.wait(20);
+  check('  one command hides both', [p.sent(/ uid block /), live], [1, ['com.a.bank', 'com.c.game']]);
+  check('  then one question', p.title(), '2 apps are hidden');
+  await p.yes();
+  check('  for both apps, and no other', [p.open(), p.asked.filter((x) => /am force-stop/.test(x)).map((x) => [...x.matchAll(/force-stop '([^']+)'/g)].map((m) => m[1]))], [false, [['com.a.bank', 'com.c.game']]]);
+  check('  the ticks are gone', p.text('uidHide'), 'Hide from app');
+  // A name typed by hand still works.
+  p.$('uid').value = '*.duckdetector';
+  p.run('uidOp')('block', p.$('uidHide')); await p.idle();
+  check('a typed pattern still works', p.sent(/ uid block '\*\.duckdetector'$/), 1);
+});
 
 (async () => {
   const only = process.env.ONLY ? TESTS.slice(Number(process.env.ONLY), Number(process.env.ONLY) + 1) : TESTS;

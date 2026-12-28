@@ -426,6 +426,7 @@
     "Nothing taken over": "没有接管任何挂载",
     "Nothing taken over · see output": "没有接管任何挂载 · 查看输出",
     "nothing changed": "没有变化",
+    "Tick one app to unhide, or tap ✕ on its row": "只勾选一个要取消隐藏的应用，或点它那一行的 ✕",
     "This is fine for me": "我可以接受",
     "Moved to Accepted": "已移到“已接受”",
     "Back in the findings": "已移回发现列表",

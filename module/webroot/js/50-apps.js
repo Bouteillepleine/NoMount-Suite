@@ -170,7 +170,9 @@
   async function uidOp(op, btn) {
     // op reaches the command line unquoted, so only the two literal ops pass.
     if (op !== "block" && op !== "unblock") return;
-    const v = $("uid").value.trim();
+    if (op === "block" && PICKS.size) { hidePicks(btn); return; }
+    if (PICKS.size > 1) { toast("Tick one app to unhide, or tap ✕ on its row", "bad"); return; }
+    const v = PICKS.size ? [...PICKS][0] : $("uid").value.trim();
     if (!v) { toast("Enter a package name, e.g. com.bank.app", "bad"); return; }
     if (!UID_TARGET_RE.test(v)) { toast("Letters, digits, dots, underscores, and * for a pattern", "bad"); return; }
     if (op === "unblock" && !(await confirmAction(
@@ -206,6 +208,7 @@
       toast("Failed: " + (r.stderr || "error"), "bad");
     }
     done();
+    if (op === "unblock" && r.errno === 0) { PICKS.clear(); paintPicks(); }
     if (r.errno === 0 && op === "block" && v.indexOf("*") < 0) {
       offerRestart(justHidden(r.stdout).filter(function (p) { return p === v; }));
     }
@@ -487,13 +490,32 @@
   function sortPkgs() {
     _pkgs.sort(function (a, b) { return (LABELS[a.name] || a.name).localeCompare(LABELS[b.name] || b.name); });
   }
+  // Apps ticked in the list, hidden together in one go.
+  const PICKS = new Set();
+  function paintPicks() {
+    const n = PICKS.size, label = n ? "Hide " + n + " selected" : "Hide from app";
+    $("uidHide").textContent = label;
+    $("uidHide").classList.toggle("primary", n > 0);
+    const b = $("pkgGo");
+    if (b) { b.textContent = label; b.hidden = !n; }
+  }
+  async function hidePicks(btn) {
+    pkgHide();
+    const saved = await hideAll([...PICKS], btn);
+    saved.forEach(function (p) { PICKS.delete(p); });
+    if (!PICKS.size) $("uid").value = "";
+    paintPicks();
+  }
   // The list is drawn a part at a time: a phone can have hundreds of apps.
   const PKG_STEP = 40;
   let _pkgRest = [], _pkgT = 0;
   function pkgRow(p) {
-    return '<div class="opt" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+    const on = PICKS.has(p.name);
+    return '<div class="opt' + (on ? " on" : "") + '" role="option" aria-selected="' + on + '" data-nm="' + esc(p.name) + '" data-act-down="pkgPick">' +
+           '<span class="uscb">' + (on ? "✓" : "") + "</span>" +
            appIcon(p.name) + '<span class="pn">' + appName(p.name) + '</span>' +
-           (isNewApp(p) ? '<span class="pnew">New</span>' : '') +
+           (HIDE_NAMES && HIDE_NAMES.has(p.name) ? '<span class="pnew">Hidden</span>'
+             : isNewApp(p) ? '<span class="pnew">New</span>' : '') +
            '<span class="pu">uid ' + esc(p.uid) + '</span></div>';
   }
   function pkgMore() {
@@ -502,7 +524,8 @@
     const t = document.createElement("div");
     t.innerHTML = _pkgRest.splice(0, PKG_STEP).map(pkgRow).join("");
     watchIcons(t);
-    d.append(...t.childNodes);
+    const foot = $("pkgGo");
+    [...t.childNodes].forEach(function (n) { d.insertBefore(n, foot); });
   }
   $("pkgdd").addEventListener("scroll", function () {
     if (this.scrollTop + this.clientHeight * 2 >= this.scrollHeight) pkgMore();
@@ -520,17 +543,27 @@
       : _pkgs;
     // Shown once is seen: the marks stay for this visit and are gone the next time.
     if (!q) saveSeenApps();
-    const fresh = matches.filter(function (p) { return isNewApp(p); });
     if (!matches.length) { d.innerHTML = '<div class="none">No matching installed app</div>'; d.classList.add("show"); return; }
     const head = '<div class="pkghead">' + matches.length + ' app' + (matches.length > 1 ? 's' : '') +
                  (q ? ' match' : '') + ' · type to filter</div>';
-    d.innerHTML = head;
-    _pkgRest = fresh.concat(matches.filter(function (p) { return !isNewApp(p); }));
+    d.innerHTML = head + '<button type="button" class="act primary pkggo" id="pkgGo" data-act-down="pkgGo" hidden></button>';
+    const first = function (p) { return PICKS.has(p.name) ? 0 : isNewApp(p) ? 1 : 2; };
+    _pkgRest = [0, 1, 2].flatMap(function (k) { return matches.filter(function (p) { return first(p) === k; }); });
     pkgMore();
+    paintPicks();
     d.scrollTop = 0;
     d.classList.add("show");
   }
-  function pkgPick(el) { $("uid").value = el.getAttribute("data-nm"); pkgHide(); }
+  function pkgPick(el, ev) {
+    // Keeps the field focused, so the list stays open for the next tick.
+    if (ev) ev.preventDefault();
+    const p = el.getAttribute("data-nm"), on = !PICKS.has(p);
+    if (on) PICKS.add(p); else PICKS.delete(p);
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-selected", on ? "true" : "false");
+    el.querySelector(".uscb").textContent = on ? "✓" : "";
+    paintPicks();
+  }
   function pkgKey(e) {
     const d = $("pkgdd"); if (!d.classList.contains("show")) return;
     if (_pkgT && /^(Arrow(Down|Up)|Enter)$/.test(e.key)) pkgFilter();
@@ -741,6 +774,30 @@
         `</div>`;
     });
   }
+  // One command for all of them. `export`, not a VAR=val prefix: a prefix applies only to the
+  // first command of a ";"-separated list, so the others would run without NM_BIN.
+  async function blockAll(pkgs) {
+    const b = await bin();
+    return exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
+      pkgs.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
+  }
+  // Hides them in one run, so there is one restart question at the end. Returns the ones saved.
+  async function hideAll(pkgs, btn) {
+    const list = pkgs.filter(function (p) { return PKG_RE.test(p); });
+    if (!list.length) return [];
+    const done = busy(btn, "Hiding...");
+    markDirty();
+    const r = await blockAll(list);
+    const mine = function (p) { return list.indexOf(p) >= 0; };
+    const hid = justHidden(r.stdout).filter(mine), saved = justHidden(r.stdout, true).filter(mine);
+    done();
+    await Promise.all([refreshBlocked(), refreshKsuSource()]);
+    const failed = list.length - saved.length, why = failed ? (r.stderr || "").trim() : "";
+    toast((failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden") +
+          (why ? "\n" + why : ""), failed ? "bad" : "ok");
+    offerRestart(hid);
+    return saved;
+  }
   async function ksuAddGap(btn) {
     const gap = ksuGap();
     if (!gap.length) { paintKsuGap(); return; }
@@ -750,20 +807,7 @@
       "your module changes don't apply inside them." +
       (gap.length > 1 ? "\n\n" + gap.join("\n") : ""),
       gap.length === 1 ? "Hide" : "Hide all " + gap.length, "ok"))) return;
-    const done = busy(btn, "Hiding...");
-    markDirty();
-    const b = await bin();
-    const r = await exec(`export NM_BIN=${shq(b.replace(/nomount$/, "nm"))}; ` +
-      gap.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
-    const inGap = function (p) { return gap.indexOf(p) >= 0; };
-    const hid = justHidden(r.stdout).filter(inGap);
-    const saved = justHidden(r.stdout, true).filter(inGap);
-    done();
-    await Promise.all([refreshBlocked(), refreshKsuSource()]);
-    const failed = gap.length - saved.length;
-    toast(failed ? saved.length + " hidden, " + failed + " failed" : saved.length + " app(s) hidden",
-          failed ? "bad" : "ok");
-    offerRestart(hid);
+    hideAll(gap, btn);
   }
 
   const US = new Map();
@@ -887,12 +931,7 @@
     }
     const done = busy(btn, "Hiding...");
     markDirty();
-    const b = await bin();
-    const nmClient = b.replace(/nomount$/, "nm");
-    // `export`, not a VAR=val prefix: a prefix applies only to the FIRST command of a
-    // ";"-separated list, so picks 2..N ran without NM_BIN set at all.
-    const r = await exec(`export NM_BIN=${shq(nmClient)}; ` +
-               picks.map(function (p) { return `${shq(b)} uid block ${shq(p)}`; }).join("; "));
+    const r = await blockAll(picks);
     const listed = await liveHides();
     // Correctness here rests entirely on reading the list back. If THAT failed, every
     // pick counts as failed and the toast says "0 hidden, N failed" -- when the blocks

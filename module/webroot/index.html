@@ -117,9 +117,9 @@
         <input id="uid" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false"
                placeholder="App name or package, or *.duckdetector"
                data-act-input="pkgType" data-act-focus="pkgFilter" data-act-blur="pkgBlur" data-act-key="pkgKey" />
-        <div id="pkgdd" class="pkgdd"></div>
+        <div id="pkgdd" class="pkgdd" role="listbox" aria-multiselectable="true"></div>
       </div>
-      <button class="act" data-act="uidOp" data-arg="block">Hide from app</button>
+      <button class="act" id="uidHide" data-act="uidOp" data-arg="block">Hide from app</button>
       <button class="act" data-act="uidOp" data-arg="unblock">Unhide</button>
     </div>
 
