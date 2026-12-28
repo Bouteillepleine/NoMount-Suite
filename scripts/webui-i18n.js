@@ -290,7 +290,7 @@ const SAMPLES = [
   'Why does My Bank still find root?',
   'It can see 2 module mounts: /system/a, /system/b.',
   'It can see 1 module mount.',
-  'It sees 2 files you keep visible. See Always visible in Hiding.',
+  'It sees 2 files that stay visible to hidden apps. See Always visible in Hiding.',
   'Accepted (2)',
   '2 accepted',
   '· 2 accepted',

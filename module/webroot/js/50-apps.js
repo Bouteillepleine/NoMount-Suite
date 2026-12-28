@@ -462,9 +462,9 @@
       unknown.push("Not measured: whether Umount modules is on for it in your root manager.");
     }
     if (w.public_files > 0) {
-      yes.push(w.public_files === 1 ? "It sees 1 file you keep visible. See Always visible in Hiding."
-        : "It sees " + w.public_files + " files you keep visible. See Always visible in Hiding.");
-    } else if (w.public_files === null) unknown.push("Not measured: the files you keep visible.");
+      yes.push(w.public_files === 1 ? "It sees 1 file that stays visible to hidden apps. See Always visible in Hiding."
+        : "It sees " + w.public_files + " files that stay visible to hidden apps. See Always visible in Hiding.");
+    } else if (w.public_files === null) unknown.push("Not measured: the files that stay visible to hidden apps.");
     if (!yes.length) yes.push("NoMount found nothing it can fix for this app.");
     return yes.concat(unknown, "NoMount does not hide the root manager app, Zygisk, changed properties or an " +
       "unlocked bootloader, and it does not fix Play Integrity.");

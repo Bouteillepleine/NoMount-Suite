@@ -454,11 +454,11 @@
     "Not measured: the mounts it can see.": "未测量：它能看到的挂载。",
     "Not measured: the list of installed apps could not be read. Try again.": "未测量：无法读取已安装应用的列表。请重试。",
     "Not measured: whether it is hidden now.": "未测量：它现在是否已隐藏。",
-    "Not measured: the files you keep visible.": "未测量：你设为始终可见的文件。",
+    "Not measured: the files that stay visible to hidden apps.": "未测量：对已隐藏应用仍然可见的文件。",
     "It is not hidden now. Tap Reload on Status.": "它现在没有隐藏。请在“状态”中点“重新加载”。",
     "Not measured: whether Umount modules is on for it in your root manager.": "未测量：root 管理器中是否对它开启了“卸载模块”。",
     "no answer": "没有应答",
-    "It sees 1 file you keep visible. See Always visible in Hiding.": "它能看到 1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。",
+    "It sees 1 file that stays visible to hidden apps. See Always visible in Hiding.": "它能看到 1 个对已隐藏应用仍然可见的文件。请查看“隐藏”中的“始终可见”。",
     "NoMount found nothing it can fix for this app.": "NoMount 没有发现自己能为此应用解决的问题。",
     "NoMount does not hide the root manager app, Zygisk, changed properties or an unlocked bootloader, and it does not fix Play Integrity.":
       "NoMount 不隐藏 root 管理器应用、Zygisk、被修改的属性或已解锁的 bootloader，也不能修复 Play Integrity。",
@@ -877,7 +877,7 @@
   });
   P(/^Why does (.+) still find root\?$/, "为什么 $1 仍能发现 root？");
   P(/^It can see (\d+) module mounts?(?:: (.+))?\.$/, (m, n, s) => "它能看到 " + n + " 个模块挂载" + (s ? "：" + s : "") + "。");
-  P(/^It sees (\d+) files you keep visible\. See Always visible in Hiding\.$/, "它能看到 $1 个你设为始终可见的文件。请查看“隐藏”中的“始终可见”。");
+  P(/^It sees (\d+) files that stay visible to hidden apps\. See Always visible in Hiding\.$/, "它能看到 $1 个对已隐藏应用仍然可见的文件。请查看“隐藏”中的“始终可见”。");
   P(/^Could not open a browser\. Go to (\S+), then Issues\.$/, "无法打开浏览器。请访问 $1，然后进入 Issues。");
   P(/^\. FinaSU did not call NoMount: its Folk Mount setting is (.+?)\. Set it to Automatic, then reboot\.$/, (m, s) =>
     "。FinaSU 没有调用 NoMount：它的 Folk Mount 设置是" + (s === "not Automatic" ? "其他模式" : "“" + s + "”") + "。请改为“自动”（Automatic），然后重启。");

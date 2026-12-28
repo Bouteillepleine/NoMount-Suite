@@ -863,15 +863,15 @@
     }
     refreshReports();
   }
-  const REPO = "github.com/Bouteillepleine/NoMount-Suite";
+  const NEW_ISSUE = "https://github.com/Bouteillepleine/NoMount-Suite/issues/new?template=bug_report.md";
   async function openIssue(btn) {
     const done = busy(btn, "Opening...");
     // `am` can print an error and still exit 0.
     const r = await exec("export PATH=/system/bin:/system/xbin:/vendor/bin; am start -a android.intent.action.VIEW -d " +
-      shq("https://" + REPO + "/issues/new?template=bug_report.md") + " 2>&1");
+      shq(NEW_ISSUE) + " 2>&1");
     done();
     if (r.errno !== 0 || /^Error/m.test(r.stdout || "")) {
-      toast("Could not open a browser. Go to " + REPO + ", then Issues.", "bad");
+      toast("Could not open a browser. Go to github.com/Bouteillepleine/NoMount-Suite, then Issues.", "bad");
     }
   }
   async function deleteReport(btn, name) {
