@@ -25,6 +25,12 @@ Y=$HERE/.github/workflows/release.yml
 check "release.yml makes the window's text with it" "$(grep -c 'sh scripts/update-notes.sh "$TAG" > /tmp/update-notes.md' "$Y")" 1
 check "  and puts nothing else in changelog-latest.md" \
 	"$(grep -E '(cp|>) .*changelog-latest\.md' "$Y" | xargs)" "cp /tmp/update-notes.md /tmp/mainwt/docs/changelog-latest.md"
+check "every script the publish job runs is in its checkout" "$(awk '/sparse-checkout: \|/ { list = 1; next }
+	list && /sparse-checkout-cone-mode/ { list = 0; job = 1; next }
+	list { have[$1] = 1; next }
+	job && $0 !~ /^ *#/ { while (match($0, /scripts\/[a-z-]+\.(sh|py|js)/)) {
+		f = substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH); if (!(f in have)) print f } }
+	END { if (!job) print "no reduced checkout found" }' "$Y")" ""
 
 echo
 echo "$pass passed, $fail failed"

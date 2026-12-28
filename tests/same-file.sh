@@ -303,6 +303,12 @@ parsed; script metamount.sh
 check "  once" "$(cached)" "$ALL"
 parsed; echo x > "$N/apkstate.list"; cp "$HERE/module/post-fs-data.sh" "$SUITE/"; script post-fs-data.sh
 check "  on Magisk too" "$(cached) $(wc -c < "$N/apkstate.list")" " 0"
+printf '#!/bin/sh\nexit 1\n' > "$R/tmp/bin/rm"; chmod +x "$R/tmp/bin/rm"
+for s in metamount post-fs-data; do
+	echo x > "$N/apkstate.list"; script $s.sh
+	check "  and tries again next boot when that fails ($s)" "$(cat "$N/apkstate.list")" x
+done
+rm "$R/tmp/bin/rm"
 rm "$N/disabled"; parsed; script metamount.sh
 check "  and the boot after that the stock one again" "$(cached)" "Other-16--1 "
 parsed; script uninstall.sh

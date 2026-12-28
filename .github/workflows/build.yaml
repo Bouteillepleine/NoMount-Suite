@@ -851,7 +851,7 @@ jobs:
           path: |
             release/release/00_NoMount-Module-*.zip
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
       - name: Hand the test zip to the smoke job
         if: ${{ !inputs.release }}

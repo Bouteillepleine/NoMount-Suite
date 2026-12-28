@@ -73,8 +73,7 @@ if nm_guard_bump "ksu/apatch metamount path"; then
 elif [ -s "$NMDIR/apkstate.list" ]; then
     # Stock APKs this boot, so Android's parses of the modules' ones go. Emptied, not removed:
     # the next pass then drops the stock ones.
-    rm -rf /data/system/package_cache/*
-    : > "$NMDIR/apkstate.list"
+    rm -rf /data/system/package_cache/* && : > "$NMDIR/apkstate.list"
 fi
 
 # Tell ksud that mounting is finished HERE, as soon as it actually is. Everything below

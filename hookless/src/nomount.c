@@ -4316,8 +4316,8 @@ static noinline int nm_d_revalidate_ref(struct inode *dir, const struct qstr *na
     if (!parent_dir) return 1;
     if (unlikely(nm_wants_real_entry(parent_dir, flags))) {
         if (!injected && !d_is_negative(dentry)) return 1;
-        /* 0 would take the mounts on it away with it. */
-        return d_mountpoint(dentry) ? -EBUSY : 0;
+        /* 0 would take the mounts on it, or inside an added folder, away with it. */
+        return d_mountpoint(dentry) || (injected && d_is_dir(dentry)) ? -EBUSY : 0;
     }
 
     rcu_read_lock();
@@ -7292,6 +7292,7 @@ static unsigned long nm_place_any_ino(dev_t dev, u64 spread)
         c = di->hw;
     c += 1 + (spread & 3);
     di->hw = c;
+    nm_used_add(di->used, c);
     return (unsigned long)c;
 }
 

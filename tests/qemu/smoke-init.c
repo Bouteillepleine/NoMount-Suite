@@ -1614,6 +1614,8 @@ static int cached_open_errno(const char *path, int flags)
  * must read what a missing one does after the same stat(). That is ENOENT for O_RDONLY, which
  * also shows the control was cached; O_DIRECTORY reads EAGAIN for both on 5.15 GKI. Before
  * 5.12 the flag is EINVAL (and openat2 ENOSYS before 5.6) for any name: nothing to tell. */
+static int ovl_eagain;	/* 5.10 answers an app EAGAIN for any name on overlayfs, rules or not */
+
 static int cached_open_check(const char *check_name, const char *hidden, const char *missing)
 {
 	static const int fl[] = { O_RDONLY, O_WRONLY, O_RDONLY | O_DIRECTORY };
@@ -1627,7 +1629,8 @@ static int cached_open_check(const char *check_name, const char *hidden, const c
 	for (i = 0; i < 3; i++) {
 		int a = cached_open_errno(hidden, fl[i]), b = cached_open_errno(missing, fl[i]);
 
-		ok &= a == b && (i || b == ENOENT || b == EINVAL || b == ENOSYS);
+		ok &= a == b && (i || b == ENOENT || b == EINVAL || b == ENOSYS ||
+				 (ovl_eagain && b == EAGAIN && !strncmp(missing, "/o/", 3)));
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", a, b);
 	}
 	say("%s %s errno hidden/missing for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
@@ -1694,7 +1697,8 @@ static int cached_open_same(const char *check_name, const char *a, const char *b
 	for (i = 0; i < 3; i++) {
 		int x = cached_open_errno(a, fl[i]), y = cached_open_errno(b, fl[i]);
 
-		ok &= x == y && (i || x == 0 || x == EINVAL || x == ENOSYS);
+		ok &= x == y && (i || x == 0 || x == EINVAL || x == ENOSYS ||
+				 (ovl_eagain && x == EAGAIN && !strncmp(b, "/o/", 3)));
 		o += snprintf(got + o, sizeof(got) - o, " %d/%d", x, y);
 	}
 	say("%s %s errno whited-out/stock for RDONLY WRONLY DIRECTORY:%s", ok ? "ok" : "bad", check_name, got);
@@ -1839,6 +1843,13 @@ static int cleared_cached_bad(void)
 	       !cached_open_same("cached_after_clear", "/v/etc/wo/d.conf", "/v/etc/a.conf");
 }
 
+static int ovl_stock_eagain(void)
+{
+	struct stat s;
+
+	return !stat("/o/stock.bin", &s) && cached_open_errno("/o/stock.bin", O_RDONLY) == EAGAIN;
+}
+
 static void overlay_checks(int builtin)
 {
 	int rc, h, s1, s2, x1, x2;
@@ -1847,6 +1858,7 @@ static void overlay_checks(int builtin)
 		check("ovl_hidden_first", 0, "mount overlay on /o: %s", strerror(errno));
 		return;
 	}
+	ovl_eagain = as_uid(10200, ovl_stock_eagain) == 1;
 	if (setxattr("/m/o/Mod.apk", "user.smoke", "1", 1, 0) || setxattr("/m/o/repl.bin", "user.smoke", "1", 1, 0))
 		say("NMSMOKE INFO setxattr user.smoke: %s", strerror(errno));
 	rc = nm("block", "10123", NULL);
@@ -2532,6 +2544,51 @@ static void dir_number_check(void)
 	nm("del", "/v/fw/two/x", NULL);
 }
 
+static struct { unsigned long ino; char at[64]; } seen_ino[1024];
+static int seen_n, seen_dup;
+
+static int twice_walk(const char *path, const struct stat *st, int flag, struct FTW *f)
+{
+	int i;
+
+	(void)flag;
+	(void)f;
+	for (i = 0; i < seen_n; i++)
+		if (seen_ino[i].ino == st->st_ino) {
+			if (!seen_dup++)
+				say("NMSMOKE INFO %s and %s are both %lu", seen_ino[i].at, path, (unsigned long)st->st_ino);
+			return 0;
+		}
+	if (seen_n < (int)(sizeof(seen_ino) / sizeof(seen_ino[0]))) {
+		seen_ino[seen_n].ino = st->st_ino;
+		snprintf(seen_ino[seen_n++].at, sizeof(seen_ino[0].at), "%s", path);
+	}
+	return 0;
+}
+
+/* Files added to an empty folder are numbered above the partition, folders beside their
+ * neighbour: never the same number. */
+static void numbers_apart_check(void)
+{
+	char p[64];
+	int i, rc = 0;
+
+	for (i = 0; i < 6; i++) {
+		snprintf(p, sizeof(p), "/x/void/f%d", i);
+		rc |= nm("add", p, "/m/v/inner.txt");
+	}
+	for (i = 0; i < 24; i++) {
+		snprintf(p, sizeof(p), "/x/last/d%d/x", i);
+		rc |= nm("add", p, "/m/v/inner.txt");
+	}
+	rc |= nftw("/x", twice_walk, 16, FTW_PHYS | FTW_MOUNT);
+	check("numbers_apart", !rc && seen_n > 54 && seen_n < 1024 && !seen_dup, "rc %d, %d names, %d share a number", rc, seen_n, seen_dup);
+	for (i = 0; i < 30; i++) {
+		snprintf(p, sizeof(p), i < 6 ? "/x/void/f%d" : "/x/last/d%d/x", i < 6 ? i : i - 6);
+		nm("del", p, NULL);
+	}
+}
+
 static int put_file(const char *path, const char *text)
 {
 	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
@@ -2559,7 +2616,8 @@ static void app_file_checks(void)
 	for (i = 0; i < 3 && !rc; i++) {
 		mkdir(dirs[i], 0755);
 		snprintf(p, sizeof(p), "%s/base.apk", dirs[i]);
-		rc = put_file(p, "stock\n") | nm("add", p, "/m/v/etc/warm.conf");
+		rc = put_file(p, "stock\n");
+		rc |= nm("add", p, "/m/v/etc/warm.conf");
 		got = slurp(p, buf, sizeof(buf));
 		if (!same(buf, got, "warm\n"))
 			rc = -EIO;
@@ -2569,11 +2627,13 @@ static void app_file_checks(void)
 		return;
 
 	/* As installd does it: the folder is renamed, then emptied. */
-	rc = rename("/w/del", "/w/del2") | unlink("/w/del2/base.apk");
+	rc = rename("/w/del", "/w/del2");
+	rc |= unlink("/w/del2/base.apk");
 	rc |= rmdir("/w/del2");
 	check("app_file_deleted", !rc, "%s", strerror(errno));
 
-	rc = put_file("/w/tmp/new.apk", "update\n") | rename("/w/tmp/new.apk", "/w/over/base.apk");
+	rc = put_file("/w/tmp/new.apk", "update\n");
+	rc |= rename("/w/tmp/new.apk", "/w/over/base.apk");
 	check("app_file_replaced", !rc, "%s", strerror(errno));
 
 	e_link = link("/w/keep/base.apk", "/w/tmp/link.apk") ? errno : 0;
@@ -2586,6 +2646,16 @@ static void app_file_checks(void)
 	e_move = rename("/w/tmp/x", "/w/keep/base.apk") ? errno : 0;
 	rc |= umount("/w/keep/base.apk");
 	check("app_file_mounted", !rc && e_move == EBUSY, "rc %d, move: %s", rc, strerror(e_move));
+
+	/* So does one inside an added folder. */
+	mkdir("/w/tmp/dir", 0755);
+	rc = nm("add", "/w/keep/made/f", "/m/v/etc/warm.conf");
+	rc |= mount("/m/v/etc/cold.conf", "/w/keep/made/f", NULL, MS_BIND, NULL);
+	e_link = g_rename_onto("/w/tmp/dir", "/w/keep/made", 1 /* RENAME_NOREPLACE */) ? errno : 0;
+	e_move = rename("/w/tmp/dir", "/w/keep/made") ? errno : 0;
+	rc |= umount("/w/keep/made/f");
+	check("app_folder_mounted", !rc && e_link && e_move, "rc %d, no-replace: %s, move: %s", rc, strerror(e_link),
+	      strerror(e_move));
 
 	nm("clear", NULL, NULL);
 	sync();
@@ -2662,6 +2732,7 @@ int main(void)
 	seek_end_check("/v/etc", "seek_end_erofs");
 	list_shape_checks();
 	dir_number_check();
+	numbers_apart_check();
 	inotify_added_check();
 	hidden_checks(builtin);
 	if (!builtin)
