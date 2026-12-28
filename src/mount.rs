@@ -429,6 +429,17 @@ fn links_out(plan: &[PlanEntry]) -> Vec<&PlanEntry> {
     out
 }
 
+/// The targets a mount pass would find no file for. In its order, a link is good once the file
+/// it names is.
+fn unservable(plan: &[PlanEntry]) -> HashSet<&Path> {
+    let (mut good, mut dead) = (HashSet::new(), HashSet::new());
+    for e in apply_order(plan).into_iter().filter(|e| e.kind == PlanKind::Inject) {
+        let ok = source_resolves(e) || link_out(e).is_some_and(|at| good.contains(at.as_path()));
+        if ok { &mut good } else { &mut dead }.insert(e.target.as_path());
+    }
+    dead
+}
+
 /// A link that led nowhere when the plan was made may lead to a folder by now.
 fn link_refused(e: &PlanEntry) -> bool {
     let why = match e.kind {
@@ -1344,13 +1355,10 @@ pub fn run_plan(json: bool) -> Result<()> {
         PlanKind::Whiteout => "whiteout",
         PlanKind::Bind => "bind",
     };
-    let targets: HashSet<&Path> = plan.iter().map(|e| e.target.as_path()).collect();
-    let dead = |e: &PlanEntry| {
-        !source_resolves(e) && !link_out(e).is_some_and(|at| targets.contains(at.as_path()))
-    };
+    let dead = unservable(&plan);
     // (note for text, the same as a word for JSON)
     let note_of = |e: &PlanEntry| {
-        if dead(e) {
+        if dead.contains(e.target.as_path()) {
             ("  << UNSERVABLE: source does not resolve, no rule will be created", "unservable")
         } else if e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target) {
             ("  << applied, but the parent's size/nlink still count it (multi-block erofs)", "hole")
@@ -1359,7 +1367,6 @@ pub fn run_plan(json: bool) -> Result<()> {
         }
     };
     let binds = plan.iter().filter(|e| e.kind == PlanKind::Bind).count();
-    let dead = plan.iter().filter(|e| dead(e)).count();
     let declined = plan.iter()
         .filter(|e| e.kind == PlanKind::Whiteout && whiteout_leaves_hole(&e.target))
         .count();
@@ -1399,7 +1406,7 @@ pub fn run_plan(json: bool) -> Result<()> {
             ])).collect())),
             ("skipped_modules", J::Arr(skipped_ids.iter().map(|s| J::s(s.as_str())).collect())),
             ("binds", n(binds)),
-            ("unservable", n(dead)),
+            ("unservable", n(dead.len())),
             ("holes", n(declined)),
         ]);
         println!("{}", doc.render());
@@ -1429,7 +1436,7 @@ pub fn run_plan(json: bool) -> Result<()> {
         );
     }
     let mut extra = String::new();
-    if dead > 0 { extra.push_str(&format!(", {dead} unservable")); }
+    if !dead.is_empty() { extra.push_str(&format!(", {} unservable", dead.len())); }
     if declined > 0 { extra.push_str(&format!(", {declined} whiteout(s) leaving a measurable hole")); }
     if !refused.is_empty() {
         extra.push_str(&format!(", {} refused", refused.len()));
@@ -2420,6 +2427,46 @@ mod tests {
                 "/nowhere/c/x",
                 "/nowhere/c/y",
                 "/nowhere/hidden",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_is_servable_only_when_it_ends_at_a_file() {
+        let d = tempfile::tempdir().unwrap();
+        let link = |target: &str, to: &str| {
+            let source = d.path().join(target.replace('/', "_"));
+            std::os::unix::fs::symlink(to, &source).unwrap();
+            entry("m", target, source.to_str().unwrap())
+        };
+        let real = d.path().join("real");
+        std::fs::write(&real, "x").unwrap();
+        let mut plan = vec![
+            link("/nowhere/a", "/nowhere/b"),
+            link("/nowhere/b", "/nowhere/c"),
+            entry("m", "/nowhere/c", real.to_str().unwrap()),
+            link("/nowhere/ring1", "/nowhere/ring2"),
+            link("/nowhere/ring2", "/nowhere/ring1"),
+            link("/nowhere/self", "/nowhere/self"),
+            link("/nowhere/to_dead", "/nowhere/dead"),
+            link("/nowhere/dead", "/nowhere/gone"),
+            link("/nowhere/to_hidden", "/nowhere/hidden"),
+            entry("m", "/nowhere/hidden", "/data/adb/modules/m/hidden"),
+            entry("m", "/my_x/bound", "/data/adb/modules/m/bound"),
+        ];
+        plan[9].kind = PlanKind::Whiteout;
+        plan[10].kind = PlanKind::Bind;
+        let mut dead: Vec<_> = unservable(&plan).into_iter().map(|t| t.to_str().unwrap()).collect();
+        dead.sort();
+        assert_eq!(
+            dead,
+            [
+                "/nowhere/dead",
+                "/nowhere/ring1",
+                "/nowhere/ring2",
+                "/nowhere/self",
+                "/nowhere/to_dead",
+                "/nowhere/to_hidden",
             ]
         );
     }
