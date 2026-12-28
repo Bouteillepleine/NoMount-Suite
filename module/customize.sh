@@ -107,7 +107,8 @@ if [ ! -d "$MODPATH/bin/${_abi}" ]; then
     ui_print "! boot, silently. NoMount is arm64-v8a only."
     ui_print "*********************************************************"
 fi
-# FinaSU leaves NoMount to an installed module that has bin/nm.
+# FinaSU leaves NoMount to an installed module that has bin/nm. Taken away below, and by the
+# boot, on a kernel where our engine cannot run.
 [ -f "$_nm" ] && ln -sf "${_abi}/nm" "$MODPATH/bin/nm"
 NM_LKM_SAY=ui_print
 NM_LKM_NM="$_nm"
@@ -150,6 +151,8 @@ unset _k
 _eng=0
 _lrc=1
 _denied=0
+# 1 when the next boot loads the engine, 2 when it tries: nothing is wrong, so no "!" box.
+_later=0
 # No live insmod from recovery (wrong kernel), while the Suite is parked, or under the
 # manager app's seccomp filter, which blocks init_module and finit_module; boot loads it.
 _lskip=""
@@ -256,6 +259,33 @@ if [ -x "$_nm" ]; then
         _nmerrno=$(printf '%s' "$_nmerr" | sed -n 's/.*(errno \([0-9]*\)).*/\1/p' | head -n 1)
         case "$_nmerrno" in 1|13) _denied=1 ;; esac
 
+        # Nothing was tried now, so say what the boot will find: a module for this kernel, or
+        # none. The recovery kernel may be another one, so from there it stays open.
+        case "$_lskip" in
+            disabled|filtered|nowrite)
+                command -v nm_lkm_fits >/dev/null 2>&1 && ! nm_lkm_fits "$MODPATH/lkm" && _lskip=nomatch ;;
+        esac
+        if [ "$_denied" = 0 ] && { [ "$_lskip" = nomatch ] || { [ -z "$_lskip" ] && [ -n "${NM_LKM_NOMATCH:-}" ]; }; }; then
+            rm -f "$MODPATH/bin/nm"
+        fi
+        case "$_denied$_bundled:$_lskip" in
+            0?:filtered|01:recovery) _later=1 ;;
+        esac
+    fi
+    if [ "$_later" = 1 ]; then
+        _kmi=$(nm_lkm_kmi)
+        if [ "$_lskip" = recovery ]; then
+            _later=2
+            ui_print "- Engine: tried at the next normal boot, not in recovery."
+        elif [ -f "$MODPATH/lkm/nomount-$_kmi.ko" ]; then
+            ui_print "- Engine: this zip has the module for your kernel ($_kmi)."
+            ui_print "  It loads at the next boot."
+        else
+            _later=2
+            ui_print "- Engine: the next boot tries to load a module on this kernel."
+        fi
+        unset _kmi
+    elif [ "$_eng" != 1 ]; then
         ui_print "*********************************************************"
         if [ "$_denied" = 1 ]; then
             ui_print "! The netlink socket was DENIED, not missing - this kernel"
@@ -266,20 +296,11 @@ if [ -x "$_nm" ]; then
             ui_print "! The Suite is parked (/data/adb/nomount/disabled), so the"
             ui_print "! engine module was NOT loaded now. Clear the flag, then"
             ui_print "! reboot: the boot loads it, with the bootloop guard armed."
-        elif [ "$_lskip" = recovery ] && [ "$_bundled" = 1 ]; then
-            ui_print "! Installed from recovery: the engine module loads at the"
-            ui_print "! next normal boot, not into the recovery kernel."
         elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
             ui_print "! /data/adb/nomount cannot be written (storage full?), so the"
             ui_print "! engine module was NOT tried now. The kernel is not"
             ui_print "! implicated."
-        elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
-            ui_print "! This installer runs under the manager app's seccomp"
-            ui_print "! filter, which blocks loading a kernel module, so the"
-            ui_print "! engine module was NOT loaded now. The next boot loads"
-            ui_print "! it, with the bootloop guard armed. The kernel is not"
-            ui_print "! implicated."
-        elif [ "$_bundled" = 0 ]; then
+        elif [ "$_bundled" = 0 ] && [ "${NM_LKM_NOMATCH:-}" != builtin ]; then
             ui_print "! This --lite build bundles NO engine module, for a kernel"
             ui_print "! that already has NoMount built in. Nothing here can load"
             ui_print "! one, so this says nothing about whether your kernel is"
@@ -394,6 +415,7 @@ set_perm "$NMDIR/absorb-skip.txt" 0 0 0600 u:object_r:adb_data_file:s0
 # allows. A clean boot clears both.
 echo 1 > "$NMDIR/bootcount"
 : > "$NMDIR/probation"
+rm -f "$NMDIR/guard.done"
 set_perm "$NMDIR/bootcount" 0 0 0600 u:object_r:adb_data_file:s0
 set_perm "$NMDIR/probation" 0 0 0600 u:object_r:adb_data_file:s0
 
@@ -415,7 +437,6 @@ if command -v ksud >/dev/null 2>&1; then
     ksud module metamodule >/dev/null 2>&1
     _mmrc=$?
     [ "$_mmrc" = 2 ] && grep -q metamount.sh "$(command -v ksud)" 2>/dev/null && _mmrc=0
-rm -f "$NMDIR/guard.done"
 elif [ -n "${APATCH:-}" ] || command -v apd >/dev/null 2>&1; then
     # The same string test as ksud's fallback above: a manager that can call metamount.sh names it.
     _apd=$(command -v apd 2>/dev/null)
@@ -439,13 +460,25 @@ elif [ "$_mmrc" = 3 ]; then
     ui_print "*********************************************************"
 fi
 
+# On two of FinaSU's own mount settings it never calls NoMount.
+_do=reboot
+_folk=$(sh -c '. "$1/lib.sh"; m=$(nm_folk_mode); [ "$m" = nomount ] || nm_folk_name "$m"' sh "$MODPATH" 2>/dev/null)
+if [ -n "$_folk" ]; then
+    _do="set Folk Mount to Automatic in FinaSU, then reboot"
+    ui_print "*********************************************************"
+    ui_print "! FinaSU will not call NoMount: Folk Mount is set to"
+    ui_print "! $_folk. Set it to Automatic."
+    ui_print "*********************************************************"
+fi
+unset _folk
+
 if [ "$_eng" = 1 ] && [ ! -e "$NMDIR/disabled" ]; then
     ui_print "- Modules under /data/adb/modules are injected mountlessly at boot."
     if [ -f /data/adb/modules/meta-nomount/module.prop ] && [ ! -e /data/adb/modules/meta-nomount/disable ]; then
-        ui_print "- next step: reboot. The new version takes over then; until then the"
+        ui_print "- next step: $_do. The new version takes over then; until then the"
         ui_print "  current one keeps serving."
     else
-        ui_print "- next step: reboot. Nothing is served until you do."
+        ui_print "- next step: $_do. Nothing is served until you do."
     fi
 elif [ ! -d "$MODPATH/bin/${_abi}" ]; then
     ui_print "- next step: none - this zip is arm64-v8a only and this device is ${_abi}."
@@ -456,34 +489,44 @@ elif [ ! -x "$_nm" ]; then
 elif [ "$_denied" = 1 ]; then
     ui_print "- next step: clear the SELinux denial above, then reinstall. Reflashing"
     ui_print "  the kernel is the wrong move - the socket was refused, not absent."
-elif [ "$_eng" != 1 ] && [ "$_lskip" = disabled ]; then
+elif [ "$_later" != 0 ] && [ ! -e "$NMDIR/disabled" ]; then
+    if [ "$_later" = 1 ]; then ui_print "- next step: $_do."
+    else ui_print "- next step: $_do, then open the WebUI: it says whether the engine loaded."; fi
+elif [ "$_later" != 0 ] || [ "$_lskip" = disabled ]; then
     ui_print "- next step: clear the disable flag (see above), then reboot."
 elif [ "$_eng" != 1 ] && [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
     ui_print "- next step: free some storage, then reboot. The boot tries the engine module."
-elif [ "$_eng" != 1 ] && [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
-    ui_print "- next step: reboot. The boot loads the engine module outside the"
-    ui_print "  manager's seccomp filter."
 elif [ "$_eng" != 1 ] && [ "$_booted" != "1" ]; then
     ui_print "- Installed from recovery, where the engine cannot answer."
     ui_print "- next step: reboot, then open the WebUI - it says whether your kernel has it."
-elif [ "$_eng" != 1 ] && [ "$_bundled" = 0 ]; then
+elif [ "$_eng" != 1 ] && [ "$_bundled" = 0 ] && [ "${NM_LKM_NOMATCH:-}" != builtin ]; then
     ui_print "- next step: flash the release zip - this --lite build carries no"
     ui_print "  engine module - or a kernel built with CONFIG_NOMOUNT."
     ui_print "  OnePlus prebuilts: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases"
     ui_print "  Until you do, this module is installed and doing nothing."
 elif [ "$_eng" != 1 ]; then
-    ui_print "- next step: flash a kernel built with CONFIG_NOMOUNT, then reboot."
+    case "${NM_LKM_NOMATCH:-}" in
+        builtin) ui_print "- next step: use a kernel without the other NoMount, then reboot." ;;
+        generation) ui_print "- next step: update the Suite, or flash a kernel built with CONFIG_NOMOUNT." ;;
+        *) ui_print "- next step: flash a kernel built with CONFIG_NOMOUNT, then reboot." ;;
+    esac
     ui_print "  OnePlus prebuilts: github.com/Bouteillepleine/OnePlus-BakaSu_NMS/releases"
     ui_print "  Until you do, this module is installed and doing nothing."
 else
     ui_print "- next step: clear the disable flag (see above), then reboot."
 fi
 
+# True because of the probation above: one failed boot parks it.
+if { [ "$_eng" = 1 ] || [ "$_later" != 0 ]; } && [ ! -e "$NMDIR/disabled" ] && [ -s "$NMDIR/bootcount" ]; then
+    ui_print "- If the phone does not start, restart it: NoMount is then off until you turn it"
+    ui_print "  back on."
+fi
+
 # The manager prints "Module installed successfully!" after this, which is true of
 # the files and says nothing about the engine. A reader who sees that under a green
 # "Flash success" reasonably concludes NoMount is working. Make the real state the
 # last thing we print, so the two cannot be read as agreeing.
-if [ "$_eng" != 1 ]; then
+if [ "$_eng" != 1 ] && [ "$_later" = 0 ]; then
     ui_print "*********************************************************"
     if [ "$_denied" = 1 ]; then
         ui_print "! INSTALLED BUT INACTIVE - the engine could not be reached."
@@ -497,9 +540,6 @@ if [ "$_eng" != 1 ]; then
     elif [ "$_lskip" = nowrite ] && [ "$_bundled" = 1 ]; then
         ui_print "! INSTALLED - the engine module was not tried: /data could"
         ui_print "! not be written. See the next step above."
-    elif [ "$_lskip" = filtered ] && [ "$_bundled" = 1 ]; then
-        ui_print "! INSTALLED - the engine module loads at the next boot,"
-        ui_print "! not now: the manager's seccomp filter blocks it here."
     else
         ui_print "! INSTALLED BUT INACTIVE - nothing will be injected on"
         ui_print "! this kernel. See the next step above."
@@ -507,4 +547,4 @@ if [ "$_eng" != 1 ]; then
     ui_print "! Any success line below refers to the files, not the engine."
     ui_print "*********************************************************"
 fi
-unset _booted _eng _lrc _bundled _denied _nmerr _nmerrno _lskip
+unset _booted _eng _lrc _bundled _denied _nmerr _nmerrno _lskip _later _do
