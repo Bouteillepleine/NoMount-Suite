@@ -377,6 +377,10 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] && [ "$_hook
         fi
         # --late counts a bind it does not see as gone, so not before the unlock.
         if [ "$_unlocked" = 1 ]; then _late_absorb late --late; else _late_absorb late; fi
+        # HMA may not have been up for the first one.
+        if _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.cache"; then
+            nm_conceal_sync "late"
+        fi
         _late_reset
         # After the foreground's card, so this one, from the late reload's answer, is the one
         # left standing.
@@ -533,6 +537,12 @@ if [ -x "$BIN" ] && [ ! -e "$NMDIR/disabled" ] && [ "$_armed" = 1 ] \
             nm_watch "$MODDIR/uidwatch.sh" /data/adb/ksu wDMmynd "KernelSU-DenyList" \
                 && _watchers="$_watchers $NM_WATCH_PID=KernelSU-DenyList"
         fi
+        # HMA's folder ends in random letters. No folder, no HMA.
+        for _hma in /data/misc/hide_my_applist*; do
+            [ -d "$_hma" ] || continue
+            nm_watch "$MODDIR/uidwatch.sh" "$_hma" wy "HMA-settings" \
+                && _watchers="$_watchers $NM_WATCH_PID=HMA-settings"
+        done
     fi
     # Lets the WebUI have a check run OUTSIDE its own context. Its exec inherits the
     # manager app's seccomp filter, which denies setgroups, so four device checks cannot

@@ -1,6 +1,7 @@
 mod absorb;
 mod accept;
 mod audit;
+mod autoconceal;
 mod bind;
 mod check;
 mod blocklist;
@@ -42,6 +43,7 @@ fn main() -> Result<()> {
     // service.sh syncs the cloak itself, and logs it, right after its `uid apply`.
     let resync_ghost = cli::changes_ghost_inputs(&cli.command)
         && std::env::var_os("NM_NO_GHOST_RESYNC").is_none();
+    let ask_again = resync_ghost && cli::hides_from_more_apps(&cli.command);
     if cli::serves_injections(&cli.command) && mount::guard_tripped() {
         eprintln!("Error: {}", guard::refusal_now());
         std::process::exit(guard::PARKED_EXIT);
@@ -137,6 +139,9 @@ fn main() -> Result<()> {
     };
     if resync_ghost {
         ghost::sync_quietly(&nm::Nm::new());
+    }
+    if ask_again {
+        autoconceal::request();
     }
     // Already reported line by line; a partial pass is its own exit code, not an error dump.
     if r.as_ref().is_err_and(|e| e.is::<mount::PartialPass>()) {

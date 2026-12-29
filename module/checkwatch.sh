@@ -8,7 +8,7 @@
 # a clean report with "not fully measured (4 checks)", one SIGSYS tombstone per probe.
 # The WebUI now asks here instead, and reads the report this writes.
 case "$3" in
-    check) ;;
+    check|conceal) ;;
     *) exit 0 ;;
 esac
 # 'x' alone means the watch itself went away, not that anything was written.
@@ -18,6 +18,16 @@ MODDIR=/data/adb/modules/meta-nomount
 NMLOG_TAG=checkwatch
 # shellcheck source=module/lib.sh
 . "$MODDIR/lib.sh" 2>/dev/null || exit 1
+
+# A changed hide list (`nomount uid ...`), for the same reason as a check.
+if [ "$3" = conceal ]; then
+    [ -e "$NMDIR/request/conceal" ] || exit 0
+    rm -f "$NMDIR/request/conceal"
+    [ -e "$NMDIR/disabled" ] && exit 0
+    nm_set_bin
+    nm_conceal_later "after a hide list change"
+    exit 0
+fi
 
 REQ="$NMDIR/request/check"
 [ -e "$REQ" ] || exit 0

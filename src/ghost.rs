@@ -25,6 +25,8 @@ pub struct Summary {
     /// alone rather than replaced with a set we could not build. Stale, still hiding.
     pub extra_unreadable: bool,
     pub conceal_unreadable: bool,
+    /// Apps found hidden from a hide-listed one that the kernel's list has no room for.
+    pub auto_left_out: usize,
     /// Entries the kernel should no longer hold, and still may.
     pub stale_left: bool,
     /// ghostpaths entries whose name an app still reads in a listing of the folder.
@@ -39,11 +41,21 @@ impl Summary {
     fn warning(&self) -> Option<String> {
         const STALE: &str = "the kernel would not take a table update, so it may still hold old \
                              entries - the next sync tries again";
-        match (self.stale_left, self.main_warning()) {
-            (true, Some(w)) => Some(format!("{w}; {STALE}")),
-            (true, None) => Some(format!("\u{26a0} ghost cloak: {STALE}")),
-            (false, w) => w,
+        let mut w = self.main_warning();
+        let mut add = |s: &str| {
+            w = Some(w.take().map_or(format!("\u{26a0} ghost cloak: {s}"), |w| format!("{w}; {s}")));
+        };
+        if self.auto_left_out > 0 {
+            add(&format!(
+                "the kernel's list is full ({GH_MAX_UIDS}), so {} app(s) hidden from a hide-listed \
+                 app can still be seen running",
+                self.auto_left_out
+            ));
         }
+        if self.stale_left {
+            add(STALE);
+        }
+        w
     }
 
     fn main_warning(&self) -> Option<String> {
@@ -459,7 +471,8 @@ pub fn stale_conceal_entries(entries: &[String], installed: &[(String, u32)]) ->
 /// every secondary profile and in its sandbox.
 /// `None` means the conceal set could not be resolved -- either the list itself was
 /// unreadable or the package map was. An empty `Some` is a real "nothing to conceal".
-fn conceal_uids() -> Option<Vec<u32>> {
+/// `auto` goes last and only as far as the kernel has room; the count is what did not fit.
+fn conceal_uids(auto: &[u32]) -> Option<(Vec<u32>, usize)> {
     let entries = conceal_entries()?;
     // The manager is in no list and cannot usefully be in one: a repackaged manager is
     // rebuilt under a NEW random package name every time, so a name-keyed table goes
@@ -470,39 +483,54 @@ fn conceal_uids() -> Option<Vec<u32>> {
     // Only an app appid: KernelSU answers a "no manager" sentinel otherwise (-1, 65535).
     let manager = crate::ksu::manager_appid().filter(|a| (10_000..20_000).contains(a));
     let granted = root_granted_packages();
-    if entries.is_empty() && granted.is_empty() {
-        return Some(match manager {
-            Some(a) => expand_ghost_uids(&[a], &device_user_ids()),
-            None => Vec::new(),
-        });
-    }
-    // There ARE entries and we cannot map them to uids. Reporting that as an empty set
-    // would flush the kernel's conceal table and quietly turn getpriority concealment off.
-    let installed = crate::blocklist::installed_packages()?;
-    let mut entries = entries;
-    for p in granted {
-        if !entries.contains(&p) {
-            entries.push(p);
-        }
-    }
-    let mut appids: Vec<u32> = Vec::new();
-    if let Some(a) = manager {
-        appids.push(a);
-    }
-    for e in &entries {
-        if let Ok(hits) = crate::blocklist::expand(e, &installed) {
-            for (_, uid) in hits {
-                let a = crate::blocklist::appid(uid);
-                // Apps only: shell (2000) or system (1000) would expand to an app's uid.
-                if (10_000..20_000).contains(&a) && !appids.contains(&a) {
-                    appids.push(a);
+    let mut appids: Vec<u32> = manager.into_iter().collect();
+    if !(entries.is_empty() && granted.is_empty()) {
+        // There ARE entries and we cannot map them to uids. Reporting that as an empty set
+        // would flush the kernel's conceal table and quietly turn getpriority concealment off.
+        let installed = crate::blocklist::installed_packages()?;
+        for e in granted.iter().chain(&entries) {
+            if let Ok(hits) = crate::blocklist::expand(e, &installed) {
+                for (_, uid) in hits {
+                    let a = crate::blocklist::appid(uid);
+                    // Apps only: shell (2000) or system (1000) would expand to an app's uid.
+                    if (10_000..20_000).contains(&a) && !appids.contains(&a) {
+                        appids.push(a);
+                    }
                 }
             }
         }
     }
-    appids.sort_unstable();
-    appids.dedup();
-    Some(expand_ghost_uids(&appids, &device_user_ids()))
+    let left_out = add_auto(&mut appids, auto);
+    Some((expand_ghost_uids(&appids, &device_user_ids()), left_out))
+}
+
+fn add_auto(appids: &mut Vec<u32>, auto: &[u32]) -> usize {
+    let mut left_out = 0;
+    for a in auto {
+        if appids.contains(a) {
+            continue;
+        }
+        if appids.len() < GH_MAX_UIDS {
+            appids.push(*a);
+        } else {
+            left_out += 1;
+        }
+    }
+    left_out
+}
+
+/// What was found hidden from the hide-listed apps. An older cloak conceals an app from
+/// itself, so there the apps that ask stay out.
+fn auto_conceal(nm: &Nm, callers: &[u32]) -> Vec<u32> {
+    let found = crate::autoconceal::saved(callers);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let build = nm.version_full().ok().and_then(|(_, b)| b);
+    let own_uid_visible = build
+        .and_then(|b| crate::nm::build_older(&b, crate::nm::caps::OWN_UID_VISIBLE))
+        .is_some_and(|older| !older);
+    found.into_iter().filter(|a| own_uid_visible || !callers.contains(a)).collect()
 }
 
 fn ghost_uids(live: &[u32]) -> Vec<u32> {
@@ -694,6 +722,13 @@ fn push(nm: &Nm, kind: char, items: &[String], live: Option<&str>, out: &mut Sum
             want.push(it.as_str());
         }
     }
+    // Every engine that has the conceal table removes the duplicates of an app itself, but a
+    // replace counts them first: above half the table it would be refused.
+    if kind == 'c' {
+        want = engine_keeps(&want);
+        out.rejected_cuids += want.len().saturating_sub(GH_MAX_UIDS);
+        want.truncate(GH_MAX_UIDS);
+    }
     let prefix = format!("{kind} ");
     if let Some(live) = live {
         let have: std::collections::HashSet<&str> = live
@@ -869,8 +904,9 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
     let uid_strs: Vec<String> = uids.iter().map(u32::to_string).collect();
     push(nm, 'u', &uid_strs, live, &mut out);
 
-    match conceal_uids() {
-        Some(conceal) => {
+    match conceal_uids(&auto_conceal(nm, &uids)) {
+        Some((conceal, left_out)) => {
+            out.auto_left_out = left_out;
             let strs: Vec<String> = conceal.iter().map(u32::to_string).collect();
             push(nm, 'c', &strs, live, &mut out);
         }
@@ -881,8 +917,17 @@ pub fn sync(nm: &Nm) -> Result<Option<Summary>> {
 
 pub fn run_sync(verbose: bool) -> Result<()> {
     let nm = Nm::new();
+    // Before the lock: this waits for Android. A root grant changes nothing it would ask.
+    let asked = match std::env::var_os("NM_NO_CONCEAL_ASK") {
+        Some(_) => None,
+        None => crate::autoconceal::ask(&nm),
+    };
     // Outside a pass: a reload between its delete and re-add would be pushed as the set.
-    let _pass = crate::mount::pass_lock();
+    let pass = crate::mount::pass_lock();
+    if let Some(n) = asked.as_ref().and_then(|a| crate::autoconceal::store(&nm, a, pass.is_some())) {
+        println!("nomount ghost: {n}");
+    }
+    drop(asked);
     match sync(&nm)? {
         None => {
             if verbose {
@@ -1163,6 +1208,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_new_root_app_gets_its_place_in_a_full_conceal_table() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (stub, log) = (d.path().join("nm"), d.path().join("calls"));
+        std::fs::write(&stub, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let nm = super::Nm::with_bin(&stub);
+        let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+        let send = |appids: &[u32], live: &str| {
+            let all: Vec<String> = expand_ghost_uids(appids, &[0, 10]).iter().map(u32::to_string).collect();
+            let mut out = Summary::default();
+            super::push(&nm, 'c', &all, Some(live), &mut out);
+            (out.cuids, out.rejected_cuids)
+        };
+        let auto: Vec<u32> = (11_000..11_128).collect();
+        let full: String = auto.iter().map(|a| format!("c {a}\n")).collect();
+        let mut want = vec![10_500];
+        assert_eq!(super::add_auto(&mut want, &auto), 1, "the last automatic one makes room");
+        assert_eq!(send(&want, &full), (128, 0));
+        let sent = calls();
+        assert!(sent.starts_with("k g c=10500\n11000\n") && sent.ends_with("\n11126\n"), "{sent}");
+        assert_eq!(sent.lines().count(), 128, "one replace, each app once");
+
+        let held: String = want.iter().map(|a| format!("c {a}\n")).collect();
+        assert_eq!(send(&want, &held), (128, 0));
+        assert_eq!(calls(), sent, "and it is not sent again");
+
+        let many: Vec<u32> = (10_000..10_130).collect();
+        assert_eq!(send(&many, &full), (128, 2), "what the kernel has no room for is counted");
+        assert_eq!(calls().lines().count(), 256, "in one call too");
+    }
+
     #[test]
     fn engine_keeps_mirrors_the_kernels_uid_dedupe() {
         let got = super::engine_keeps(&["10001", "20001", "1010001", "1010002", "10002", "99001"]);
@@ -1397,6 +1476,23 @@ not-a-path -> /q
     #[test]
     fn ghost_uids_on_an_empty_set_is_empty() {
         assert!(ghost_uids(&[]).is_empty());
+    }
+
+    #[test]
+    fn automatic_entries_only_take_the_room_that_is_left() {
+        let mut few = vec![10_900, 10_001];
+        assert_eq!(super::add_auto(&mut few, &[10_001, 10_002]), 0);
+        assert_eq!(few, [10_900, 10_001, 10_002], "the others keep their place in front");
+
+        let mut full: Vec<u32> = (10_000..10_126).collect();
+        assert_eq!(super::add_auto(&mut full, &[10_005, 11_001, 11_002, 11_003, 11_004]), 2);
+        assert_eq!((full.len(), &full[126..]), (GHOST_MAX_UIDS, &[11_001, 11_002][..]));
+
+        let w = Summary { auto_left_out: 2, ..Summary::default() }.warning().unwrap();
+        assert!(w.contains("full (128)") && w.contains("2 app(s)"), "{w}");
+        let w = Summary { auto_left_out: 2, rejected: 1, ..Summary::default() }.warning().unwrap();
+        assert!(w.contains("1 of 0 path(s) REFUSED") && w.contains("; the kernel's list is full"), "{w}");
+        assert_eq!(w.matches('\u{26a0}').count(), 1, "{w}");
     }
 
     #[test]

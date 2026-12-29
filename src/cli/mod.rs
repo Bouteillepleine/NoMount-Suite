@@ -497,6 +497,20 @@ pub fn serves_injections(cmd: &Commands) -> bool {
     }
 }
 
+/// Verbs that can put an app on the hide list, which has not been asked what is hidden from it.
+pub fn hides_from_more_apps(cmd: &Commands) -> bool {
+    matches!(
+        cmd,
+        Commands::Uid {
+            action: UidAction::Block { .. }
+                | UidAction::Resume { .. }
+                | UidAction::Apply { .. }
+                | UidAction::Ksu { state: Some(_), .. }
+                | UidAction::Preset { name: Some(_), dry_run: false, .. },
+        }
+    )
+}
+
 pub fn changes_ghost_inputs(cmd: &Commands) -> bool {
     match cmd {
         Commands::Uid { action } => match action {
