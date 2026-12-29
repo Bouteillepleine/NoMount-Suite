@@ -86,14 +86,17 @@ pub fn run_list() -> Result<()> {
     }
     let applied = crate::pmcache::applied_public();
     let live = live_flags();
-    // Reload adds these again itself when the plan serves them too.
     let planned = crate::rulestate::read();
     let absorbed = crate::absorb::absorbed_pairs();
     for p in list {
         let state = state_of(
             applied.as_ref().map(|a| a.contains(&p)),
             live.as_ref().and_then(|l| l.get(Path::new(&p)).copied()),
-            absorbed.iter().any(|(t, _)| t == Path::new(&p) && !planned.contains_key(t)),
+            waits_for_boot(
+                Path::new(&p),
+                planned.contains_key(Path::new(&p)),
+                absorbed.iter().any(|(t, _)| t == Path::new(&p)),
+            ),
         );
         println!("{p}\t{state}");
     }
@@ -115,14 +118,19 @@ fn live_flags() -> Option<std::collections::HashMap<std::path::PathBuf, (bool, b
     )
 }
 
+/// Reload adds a planned rule again, except on my_*. One only taken over waits for the boot pass.
+fn waits_for_boot(target: &Path, planned: bool, absorbed: bool) -> bool {
+    if planned { crate::mount::deferred_to_boot(target) } else { absorbed }
+}
+
 /// `applied`: a pass has seen this entry. `live`: (public, replaces stock) of its rule.
-/// `absorbed`: the rule came from a taken-over mount, which only the boot pass adds again.
-fn state_of(applied: Option<bool>, live: Option<(bool, bool)>, absorbed: bool) -> &'static str {
+/// `at_boot`: only the boot pass adds the rule again.
+fn state_of(applied: Option<bool>, live: Option<(bool, bool)>, at_boot: bool) -> &'static str {
     match (applied, live) {
         (_, Some((false, true))) => "stays hidden: it replaces a stock file",
         (Some(true), Some((false, false))) => "not applied yet - reboot",
         (Some(true), _) => "applied",
-        (Some(false), _) if absorbed => "not applied yet - reboot",
+        (Some(false), _) if at_boot => "not applied yet - reboot",
         (Some(false), _) => "not applied yet - Reload",
         (None, _) => "saved",
     }
@@ -173,6 +181,10 @@ mod tests {
         assert!(state_of(Some(true), Some((false, false)), false).starts_with("not applied"));
         assert!(state_of(Some(false), Some((false, false)), false).ends_with("Reload"));
         assert!(state_of(Some(false), Some((false, false)), true).ends_with("reboot"), "Reload never re-adds it");
+        let waits = |t, planned, absorbed| waits_for_boot(Path::new(t), planned, absorbed);
+        assert!(!waits("/product/app/X/X.apk", true, true));
+        assert!(waits("/product/app/X/X.apk", false, true));
+        assert!(waits("/my_product/app/X/X.apk", true, true), "Reload leaves my_* alone");
     }
 
     #[test]

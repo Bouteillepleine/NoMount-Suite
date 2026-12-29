@@ -843,11 +843,39 @@ fn tests_for_a_mirror(t: &str) -> bool {
     })
 }
 
-/// Whether one of these commands is `exit` or `abort`. In quotes it is only text.
-fn stops_the_script(commands: &str) -> bool {
-    let bare = commands.split(['"', '\'']).step_by(2).collect::<Vec<_>>().join(" ");
-    bare.split([';', '{', '}', '&', '|']).any(|c| {
-        let mut words = c.split_whitespace().skip_while(|w| matches!(*w, "then" | "else" | "do"));
+/// The commands on one line of a script. A separator in quotes or in a comment does not count.
+fn commands(line: &str) -> Vec<&str> {
+    let (mut out, mut from, mut quote, mut prev) = (Vec::new(), 0, None, ' ');
+    let mut chars = line.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            Some(q) if q == c => quote = None,
+            Some('\'') => {}
+            _ if c == '\\' => {
+                chars.next();
+            }
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c == '#' && matches!(prev, ' ' | '\t' | ';' | '&' | '|') => {
+                out.push(&line[from..at]);
+                return out;
+            }
+            None if matches!(c, ';' | '&' | '|') => {
+                out.push(&line[from..at]);
+                from = at + 1;
+            }
+            None => {}
+        }
+        prev = c;
+    }
+    out.push(&line[from..]);
+    out
+}
+
+/// Whether one of these commands is `exit` or `abort`.
+fn stops_the_script(line: &str) -> bool {
+    commands(line).iter().any(|c| {
+        let mut words = c.split_whitespace().skip_while(|w| matches!(*w, "then" | "else" | "do" | "{"));
         matches!(words.next(), Some("exit" | "abort"))
     })
 }
@@ -872,7 +900,8 @@ fn classify_script(body: &str, vars: &HashMap<String, String>) -> Vec<(Incompat,
         let full = expand_rom_vars(t, vars);
         let words = rom_words(&full);
         if full.starts_with("umount ") {
-            let gone = rom_words(full.split([';', '&', '|']).next().unwrap_or(&full));
+            let umounts = commands(&full).into_iter().filter(|c| c.trim_start().starts_with("umount "));
+            let gone: Vec<&str> = umounts.flat_map(rom_words).collect();
             own_tmpfs.retain(|d| !gone.iter().any(|w| w.trim_end_matches('/') == d));
         }
         if full.contains("mount -t tmpfs") {
@@ -4109,6 +4138,9 @@ uid=10123
             "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || exit 1",
             "[ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ] && exit",
             "if [ ! -d \"$MAGISKTMP/.magisk/mirror/system\" ]; then abort \"no mirror\"; fi",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || { echo \"Can't go on\"; exit 1; }",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || { echo \"Can't \\\"go on\"; exit 1; }",
+            "[ -d \"$MAGISKTMP/.magisk/mirror/system\" ] || { echo 'no mirror\\'; exit 1; }",
         ] {
             assert_eq!(kinds_in(t), [Incompat::MagiskMirror], "stops without it: {t}");
         }
@@ -4152,6 +4184,11 @@ uid=10123
         let other = "mount -t tmpfs tmpfs /system/etc/a\nmount -t tmpfs tmpfs /system/etc/b\n\
                      umount /system/etc/a; ls /system/etc/b\ncp $M/x /system/etc/b/\n";
         assert_eq!(kinds_in(other), [], "only the first one was unmounted");
+        let both = other.replace("ls /", "umount /");
+        assert_eq!(kinds_in(&both), [Incompat::RomWrite], "both were unmounted");
+        for text in ["echo \"keep; umount /system/etc/b\"", "ls # ; umount /system/etc/b"] {
+            assert_eq!(kinds_in(&other.replace("ls /system/etc/b", text)), [], "only text: {text}");
+        }
         let again = "umount /system/etc/x; mount -t tmpfs tmpfs /system/etc/x\ncp $M/x /system/etc/x/\numount /system/etc/x\n";
         assert_eq!(kinds_in(again), [], "written while it was there");
     }
