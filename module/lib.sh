@@ -994,10 +994,56 @@ nm_watch_state_reset() {
     _wb=""
     [ -f "$NMDIR/.watchers" ] && read -r _wb _wrest < "$NMDIR/.watchers"
     if [ -z "$_wb" ] || [ "$_wb" != "$(cat "$NM_BOOT_ID" 2>/dev/null)" ]; then
-        rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" \
+        rm -f "$NMDIR/.uidwatch.lock" "$NMDIR/.uidwatch.digest" "$NMDIR/.checkwatch.lock" "$NMDIR"/.conceal.next* \
             "$NMDIR/.checkwatch.pid" "$NMDIR/.checkwatch.rerun" "$NMDIR/.watchers" 2>/dev/null
     fi
     unset _wb _wrest
+}
+
+# `nomount ghost sync` also asks what other modules hide from the hide-listed apps, and
+# conceals that. $1 says for the log why it runs. An app that suddenly sees nothing hidden is
+# asked again a minute later, before its list goes: up to $2 times, and not when a newer
+# question is waiting, which does the same.
+nm_conceal_sync() {
+    _cs=$(nmto 90 "$BIN" ghost sync 2>&1)
+    _cs_rc=$?
+    if [ "$_cs_rc" -ne 0 ]; then
+        nmlog "⚠ ghost sync $1 failed (exit $_cs_rc) - the kernel keeps the list it has"
+    else
+        printf '%s\n' "$_cs" | grep 'hide-listed app' | while IFS= read -r _cl; do nmlog "$_cl ($1)"; done
+        case "$_cs" in
+            *"to be asked again"*)
+                [ "${2:-3}" -gt 0 ] \
+                    && ( set -o noclobber; echo "$$" > "$NMDIR/.conceal.next" ) 2>/dev/null \
+                    && _conceal_wait "${NM_CONCEAL_AGAIN:-60}" "$1" "$(( ${2:-3} - 1 ))" ;;
+        esac
+    fi
+    unset _cs _cs_rc
+}
+
+# The same a moment later: HMA takes in a new app or setting just after the event. Once for a
+# burst, the last one asks.
+nm_conceal_later() {
+    [ -x "$BIN" ] || return 0
+    echo "$$" > "$NMDIR/.conceal.next" 2>/dev/null
+    _conceal_wait "${NM_CONCEAL_WAIT:-5}" "$1"
+}
+
+# In the background, since inotifyd runs one handler at a time. .conceal.next names the one
+# that is waiting, and is gone once it asks.
+_conceal_wait() {
+    (
+        sleep "$1"
+        _ct=$NMDIR/.conceal.next
+        [ "$(cat "$_ct" 2>/dev/null)" = "$$" ] || exit 0
+        mv -f "$_ct" "$_ct.$$" 2>/dev/null || exit 0
+        # A newer one that came in just now gets its place back.
+        _cw=$(cat "$_ct.$$" 2>/dev/null)
+        [ "$_cw" = "$$" ] || mv -n "$_ct.$$" "$_ct" 2>/dev/null
+        rm -f "$_ct.$$"
+        [ "$_cw" = "$$" ] || exit 0
+        [ -e "$NMDIR/disabled" ] || nm_conceal_sync "$2" "${3:-3}"
+    ) >/dev/null 2>&1 &
 }
 
 # Stop the watchers an earlier session of this kernel boot started, so a soft reboot replaces

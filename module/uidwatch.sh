@@ -1,6 +1,6 @@
 #!/system/bin/sh
 case "$3" in
-    packages.list|.allowlist) ;;
+    packages.list|.allowlist|config.json) ;;
     *) exit 0 ;;
 esac
 
@@ -15,11 +15,19 @@ NMLOG_TAG=uidwatch
 }
 [ -e "$NMDIR/disabled" ] && exit 0
 
+# HMA's settings decide what is hidden from the hide-listed apps.
+if [ "$3" = "config.json" ]; then
+    _has_entries "$NMDIR/uidhide" || _follow_ksu || _has_entries "$NMDIR/uidhide.cache" || exit 0
+    nm_set_bin
+    nm_conceal_later "after a change in HMA"
+    exit 0
+fi
+
 if [ "$3" = ".allowlist" ]; then
     if ! _follow_ksu; then
         # A root grant still changes the conceal table when the DenyList is not followed.
         nm_set_bin
-        [ -x "$BIN" ] && nmto 60 "$BIN" ghost sync >/dev/null 2>&1
+        [ -x "$BIN" ] && ( export NM_NO_CONCEAL_ASK=1; nmto 60 "$BIN" ghost sync ) >/dev/null 2>&1
         exit 0
     fi
 else

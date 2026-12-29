@@ -19,7 +19,7 @@ for a in $("$BB" --list); do ln -s "$BB" "$WORK/bin/$a"; done
 "$BB" | head -1
 
 bad=0
-for t in lkm-load.sh guard-reset.sh checkwatch.sh; do
+for t in lkm-load.sh guard-reset.sh checkwatch.sh conceal-watch.sh; do
 	PATH="$WORK/bin:$PATH" "$BB" sh "$HERE/tests/$t" > "$WORK/out" 2>&1
 	sed -n 's/^  FAIL  *//p' "$WORK/out" | sort > "$WORK/failed"
 	grep -v '^#' "$HERE/tests/busybox-xfail" | while IFS= read -r l; do

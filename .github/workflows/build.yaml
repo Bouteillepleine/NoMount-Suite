@@ -125,6 +125,9 @@ jobs:
       - name: Check-request watcher
         run: sh tests/checkwatch.sh
 
+      - name: The automatic conceal list asks when it should
+        run: sh tests/conceal-watch.sh
+
       # The busybox KernelSU's ksud carries (x86_64 build of the same topjohnwu 1.36.1),
       # pinned by commit and hash. Module scripts run under it on a device, not under dash.
       - name: Module shell tests under busybox

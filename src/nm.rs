@@ -50,6 +50,9 @@ pub mod caps {
     /// absorbed APK only with one, so below this every absorbed APK goes unserved.
     pub const UID_SCOPE: u32 = 36;
 
+    /// The build whose cloak never conceals an app from itself.
+    pub const OWN_UID_VISIBLE: &str = "1.36.6";
+
     /// The build, not the wire version, that deletes the stock file when Android deletes a
     /// served one. An older engine damages /data there.
     pub const SAFE_APP_DELETE: &str = "1.36.18";
