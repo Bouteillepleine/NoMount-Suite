@@ -92,14 +92,16 @@ pub fn run(id: &str, undo: bool) -> Result<()> {
     };
     let Some(body) = edited(&raw, id, &report, undo) else {
         if let Some(l) = unclear(&raw, id, &report).filter(|_| undo) {
-            bail!("the last saved check does not have {id}, so the line '{l}' in {ACCEPTED_PATH} was left as it is. Run the full check, then undo again");
+            bail!("the last saved check does not have {id}, so the line '{l}' in {ACCEPTED_PATH} was left as it is. Run `nomount check --write`, then undo again");
         }
         println!("ok: nothing to change");
         return Ok(());
     };
     crate::statefile::write_atomic(ACCEPTED_PATH, body)
         .with_context(|| format!("write {ACCEPTED_PATH}"))?;
-    if undo {
+    if let Some(l) = unclear(&raw, id, &report).filter(|_| undo) {
+        println!("ok: the line {id} is gone, but '{l}' in {ACCEPTED_PATH} can still accept this row. Run `nomount check --write`, then undo again");
+    } else if undo {
         println!("ok: {id} is no longer accepted, so the next check shows it again");
     } else {
         println!("ok: {id} is accepted, so the next check no longer counts it");
