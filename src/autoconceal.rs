@@ -583,12 +583,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("turn").to_string_lossy().into_owned();
         let first: Vec<u32> = (0..4)
-            .map(|_| next_round(&mut take_turn(&p, Duration::ZERO).unwrap().unwrap()))
+            .map(|_| next_round(&mut take_turn(&p, TURN_WAIT).unwrap().unwrap()))
             .map(|round| in_turn(&callers, round)[0])
             .collect();
         assert_eq!(first, [10_100, 10_101, 10_102, 10_100], "however long the rounds are apart");
         std::fs::write(&p, "torn").unwrap();
-        assert_eq!(next_round(&mut take_turn(&p, Duration::ZERO).unwrap().unwrap()), 0);
+        assert_eq!(next_round(&mut take_turn(&p, TURN_WAIT).unwrap().unwrap()), 0);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "1");
         assert!(in_turn(&BTreeSet::new(), 7).is_empty());
     }
