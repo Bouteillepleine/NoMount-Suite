@@ -42,6 +42,8 @@
 
 <sub>WebUI 截图由示例数据渲染（<code>scripts/webui-harness.py readme</code>）。Duck Detector 截图为 build 1119（2026-11-23），设备为一加 15，引擎编译进内核，Duck Detector 在隐藏列表中。它反映的是这台手机上整套 root 环境的结果，而不只是 Suite。</sub>
 
+如果 NoMount Suite 在你的手机上运行良好，欢迎给本仓库点个 ⭐ Star，让更多人能找到它。推荐给朋友也很有帮助。谢谢！
+
 ## 安装
 
 1. 删除其他元模块（Magic Mount、Hybrid Mount、meta-overlayfs、maxsteeel 的 NoMount）并重启：同一时间只能启用一个，安装程序遇到其他元模块会中止。

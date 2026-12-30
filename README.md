@@ -51,6 +51,8 @@ The Duck Detector shot is build 1119 (2026-11-23) on a OnePlus 15 with the engin
 into the kernel and Duck Detector on the hide list. It shows the whole root setup on
 that phone, not the Suite alone.</sub>
 
+If NoMount Suite works well on your phone, a ⭐ star on this repo helps other people find it. Telling a friend helps too. Thank you!
+
 ## Install
 
 1. Remove any other metamodule (Magic Mount, Hybrid Mount, meta-overlayfs, maxsteeel's
