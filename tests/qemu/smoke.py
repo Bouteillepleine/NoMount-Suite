@@ -52,6 +52,7 @@ COMMON = [
     "cached_moddir_hidden", "xattr_public", "inotify_public_added", "cached_after_clear",
     "app_file_served", "app_file_deleted", "app_file_replaced", "app_file_no_link", "app_file_mounted", "app_folder_mounted",
     "app_file_on_disk", "app_file_kept",
+    "apex_file_added", "apex_unmounted",
     "setxattr_freeze",
 ]
 EXPECTED = {

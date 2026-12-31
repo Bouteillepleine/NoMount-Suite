@@ -2676,6 +2676,47 @@ static void app_file_checks(void)
 	umount("/w");
 }
 
+#define CERT "/apex/crypt/etc/c8750f0d.0"
+
+static int cert_open_errno(void) { return open(CERT, O_RDONLY | O_CLOEXEC) < 0 ? errno : 0; }
+
+/* A new name in a folder of an APEX: one image, mounted at name@version and bound at name.
+ * apexd unmounts it with the rule still live. */
+static void apex_checks(void)
+{
+	char *add[] = { "/bin/nm", "rule", "add", "--uid-range", "all", "--uid-excluded", "10123", CERT,
+			"/m/v/etc/warm.conf", NULL };
+	char *list[] = { "/bin/nm", "l", NULL };
+	char buf[64], out[2048];
+	int rc, n, hits, hits_at, hidden, other;
+	long got;
+
+	mkdir("/apex", 0755);
+	mkdir("/apex/crypt@1", 0755);
+	mkdir("/apex/crypt", 0755);
+	rc = mount_victim("/victim.ext4", "ext4", "/apex/crypt@1");
+	if (!rc && mount("/apex/crypt@1", "/apex/crypt", NULL, MS_BIND, NULL))
+		rc = -errno;
+	n = count_entries("/apex/crypt/etc", "c8750f0d.0", &hits);
+	rc |= run(add, out, sizeof(out));
+	got = slurp(CERT, buf, sizeof(buf));
+	n = count_entries("/apex/crypt/etc", "c8750f0d.0", &hits) - n;
+	count_entries("/apex/crypt@1/etc", "c8750f0d.0", &hits_at);
+	other = as_uid(10124, cert_open_errno);
+	hidden = as_uid(10123, cert_open_errno);
+	check("apex_file_added", !rc && same(buf, got, "warm\n") && n == 1 && hits == 1 && hits_at == 1 && !other &&
+	      hidden == ENOENT, "rc %d, read %ld, %d more, listed %d and %d, app %d, excluded app %d", rc, got, n,
+	      hits, hits_at, other, hidden);
+
+	/* A served file that was read holds its filesystem until it leaves the cache. */
+	put_file("/proc/sys/vm/drop_caches", "2");
+	rc = umount("/apex/crypt") ? errno : 0;
+	if (!rc)
+		rc = umount("/apex/crypt@1") ? errno : 0;
+	n = run(list, out, sizeof(out));
+	check("apex_unmounted", !rc && !n && !strstr(out, "c8750f0d.0"), "%s, nm l rc %d: %s", strerror(rc), n, out);
+}
+
 int main(void)
 {
 	int con, builtin;
@@ -2752,6 +2793,7 @@ int main(void)
 	      hits);
 	overlay_checks(builtin);
 	app_file_checks();
+	apex_checks();
 	setxattr_freeze_check();
 out:
 	say("NMSMOKE END pass=%d fail=%d xfail=%d xpass=%d", n_pass, n_fail, n_xfail, n_xpass);

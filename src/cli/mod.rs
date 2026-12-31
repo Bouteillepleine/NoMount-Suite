@@ -304,7 +304,11 @@ scripts run, and the WebUI's Reload button) prunes any unscoped rule the install
 module set does not account for - so it is gone at the next reload or reboot. WITH
 --uid-excluded the rule is scoped, which reload reads as another writer's and leaves
 alone. Neither form is written to disk: for content that must come back every boot,
-ship it in a module, or use `nomount whiteout add` for a durable hide.")]
+ship it in a module, or use `nomount whiteout add` for a durable hide.
+
+A CA certificate goes to /apex/com.android.conscrypt/cacerts/<hash>.0 on Android 14 and
+later, the one place under /apex this accepts. Give the file the owner of its neighbours
+first (chown 1000:1000), or apps can tell it apart.")]
     Add {
         /// The ROM path an app will read
         virtual_path: String,

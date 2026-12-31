@@ -200,6 +200,16 @@ pub fn handle_vfs(action: VfsAction) -> Result<()> {
             // These three did not, so one landing inside a reconcile pass could be pruned
             // as drift, or wiped by its `nm clear`, while this still printed ok.
             let _pass = pass_guard();
+            if crate::mount::is_ca_cert_path(virt)
+                && std::fs::symlink_metadata(virt).is_ok()
+                && !crate::mount::is_served(virt, &nm.list()?)
+            {
+                anyhow::bail!(
+                    "refusing {}: the phone has this certificate already. If yours is another \
+                     one with the same hash, use the next free number at the end.",
+                    virt.display()
+                );
+            }
             match deny {
                 None => nm.add(Path::new(&virtual_path), real)?,
                 Some(deny) => nm.add_scoped(Path::new(&virtual_path), real, &deny)?,
