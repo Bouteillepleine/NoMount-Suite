@@ -371,9 +371,47 @@ fn inject_would_mask_dir(target: &Path) -> bool {
 const MASKS_DIR: &str =
     "it resolves to a live directory, and injecting a file there would mask the whole directory";
 
+/// Where Android 14 and later read their CA certificates.
+const CA_CERTS_DIR: &str = "/apex/com.android.conscrypt/cacerts";
+
+pub(crate) fn is_ca_cert_path(target: &Path) -> bool {
+    target.parent() == Some(Path::new(CA_CERTS_DIR))
+}
+
+/// A certificate is named after its subject hash, `c8750f0d.0`; Android opens no other name.
+fn is_ca_cert_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(hash, n)| {
+        hash.len() == 8
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Whether the file at `target` comes from a rule in nm's `list`. Root sees a served file like
+/// a stock one, so only the rules can tell them apart.
+pub(crate) fn is_served(target: &Path, list: &str) -> bool {
+    crate::nm::parse_list(list)
+        .iter()
+        .any(|r| r.kind == crate::nm::LiveKind::Inject && r.target == target)
+}
+
 /// Why a hand-added inject on `target` is refused: the planner's gate, so `vfs add` cannot
-/// install what a module could not.
+/// install what a module could not. The one exception is a CA certificate.
 pub(crate) fn inject_refusal(target: &Path) -> Option<&'static str> {
+    if is_ca_cert_path(target) {
+        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        return if !is_ca_cert_name(name) {
+            Some("a certificate here is named after its hash, like c8750f0d.0")
+        // `Path` skips a closing slash, lstat() does not: the file would seem not to exist.
+        } else if target.as_os_str() != Path::new(CA_CERTS_DIR).join(name).as_os_str() {
+            Some("write the path without extra slashes or dots")
+        } else if !Path::new(CA_CERTS_DIR).is_dir() {
+            Some("this Android reads its certificates from /system/etc/security/cacerts")
+        } else {
+            None
+        };
+    }
     match serve_mode(target) {
         Serve::Refuse(why) => Some(why),
         Serve::Bind => Some("my_* paths are bind-served at boot - ship the file in a module"),
@@ -3685,6 +3723,46 @@ mod tests {
         assert!(matches!(serve_mode(Path::new("/")), Serve::Refuse(_)));
         assert!(matches!(serve_mode(Path::new("/d/tracing/x")), Serve::Refuse(_)));
         assert!(can_whiteout(Path::new("/d/tracing/x")).is_err());
+    }
+
+    #[test]
+    fn a_ca_certificate_is_the_one_apex_file_a_hand_may_add() {
+        for ok in ["c8750f0d.0", "00673b5b.1", "01419da9.12"] {
+            assert!(is_ca_cert_name(ok), "{ok}");
+        }
+        for bad in ["", "c8750f0d", "c8750f0d.", ".0", "c8750f0.0", "c8750f0d1.0", "C8750F0D.0", "c8750f0d.0.bak", "c8750f0d.pem", "g8750f0d.0"] {
+            assert!(!is_ca_cert_name(bad), "{bad}");
+        }
+        assert!(is_ca_cert_path(Path::new("/apex/com.android.conscrypt/cacerts/c8750f0d.0")));
+        for other in [
+            "/apex/com.android.conscrypt/cacerts",
+            "/apex/com.android.conscrypt/cacerts/sub/c8750f0d.0",
+            "/apex/com.android.conscrypt/javalib/c8750f0d.0",
+            "/apex/com.android.conscrypt@372042640/cacerts/c8750f0d.0",
+            "/apex/com.android.art/cacerts/c8750f0d.0",
+        ] {
+            assert!(!is_ca_cert_path(Path::new(other)), "{other}");
+            assert!(inject_refusal(Path::new(other)).is_some(), "{other}");
+        }
+        for odd in ["cacerts/c8750f0d.0/", "cacerts/c8750f0d.0/.", "cacerts//c8750f0d.0", "./cacerts/c8750f0d.0"] {
+            let why = inject_refusal(Path::new(&format!("/apex/com.android.conscrypt/{odd}")));
+            assert_eq!(why, Some("write the path without extra slashes or dots"), "{odd}");
+        }
+        let cert = Path::new("/apex/com.android.conscrypt/cacerts/c8750f0d.0");
+        assert!(matches!(serve_mode(cert), Serve::Refuse(_)), "a module still cannot");
+        assert!(can_whiteout(cert).is_err());
+    }
+
+    #[test]
+    fn your_own_certificate_is_told_from_the_phones() {
+        let dir = Path::new(CA_CERTS_DIR);
+        let list = "/apex/com.android.conscrypt/cacerts/c8750f0d.0 -> /data/adb/modules/ca/c8750f0d.0 [DENY: 10170,10397]\n\
+                    /apex/com.android.conscrypt/cacerts/01419da9.0 (whiteout)\n";
+        assert!(is_served(&dir.join("c8750f0d.0"), list), "yours, added again");
+        assert!(!is_served(&dir.join("c8750f0d.1"), list));
+        assert!(!is_served(&dir.join("01419da9.0"), list), "a whiteout serves nothing");
+        assert!(!is_served(&dir.join("00673b5b.0"), list), "the phone's own");
+        assert!(!is_served(&dir.join("00673b5b.0"), ""));
     }
 
     #[test]
