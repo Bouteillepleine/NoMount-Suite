@@ -14,6 +14,10 @@
 > engine, and `nomount check` names anything that needs a newer one. Release dates
 > are on the [releases page](https://github.com/Bouteillepleine/NoMount-Suite/releases).
 
+## v1.4.3 · engine v36 · 1.36.19 (engine unchanged, no new kernel needed)
+
+- [Suite] `nomount vfs add` can add your own CA certificate on Android 14 and newer, in `/apex/com.android.conscrypt/cacerts`
+
 ## v1.4.2 · engine v36 · 1.36.19 ([engine]: rebuilt kernel or the zip's engine module)
 
 - [engine] updating or removing an app whose file a module replaces no longer damages the data partition
